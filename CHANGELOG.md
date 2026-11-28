@@ -92,6 +92,10 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Keep branch and tag forms open with their entered values when Git rejects the operation, and flag duplicate tag names before submission. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
+- Edit profile names and icons from the Profiles table, including the default profile on a fresh installation. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
+- Clear Git's prefilled message after aborting a merge, even when refreshing the repository takes longer. Keep changes made to the draft. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
+- Group branch, tag, and file matches in the command palette. Show paths to distinguish files with the same name. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
 - Keep the selected commit when Escape closes a toolbar menu, preserve the commit message you typed when aborting a merge, and enable Undo in linked worktree tabs on Windows. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Keep the open diff on the file when staging or unstaging it. Show the change type, original rename path, file-mode changes, and binary file labels in the diff. Open history and blame at the commit shown in the diff. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Group slash-separated local and remote branches in the sidebar, count remote branches, and mark missing upstreams. Show the stash’s title, source branch, and base commit separately. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))

@@ -37,40 +37,40 @@ impl App {
     }
 
     /// A name for a branch or tag, checked by Git as it is typed.
-    fn ref_prompt(&mut self, tab: u64, title: &str, label: &str, value: &str, confirm: &str, kind: &'static str, extra: Option<&str>, then: impl FnOnce(&mut App, &Values) + 'static) {
+    fn ref_prompt(&mut self, tab: u64, title: &str, label: &str, value: &str, confirm: &str, kind: &'static str, extra: Option<&str>, then: impl Fn(&mut App, &Values) + 'static) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
-        let branches: Vec<String> = self.repo(tab).and_then(|r| r.view.as_ref()).map(|v| {
-            v.data.refs.iter().filter(|r| r.kind == RefKind::Local).map(|r| r.name.clone()).collect()
+        let ref_kind = if kind == "branch" { RefKind::Local } else { RefKind::Tag };
+        let names: Vec<String> = self.repo(tab).and_then(|r| r.view.as_ref()).map(|v| {
+            v.data.refs.iter().filter(|r| r.kind == ref_kind).map(|r| r.name.clone()).collect()
         }).unwrap_or_default();
         let mut fields = vec![Field::new("value", label, FieldKind::Text)];
         if let Some(extra) = extra {
             fields.push(Field::new("extra", extra, FieldKind::Text));
         }
         let cache: std::cell::RefCell<HashMap<String, Option<String>>> = Default::default();
-        let d = Dialog::new(title, Body::Form { intro: String::new(), fields, grid: false })
+        let mut d = Dialog::new(title, Body::Form { intro: String::new(), fields, grid: false })
             .text_value("value", value)
             .checked(move |v| {
                 let name = v.text("value");
                 if name.trim().is_empty() {
                     return Some(String::new());
                 }
-                if kind == "branch" {
-                    let normalized = name.trim().replace(' ', "-");
-                    if branches.contains(&normalized) {
-                        return Some(format!("The branch {normalized} already exists."));
-                    }
+                let normalized = if kind == "branch" { name.trim().replace(' ', "-") } else { name.trim().to_owned() };
+                if names.contains(&normalized) {
+                    return Some(format!("The {kind} {normalized} already exists."));
                 }
                 let mut c = cache.borrow_mut();
                 let result = c.entry(name.clone()).or_insert_with(|| gitcraft_core::actions::validate_ref_name(Path::new(&path), kind, &name).err());
                 result.clone()
             })
-            .choice(confirm, Kind::Primary, then);
+            .retry_choice(confirm, Kind::Primary, then);
+        d.stay_open = true;
         self.dialog = Some(d);
     }
 
     pub(crate) fn prompt_branch(&mut self, tab: u64, at: Option<String>, checkout: bool) {
         let title = if at.is_some() { "Create branch here" } else { "Create branch" };
-        self.ref_prompt(tab, title, "Branch name", "", "Create Branch", "branch", None, move |app, v| app.act(tab, Action::CreateBranch { name: s(v, "value"), at, checkout }));
+        self.ref_prompt(tab, title, "Branch name", "", "Create Branch", "branch", None, move |app, v| app.act_from_ref_dialog(tab, Action::CreateBranch { name: s(v, "value"), at: at.clone(), checkout }));
     }
 
     pub(crate) fn prompt_tag(&mut self, tab: u64, at: Option<String>, annotated: bool, name: String) {
@@ -79,21 +79,24 @@ impl App {
         self.ref_prompt(tab, title, "Tag name", &name, "Create Tag", "tag", Some(extra), move |app, v| {
             let msg = v.text("extra");
             if annotated && msg.trim().is_empty() {
-                app.toast(false, "Enter an annotation message to create an annotated tag.");
-                return app.prompt_tag(tab, at, true, s(v, "value"));
+                if let Some(dialog) = app.dialog.as_mut() {
+                    dialog.error = Some("Enter an annotation message to create an annotated tag.".into());
+                }
+                return;
             }
-            app.act(tab, Action::CreateTag { name: s(v, "value"), at, message: Some(msg).filter(|m| !m.is_empty()) });
+            app.act_from_ref_dialog(tab, Action::CreateTag { name: s(v, "value"), at: at.clone(), message: Some(msg).filter(|m| !m.is_empty()) });
         });
     }
 
     pub(crate) fn prompt_rename_branch(&mut self, tab: u64, old: &str) {
         let old = old.to_owned();
-        self.ref_prompt(tab, &format!("Rename {old}"), "New branch name", &old.clone(), "Rename", "branch", None, move |app, v| app.act(tab, Action::RenameBranch { old, new: s(v, "value") }));
+        self.ref_prompt(tab, &format!("Rename {old}"), "New branch name", &old.clone(), "Rename", "branch", None, move |app, v| app.act_from_ref_dialog(tab, Action::RenameBranch { old: old.clone(), new: s(v, "value") }));
     }
 
     pub(crate) fn prompt_stash_branch(&mut self, tab: u64, index: usize, sha: String) {
         self.ref_prompt(tab, "Create branch from stash", "Branch name", "", "Create Branch", "branch", None, move |app, v| {
-            app.act(tab, Action::StashBranch { index, expected: Some(sha), name: s(v, "value") });
+            app.dialog = None;
+            app.act(tab, Action::StashBranch { index, expected: Some(sha.clone()), name: s(v, "value") });
         });
     }
 

@@ -94,6 +94,48 @@ impl App {
         self.settings.get_root("profiles").unwrap_or_default()
     }
 
+    fn ensure_default_profile(&mut self, profiles: &mut Vec<serde_json::Value>) {
+        if profiles.is_empty() {
+            let identity = gitcraft_core::prefs::config_get(None, "global", &["user.name".into(), "user.email".into()]);
+            profiles.push(serde_json::json!({
+                "id": "default", "name": "Default Profile", "icon": 0,
+                "gitName": identity.get("user.name").cloned().unwrap_or_default(),
+                "gitEmail": identity.get("user.email").cloned().unwrap_or_default(),
+                "settings": self.settings.settings_value(),
+            }));
+            self.settings.set_root("activeProfile", "default");
+        }
+    }
+
+    pub(crate) fn edit_profile_dialog(&mut self, index: usize) {
+        use super::dialogs::{Dialog, Field, FieldKind};
+        let profiles = self.profiles();
+        let Some(profile) = profiles.get(index).cloned().or_else(|| {
+            (profiles.is_empty() && index == 0).then(|| serde_json::json!({"id": "default", "name": "Default Profile", "icon": 0}))
+        }) else { return };
+        let id = profile["id"].clone();
+        let icons = (0..4).map(|i| (i.to_string(), format!("Icon {}", i + 1))).collect();
+        let fields = vec![
+            Field::new("icon", "Profile Icon", FieldKind::Select(icons)),
+            Field::new("name", "Profile Name", FieldKind::Text),
+        ];
+        self.dialog = Some(Dialog::form("Edit Profile", fields, "Save", move |app, values| {
+            let mut profiles = app.profiles();
+            if id == "default" {
+                app.ensure_default_profile(&mut profiles);
+            }
+            let Some(profile) = profiles.iter_mut().find(|profile| profile["id"] == id) else {
+                return app.toast(false, "This profile is no longer available.");
+            };
+            profile["name"] = serde_json::json!(values.text("name").trim());
+            profile["icon"] = serde_json::json!(values.text("icon").parse::<u32>().unwrap_or(0));
+            app.settings.set_root("profiles", profiles);
+        })
+        .text_value("name", profile["name"].as_str().unwrap_or("Profile"))
+        .text_value("icon", &profile["icon"].as_u64().unwrap_or(0).to_string())
+        .checked(|v| v.text("name").trim().is_empty().then(String::new)));
+    }
+
     /// Switch profile: keep this profile's settings, load the other's, and apply its Git identity.
     pub(crate) fn switch_profile(&mut self, index: usize) {
         let mut profiles = self.profiles();
@@ -160,12 +202,7 @@ impl App {
         ];
         let d = Dialog::form("Add Profile", fields, "Add Profile", |app, v| {
             let mut profiles = app.profiles();
-            if profiles.is_empty() {
-                // The profile in use becomes the first one, so it can be switched back to.
-                let identity = gitcraft_core::prefs::config_get(None, "global", &["user.name".into(), "user.email".into()]);
-                profiles.push(serde_json::json!({"id": "default", "name": "Default Profile", "gitName": identity.get("user.name").cloned().unwrap_or_default(), "gitEmail": identity.get("user.email").cloned().unwrap_or_default(), "icon": 0, "settings": app.settings.settings_value()}));
-                app.settings.set_root("activeProfile", "default");
-            }
+            app.ensure_default_profile(&mut profiles);
             let id = format!("p{}", chrono::Local::now().timestamp_millis());
             let settings = if v.flag("copy") { app.settings.settings_value() } else { serde_json::Value::Null };
             let name = if v.text("name").trim().is_empty() { "Profile".to_owned() } else { v.text("name").trim().to_owned() };
@@ -523,6 +560,23 @@ fn notice_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
 mod tests {
     use super::*;
     use crate::app::{Notice, StartOptions};
+
+    #[test]
+    fn editing_the_default_profile_keeps_current_preferences() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("tabWidth", 256);
+        app.edit_profile_dialog(0);
+        let mut dialog = app.dialog.take().unwrap();
+        assert_eq!(dialog.values.text("name"), "Default Profile");
+        assert!(app.profiles().is_empty());
+        dialog.values.0.insert("name".into(), super::super::dialogs::Value::Text("Personal".into()));
+        dialog.values.0.insert("icon".into(), super::super::dialogs::Value::Text("2".into()));
+        (dialog.choices.pop().unwrap().then)(&mut app, &dialog.values);
+        assert_eq!(app.settings.active_profile(), ("Personal".into(), 2));
+        assert_eq!(app.profiles()[0]["settings"]["tabWidth"], 256);
+        assert_eq!(app.settings.num("tabWidth", 0.0), 256.0);
+    }
 
     #[test]
     fn failure_toasts_stay_in_the_notification_inbox() {
