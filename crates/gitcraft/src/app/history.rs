@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 pub struct HistoryUi {
     pub file: String,
+    pub start: Option<String>,
     pub entries: Vec<HistoryEntry>,
     pub cursor: Option<FileHistoryCursor>,
     pub loading: bool,
@@ -31,7 +32,7 @@ pub struct HistoryUi {
 
 impl Default for HistoryUi {
     fn default() -> Self {
-        HistoryUi { file: String::new(), entries: Vec::new(), cursor: None, loading: false, error: None, ignore_revs: true, blame: HashMap::new(), blame_reads: HashMap::new(), hover: None, request: 0 }
+        HistoryUi { file: String::new(), start: None, entries: Vec::new(), cursor: None, loading: false, error: None, ignore_revs: true, blame: HashMap::new(), blame_reads: HashMap::new(), hover: None, request: 0 }
     }
 }
 
@@ -58,6 +59,7 @@ impl App {
         }
         r.history_ui.loading = true;
         let (path, file, cursor) = (r.path.clone(), r.history_ui.file.clone(), r.history_ui.cursor.clone());
+        let cursor = cursor.or_else(|| r.history_ui.start.clone().map(|tip| FileHistoryCursor { tip, offset: 0 }));
         // Each read has a number; only the latest one's page is added, so a read for this file
         // from before it was opened again doesn't add its page.
         self.history_reads += 1;
@@ -102,15 +104,15 @@ impl App {
 
     pub(crate) fn history_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, target: &HistoryTarget, later: &mut Vec<Later>) {
         let c = p();
-        if r.history_ui.file != target.file {
+        if r.history_ui.file != target.file || r.history_ui.start != target.start {
             let ignore = r.history_ui.ignore_revs;
-            r.history_ui = HistoryUi { file: target.file.clone(), ignore_revs: ignore, ..Default::default() };
+            r.history_ui = HistoryUi { file: target.file.clone(), start: target.start.clone(), ignore_revs: ignore, ..Default::default() };
             later.push(Box::new(move |app| app.want_history_page(tab)));
         }
         let h = &mut r.history_ui;
         let selected = target.sha.as_ref().and_then(|s| h.entries.iter().find(|e| e.commit.sha == *s));
         let current = selected.or(h.entries.first()).map(|e| (e.commit.sha.clone(), e.path.clone(), e.commit.parents.first().cloned()));
-        let blame_file = if target.sha.is_some() { selected.map(|e| e.path.clone()) } else { Some(target.file.clone()) };
+        let blame_file = if target.sha == target.start || target.sha.is_none() { Some(target.file.clone()) } else { selected.map(|e| e.path.clone()) };
         let w = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
         ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
@@ -183,7 +185,7 @@ impl App {
             if !h.loading && h.error.is_none() && h.entries.is_empty() {
                 note(ui, "No commits touch this file.", c.fg3);
             }
-            if target.mode == HistoryMode::Blame {
+            if target.mode == HistoryMode::Blame && target.start.is_none() {
                 let (row, resp) = ui.allocate_exact_size(vec2(250.0, 34.0), Sense::click());
                 let on = target.sha.is_none();
                 ui.painter().rect_filled(row, CornerRadius::ZERO, if on { c.selrow } else if resp.hovered() { c.hoverrow } else { Color32::TRANSPARENT });

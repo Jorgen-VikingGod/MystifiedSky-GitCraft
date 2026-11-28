@@ -270,7 +270,7 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
 /// The selection moved by the keyboard (j/k, arrows, Home/End; with Shift along the history).
 fn keyboard(r: &mut RepoTab, ctx: &egui::Context) {
     let Some(v) = &r.view else { return };
-    if ctx.egui_wants_keyboard_input() || super::dialog_open(ctx) {
+    if ctx.egui_wants_keyboard_input() || super::dialog_open(ctx) || egui::Popup::is_any_open(ctx) {
         return;
     }
     let wip = !v.data.status.staged.is_empty() || !v.data.status.unstaged.is_empty();
@@ -749,9 +749,16 @@ impl App {
         let mut scroll = egui::ScrollArea::both().id_salt(("graph", tab)).auto_shrink([false, false]).content_margin(0);
         let view_h = ui.available_height();
         if r.ui.reveal {
-            r.ui.reveal = false;
+            if selected_idx.is_none() && r.ui.reveal_more && v.data.has_more && r.page_error.is_none() {
+                if !r.page_loading && !r.loading {
+                    later.push(Box::new(move |app| app.load_more(tab)));
+                }
+            } else {
+                r.ui.reveal = false;
+                r.ui.reveal_more = false;
+            }
             if let Some(sel) = selected_idx {
-                let state = egui::scroll_area::State::load(ui.ctx(), ui.scope_id().with(egui::Id::NULL.with(("graph", tab))));
+                let state = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(("graph", tab)));
                 let top = sel as f32 * ROW;
                 if let Some(state) = state {
                     let y = state.clamped_offset().y;
@@ -1366,50 +1373,58 @@ impl App {
         let c = p();
         let mut jump: Option<bool> = None;
         let mut close = false;
-        bar(ui, 34.0, c.panel, |ui| {
-            ui.add_space(8.0);
-            let w = (ui.available_width() - 420.0).max(120.0);
-            let id = ui.scope_id().with(("search", tab));
-            let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-            let focused = ui.memory(|m| m.has_focus(id));
-            ui.painter().rect(rect, CornerRadius::same(3), c.field, Stroke::new(1.0, if focused { ACCENT } else { c.white(0.1) }), StrokeKind::Inside);
-            let edit = egui::TextEdit::singleline(&mut r.ui.search).id(id).frame(egui::Frame::NONE).font(FontId::proportional(12.5)).hint_text(egui::RichText::new("Search commits by message, author or sha").color(c.fg3)).align(Align2::LEFT_CENTER).desired_width(w - 12.0);
-            let resp = ui.put(rect.shrink2(vec2(6.0, 0.0)), edit);
-            if r.ui.focus_search {
-                resp.request_focus();
-                r.ui.focus_search = false;
-            }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                jump = Some(!ui.input(|i| i.modifiers.shift));
-                resp.request_focus();
-            }
-            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                close = true;
-            }
-            ui.add_space(8.0);
-            if widgets::link(ui, "History filters", 11.5).clicked() {
-                later.push(Box::new(move |app| app.edit_history_filter(tab)));
-            }
-            ui.add_space(8.0);
-            if !r.ui.search.trim().is_empty() {
-                ui.label(egui::RichText::new(format!("{} in {} loaded commits", matches.len(), v.data.commits.len())).size(11.5).color(c.fg2));
-                if v.data.has_more && widgets::link(ui, "Search older commits", 11.5).clicked() {
-                    later.push(Box::new(move |app| app.load_more(tab)));
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                if widgets::icon_button(ui, Icon::X, 15.0, "Close (Esc)").clicked() {
-                    close = true;
-                }
-                if widgets::icon_button(ui, Icon::ChevronDown, 15.0, "Next (Enter)").clicked() {
-                    jump = Some(true);
-                }
-                if widgets::icon_button(ui, Icon::ChevronUp, 15.0, "Previous (Shift+Enter)").clicked() {
-                    jump = Some(false);
-                }
+        let graph = ui.max_rect();
+        let width = (graph.width() - 16.0).clamp(140.0, 426.0);
+        let margin = egui::Margin::same(8);
+        egui::Area::new(ui.scope_id().with(("commit_search_overlay", tab)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(graph.right() - width - 8.0, ui.cursor().top() + 6.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).fill(c.panel).inner_margin(margin).show(ui, |ui| {
+                    ui.set_width(width - 16.0);
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 88.0).max(36.0);
+                        let id = ui.scope_id().with(("search", tab));
+                        let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                        let focused = ui.memory(|m| m.has_focus(id));
+                        ui.painter().rect(rect, CornerRadius::same(3), c.field, Stroke::new(1.0, if focused { ACCENT } else { c.white(0.1) }), StrokeKind::Inside);
+                        let edit = egui::TextEdit::singleline(&mut r.ui.search).id(id).frame(egui::Frame::NONE).font(FontId::proportional(12.5)).hint_text(egui::RichText::new("Search commits by message, author or sha").color(c.fg3)).align(Align2::LEFT_CENTER).desired_width(w - 12.0);
+                        let resp = ui.put(rect.shrink2(vec2(6.0, 0.0)), edit);
+                        if r.ui.focus_search {
+                            resp.request_focus();
+                            r.ui.focus_search = false;
+                        }
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            jump = Some(!ui.input(|i| i.modifiers.shift));
+                            resp.request_focus();
+                        }
+                        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        if widgets::icon_button(ui, Icon::ChevronUp, 15.0, "Previous (Shift+Enter)").clicked() {
+                            jump = Some(false);
+                        }
+                        if widgets::icon_button(ui, Icon::ChevronDown, 15.0, "Next (Enter)").clicked() {
+                            jump = Some(true);
+                        }
+                        if widgets::icon_button(ui, Icon::X, 15.0, "Close (Esc)").clicked() {
+                            close = true;
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if widgets::link(ui, "History filters", 11.5).clicked() {
+                            later.push(Box::new(move |app| app.edit_history_filter(tab)));
+                        }
+                        ui.add_space(8.0);
+                        if !r.ui.search.trim().is_empty() {
+                            ui.label(egui::RichText::new(format!("{} in {} loaded commits", matches.len(), v.data.commits.len())).size(11.5).color(c.fg2));
+                            if v.data.has_more && widgets::link(ui, "Search older commits", 11.5).clicked() {
+                                later.push(Box::new(move |app| app.load_more(tab)));
+                            }
+                        }
+                    });
+                });
             });
-        });
         if close {
             r.ui.search_open = false;
             r.ui.search.clear();

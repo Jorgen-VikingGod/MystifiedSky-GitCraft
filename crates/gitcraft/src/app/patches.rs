@@ -54,6 +54,24 @@ impl App {
         });
     }
 
+    pub(crate) fn save_file_patch(&mut self, tab: u64, file: String, staged: bool, untracked: bool) {
+        let name = patch_name(file.rsplit('/').next().unwrap_or(&file));
+        let dialog = craft_dialogs::FileDialog::save().title("Save file patch").file_name(name).filter("Patch", &["patch", "diff"]);
+        self.pickers.ask(dialog, Pick::SaveFilePatch(tab, file, staged, untracked));
+    }
+
+    pub(crate) fn save_file_patch_to(&mut self, tab: u64, file: String, staged: bool, untracked: bool, destination: String) {
+        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
+        self.spawn(move || {
+            let result = gitcraft_core::extras::make_file_patch(std::path::Path::new(&path), &file, staged, untracked)
+                .and_then(|bytes| write_replacing(std::path::Path::new(&destination), &bytes));
+            match result {
+                Ok(()) => super::Msg::Toast(true, format!("Patch saved to {destination}")),
+                Err(e) => super::Msg::Toast(false, e),
+            }
+        });
+    }
+
     pub(crate) fn apply_patch(&mut self, tab: u64) {
         let dialog = craft_dialogs::FileDialog::open().title("Apply a patch").filter("Patch", &["patch", "diff"]);
         self.pickers.ask(dialog, Pick::ApplyPatch(tab));

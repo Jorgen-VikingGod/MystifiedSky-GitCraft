@@ -65,11 +65,38 @@ pub fn install(ctx: &egui::Context) {
         FontFamily::Name(EMOJI_FAMILY.into()),
         EMOJI_FACES.into_iter().map(str::to_owned).collect(),
     );
-    #[cfg(windows)]
-    let families = fonts.families.keys().cloned().collect();
+    let families: Vec<_> = fonts.families.keys().cloned().collect();
     ctx.set_fonts(fonts);
     #[cfg(windows)]
-    load_windows_emoji(ctx, families);
+    load_windows_emoji(ctx, families.clone());
+    load_cjk_fallbacks(ctx, families);
+}
+
+fn load_cjk_fallbacks(ctx: &Context, families: Vec<FontFamily>) {
+    static FACES: OnceLock<Vec<(&str, FontData)>> = OnceLock::new();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let faces = FACES.get_or_init(|| {
+            let mut db = fontdb::Database::new();
+            db.load_system_fonts();
+            [
+                ["Noto Sans CJK JP", "Yu Gothic", "Hiragino Sans", "Meiryo"],
+                ["Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei"],
+                ["Noto Sans CJK TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC"],
+                ["Noto Sans CJK KR", "Malgun Gothic", "Apple SD Gothic Neo", "NanumGothic"],
+            ].into_iter().filter_map(|names| names.into_iter().find_map(|name| regular_face(&db, name).map(|font| (name, font)))).collect()
+        });
+        for (name, data) in faces {
+            let target = families.iter().filter(|family| match family {
+                FontFamily::Name(name) => matches!(name.as_ref(), SEMIBOLD | BOLD),
+                _ => true,
+            }).cloned().map(|family| InsertFontFamily { family, priority: FontPriority::Lowest }).collect();
+            ctx.add_font(FontInsert::new(*name, data.clone(), target));
+        }
+        if !faces.is_empty() {
+            ctx.request_repaint();
+        }
+    });
 }
 
 #[cfg(windows)]

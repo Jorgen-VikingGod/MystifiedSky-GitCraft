@@ -275,6 +275,12 @@ impl App {
         items.push(Entry::Separator);
         if is_head {
             items.push(item(format!("Push {name}"), act(tab, Action::Push { force: false, lease: None, review: None })));
+        } else if r.kind == RefKind::Local && !repo.data.remotes.is_empty() {
+            items.push(item(format!("Push {name}"), act(tab, Action::PushBranch { branch: name.clone() })));
+        }
+        if r.kind == RefKind::Local && !r.upstream.is_empty() {
+            let pull = item(format!("Pull {name} (fast-forward only)"), act(tab, Action::PullBranch { branch: name.clone() }));
+            items.push(off(pull, in_worktree.is_none()));
         }
         if r.kind == RefKind::Local {
             let n = name.clone();
@@ -357,6 +363,21 @@ impl App {
         let mut items = vec![item(format!("Checkout the commit at {name}"), act(tab, Action::Checkout { target: r.sha.clone(), changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: false }))];
         let sha = r.sha.clone();
         items.push(item("Create branch here", move |app| app.prompt_branch(tab, Some(sha), true)));
+        if let Some(head) = repo.data.head_branch.as_deref() {
+            items.push(item(format!("Merge {name} into {head}"), act(tab, Action::Merge { branch: r.full.clone(), into: None, changes: Default::default() })));
+            items.push(item(format!("Rebase {head} onto {name}"), act(tab, Action::Rebase { onto: r.full.clone(), branch: None, changes: Default::default() })));
+            items.push(reset_menu(tab, repo, &r.sha));
+        }
+        let full = r.full.clone();
+        let solo = self.solo_refs(&repo.path).contains(&full);
+        items.push(item(if solo { "Stop Solo" } else { "Solo" }, move |app| app.toggle_ref_list(tab, "solo", &full)));
+        let (path, full, tag) = (repo.path.clone(), r.full.clone(), name.clone());
+        items.push(item("Show annotation", move |app| {
+            app.spawn(move || {
+                let text = super::left::read_tag_annotation(&path, &full);
+                super::Msg::Apply(Box::new(move |app| app.show_dialog(super::dialogs::Dialog::new(&tag, super::dialogs::Body::Text(text.unwrap_or_else(|| "This tag has no annotation.".into()))))))
+            });
+        }));
         items.push(Entry::Separator);
         if !repo.data.remotes.is_empty() {
             items.push(sub(format!("Push {name} to remote"), repo.data.remotes.iter().map(|remote| item(remote.clone(), act(tab, Action::PushTag { name: name.clone(), remote: remote.clone() }))).collect()));
@@ -424,11 +445,11 @@ impl App {
         let on_line = repo.data.head_branch.is_some() && line.contains(&c.sha);
         let refs: Vec<&GitRef> = repo.data.refs.iter().filter(|r| r.sha == c.sha && r.kind != RefKind::Tag).collect();
         let sha = c.sha.clone();
-        let mut items = Vec::new();
+        let mut tools = Vec::new();
         match &repo.data.bisect {
             Some(b) if b.first_bad.is_none() => {
                 let (a, b2, s) = (sha.clone(), sha.clone(), sha.clone());
-                items.push(sub(
+                tools.push(sub(
                     "Bisect",
                     vec![
                         item("Mark this commit good", move |app| app.run_bisect(tab, "good", Some(a), None)),
@@ -439,16 +460,14 @@ impl App {
             }
             None => {
                 let s = sha.clone();
-                items.push(item("Start bisect here (bad)", move |app| {
+                tools.push(item("Start bisect here (bad)", move |app| {
                     let s = s.clone();
                     app.show_dialog(super::dialogs::Dialog::prompt("Start bisect", "Known-good commit, branch, or tag", "", "Start bisect", move |app, v| app.run_bisect(tab, "start", Some(s), Some(v.text("value").trim().to_owned()))));
                 }));
             }
             _ => {}
         }
-        if repo.data.head_branch.is_some() && !is_head {
-            items.push(item(format!("Rebase {head} onto this commit"), act(tab, Action::Rebase { onto: sha.clone(), branch: None, changes: Default::default() })));
-        }
+        let mut items = Vec::new();
         let checkout: Vec<Entry> = refs
             .iter()
             .map(|r| {
@@ -467,9 +486,19 @@ impl App {
             let s = r.sha.clone();
             worktree.push(item(r.name.clone(), move |app| app.add_worktree(tab, Some(s))));
         }
-        items.push(sub("Create worktree from", worktree));
+        tools.push(sub("Create worktree from", worktree));
         let s = sha.clone();
         items.push(item("Create branch here", move |app| app.prompt_branch(tab, Some(s), true)));
+        let s = sha.clone();
+        items.push(item("Create tag here", move |app| app.prompt_tag(tab, Some(s), false, String::new())));
+        let s = sha.clone();
+        items.push(item("Create annotated tag here", move |app| app.prompt_tag(tab, Some(s), true, String::new())));
+        items.push(Entry::Separator);
+        let s = sha.clone();
+        items.push(item("Copy commit sha", move |app| app.copy(&s)));
+        let message = if c.body.is_empty() { c.summary.clone() } else { format!("{}\n\n{}", c.summary, c.body) };
+        items.push(item("Copy commit message", move |app| app.copy(&message)));
+        items.extend(self.link_items(tab, repo, "Copy link to this commit", super::weblinks::Target::Commit(sha.clone()), None));
         items.push(Entry::Separator);
         items.push(self.commit_action(tab, repo, c, false, !is_head));
         items.push(reset_menu(tab, repo, &c.sha));
@@ -483,8 +512,13 @@ impl App {
             on_line && !repo.data.status.staged.is_empty(),
         ));
         items.push(self.commit_action(tab, repo, c, true, true));
+        if repo.data.head_branch.is_some() && !is_head {
+            items.push(item(format!("Rebase {head} onto this commit"), act(tab, Action::Rebase { onto: sha.clone(), branch: None, changes: Default::default() })));
+        }
+        items.push(sub("Edit commit history", self.history_items(tab, repo, c)));
+        items.push(Entry::Separator);
         let (s, name) = (sha.clone(), super::patches::patch_name(&c.summary));
-        items.push(item("Create patch from commit", move |app| app.save_patch(tab, vec![s], &name)));
+        tools.push(item("Create patch from commit", move |app| app.save_patch(tab, vec![s], &name)));
         if repo.data.head_branch.is_some() && !repo.data.remotes.is_empty() {
             let h = head.clone();
             items.push(item(format!("Push {head} and start a pull request"), move |app| app.start_pull_request(tab, &h)));
@@ -493,9 +527,8 @@ impl App {
             let n = r.name.clone();
             items.push(item("Explain Branch Changes (Preview)", move |app| app.explain_branch(tab, &n)));
         }
-        items.push(Entry::Separator);
         let s = sha.clone();
-        items.push(item("Compare commit against working directory", move |app| {
+        tools.push(item("Compare commit against working directory", move |app| {
             if let Some(r) = app.repo_mut(tab) {
                 r.ui.compare_workdir = Some(s.clone());
                 r.ui.multi.clear();
@@ -504,8 +537,7 @@ impl App {
                 r.ui.history = None;
             }
         }));
-        items.push(Entry::Separator);
-        items.push(sub("Edit commit history", self.history_items(tab, repo, c)));
+        items.extend(tools);
         items.push(Entry::Separator);
         let pinned = self.pinned_ref(&repo.path);
         for r in &refs {
@@ -517,16 +549,6 @@ impl App {
             let full = r.full.clone();
             items.push(item(format!("Solo: {}", r.name), move |app| app.toggle_ref_list(tab, "solo", &full)));
         }
-        let s = sha.clone();
-        items.push(item("Copy commit sha", move |app| app.copy(&s)));
-        let message = if c.body.is_empty() { c.summary.clone() } else { format!("{}\n\n{}", c.summary, c.body) };
-        items.push(item("Copy commit message", move |app| app.copy(&message)));
-        items.extend(self.link_items(tab, repo, "Copy link to this commit", super::weblinks::Target::Commit(sha.clone()), None));
-        items.push(Entry::Separator);
-        let s = sha.clone();
-        items.push(item("Create tag here", move |app| app.prompt_tag(tab, Some(s), false, String::new())));
-        let s = sha.clone();
-        items.push(item("Create annotated tag here", move |app| app.prompt_tag(tab, Some(s), true, String::new())));
         items
     }
 
@@ -575,6 +597,7 @@ impl App {
         vec![
             item("Apply Stash", act(tab, Action::StashApply { index, expected: Some(s1), without_index: false })),
             item("Pop Stash", act(tab, Action::StashPop { index, expected: Some(s2), without_index: false })),
+            item("Create branch from stash…", move |app| app.prompt_stash_branch(tab, index, sha)),
             item("Edit stash message", move |app| {
                 app.show_dialog(super::dialogs::Dialog::prompt("Edit stash message", "Stash message", &m, "Save", move |app, v| {
                     app.act(tab, Action::StashRename { index, expected: Some(s3), message: v.text("value") })
@@ -637,6 +660,15 @@ impl App {
             items.push(item(format!("Track {ext} files with Git LFS"), act(tab, Action::LfsTrack { pattern: format!("*{ext}"), lockable: false })));
         }
         if !in_commit {
+            let untracked = !staged && !tracked;
+            let patch_file = f.clone();
+            items.push(item("Create patch from file changes", move |app| app.save_file_patch(tab, patch_file, staged, untracked)));
+            if gitcraft_core::files::repo_file(std::path::Path::new(&repo.path), file).is_ok_and(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file())) {
+                let deleted = f.clone();
+                items.push(danger("Delete file", move |app| {
+                    app.confirm_act(tab, "Delete this file?", &format!("Permanently delete {deleted} from the working directory? Unstaged or untracked contents will be lost. Staged changes are kept."), "Delete File", Action::DeleteWorkingFile { file: deleted.clone() });
+                }));
+            }
             let mut lfs = vec![
                 item("Lock file", act(tab, Action::LfsLock { path: f.clone() })),
                 item("Unlock file", act(tab, Action::LfsUnlock { path: f.clone(), force: false })),
@@ -667,7 +699,8 @@ impl App {
         items.push(item("Open in File Manager", move |app| app.reveal_file(tab, &f2)));
         items.push(Entry::Separator);
         let f2 = f.clone();
-        items.push(item("File History", move |app| app.open_history(tab, &f2, super::repo::HistoryMode::History)));
+        let start = commit.map(str::to_owned);
+        items.push(item("File History", move |app| app.open_history_at(tab, &f2, super::repo::HistoryMode::History, start)));
         if let Some(sep) = file.rfind('/').filter(|i| *i > 0) {
             let folder = file[..sep].to_owned();
             items.push(item("Containing folder history", move |app| {
@@ -675,7 +708,8 @@ impl App {
             }));
         }
         let f2 = f.clone();
-        items.push(item("Blame", move |app| app.open_history(tab, &f2, super::repo::HistoryMode::Blame)));
+        let start = commit.map(str::to_owned);
+        items.push(item("Blame", move |app| app.open_history_at(tab, &f2, super::repo::HistoryMode::Blame, start)));
         items
     }
 }
@@ -813,6 +847,7 @@ mod tests {
             sha: sha.into(),
             kind: RefKind::Local,
             upstream: String::new(),
+            upstream_gone: false,
             ahead: 0,
             behind: 0,
         };

@@ -448,16 +448,25 @@ impl App {
                             toggle_fav = Some(path.clone());
                         }
                         let name = super::folder_name(path);
+                        let main = sum.as_ref().and_then(|s| s.main_worktree.as_deref());
                         let ng = widgets::fit(ui, &name, super::fonts::semibold(12.5), c.link, cols[0] - 12.0);
-                        let nr = Rect::from_min_size(pos2(star.right() + 8.0, row.center().y - ng.size().y / 2.0), ng.size());
+                        let label_y = if main.is_some() { row.center().y - 7.0 } else { row.center().y };
+                        let nr = Rect::from_min_size(pos2(star.right() + 8.0, label_y - ng.size().y / 2.0), ng.size());
+                        if let Some(main) = main {
+                            let label = format!("worktree of {}", super::folder_name(main));
+                            let note = widgets::fit(ui, &label, FontId::proportional(10.5), c.fg3, cols[0] - 12.0);
+                            ui.painter().galley(pos2(nr.left(), row.center().y + 1.0), note, c.fg3);
+                        }
                         ui.painter().galley(nr.min, ng, c.link);
                         if ui.interact(nr, ui.scope_id().with(("open", title, path)), Sense::click()).tip("Open").clicked() {
                             open_paths.push(path.clone());
                             close = true;
                         }
                         let location_x = star.right() + 8.0 + cols[0];
-                        let pg = widgets::fit(ui, path, FontId::proportional(12.5), c.fg3, cols[1] - 12.0);
-                        ui.painter().galley(pos2(location_x, row.center().y - pg.size().y / 2.0), pg, c.fg3);
+                        let pg = widgets::fit_path(ui, path, FontId::proportional(12.5), c.fg3, cols[1] - 12.0);
+                        let path_rect = Rect::from_min_size(pos2(location_x, row.center().y - pg.size().y / 2.0), pg.size());
+                        ui.painter().galley(path_rect.min, pg, c.fg3);
+                        ui.interact(path_rect, ui.scope_id().with(("location", title, path)), Sense::hover()).tip(path);
                         if let Some(up) = sum.as_ref().and_then(|s| s.upstream.as_deref()) {
                             let ug = widgets::fit(ui, up, FontId::proportional(12.0), c.fg2, cols[2] - 12.0);
                             ui.painter().galley(pos2(location_x + cols[1], row.center().y - ug.size().y / 2.0), ug, c.fg2);

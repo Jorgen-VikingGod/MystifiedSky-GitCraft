@@ -86,6 +86,8 @@ pub struct Toast {
 /// One entry of the bell's list.
 pub struct Notice {
     pub text: String,
+    pub repository: Option<(String, String)>,
+    pub action: Option<&'static str>,
     pub at: i64,
     pub read: bool,
 }
@@ -771,9 +773,15 @@ impl App {
     }
 
     pub(crate) fn toast(&mut self, ok: bool, text: impl Into<String>) {
+        self.toast_with_context(ok, text, None);
+    }
+
+    fn toast_with_context(&mut self, ok: bool, text: impl Into<String>, context: Option<(u64, &'static str)>) {
         let text = text.into();
         if !ok {
-            self.notify(&text);
+            let repository = context.and_then(|(tab, _)| self.tabs.iter().find(|t| t.id == tab))
+                .and_then(|t| t.path().map(|path| (path.to_owned(), t.title.clone())));
+            self.notify(&text, repository, context.map(|(_, operation)| operation));
         }
         self.toasts.push(Toast { ok, text, until: Instant::now() + Duration::from_secs(if ok { 4 } else { 8 }) });
         if self.toasts.len() > 5 {
@@ -1003,7 +1011,7 @@ impl App {
             "history" | "blame" => {
                 let tracked = gitcraft_core::files::tracked_files(std::path::Path::new(&r.path)).ok().and_then(|f| f.into_iter().next());
                 if let Some(f) = tracked {
-                    r.ui.history = Some(repo::HistoryTarget { file: f, mode: if view == "blame" { repo::HistoryMode::Blame } else { repo::HistoryMode::History }, sha: None });
+                    r.ui.history = Some(repo::HistoryTarget { file: f, mode: if view == "blame" { repo::HistoryMode::Blame } else { repo::HistoryMode::History }, start: None, sha: None });
                 }
             }
             "commit" => {
@@ -1267,6 +1275,46 @@ mod tests {
         assert_eq!(app.tabs.len(), before + 1);
         assert_eq!(app.repo_tab_id(&path), id);
         assert_eq!(app.tabs.len(), before + 1);
+    }
+
+    #[test]
+    fn issue_small_unstaged_diff_loads_after_a_large_preview_request() {
+        let folder = std::env::temp_dir().join(format!("gitcraft-diff-switch-{}-{}", std::process::id(), unique_id()));
+        std::fs::create_dir(&folder).unwrap();
+        let git = |args: &[&str]| {
+            let out = gitcraft_core::git::run(&folder, args);
+            assert!(out.ok, "{}", out.message());
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(folder.join("modify.txt"), "before\n").unwrap();
+        git(&["add", "--", "modify.txt"]);
+        std::fs::write(folder.join("modify.txt"), "after\n").unwrap();
+        std::fs::write(folder.join("big.txt"), "a line\n".repeat(800_000)).unwrap();
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        let path = folder.to_string_lossy();
+        let tab = app.repo_tab_id(&path);
+        app.ensure_repo(tab, &path);
+        let target = |file: &str, untracked| repo::DiffTarget { source: gitcraft_core::git::DiffSource::Unstaged, file: file.into(), untracked, parent: None };
+        let big = target("big.txt", true);
+        let small = target("modify.txt", false);
+        let key = diff::diff_key(&small, false);
+        app.want_diff(tab, big.clone(), true);
+        app.want_diff(tab, small, false);
+        let mut small_ready = false;
+        let mut large_ready = false;
+        let start = Instant::now();
+        while !(small_ready && large_ready) && start.elapsed() < Duration::from_secs(25) {
+            for msg in app.inbox.take() { app.handle(msg); }
+            small_ready = app.diffs.get(&(tab, key.clone())).is_some_and(|cache| {
+                matches!(&cache.lines, Some(repo::Loaded::Ready(lines)) if lines.iter().any(|line| line.text == "after"))
+            });
+            large_ready = app.diffs.get(&(tab, diff::diff_key(&big, true))).is_some_and(|cache| matches!(&cache.versions, Some(repo::Loaded::Ready(_))));
+            if !(small_ready && large_ready) { std::thread::sleep(Duration::from_millis(10)); }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(small_ready && large_ready);
     }
 
     #[test]

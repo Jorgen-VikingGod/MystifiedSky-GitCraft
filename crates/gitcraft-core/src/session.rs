@@ -116,7 +116,7 @@ pub fn place_stashes(commits: &mut Vec<git::Commit>, stashes: Vec<git::Stash>) -
             continue;
         };
         let at = commits[..base].iter().position(|c| c.time <= s.time).unwrap_or(base);
-        commits.insert(at, git::Commit { sha: s.sha.clone(), parents: vec![s.base.clone()], author: s.author.clone(), email: s.email.clone(), time: s.time, summary: s.message.clone(), body: String::new() });
+        commits.insert(at, git::Commit { sha: s.sha.clone(), parents: vec![s.base.clone()], author: s.author.clone(), email: s.email.clone(), time: s.time, summary: s.display_message().to_owned(), body: String::new() });
     }
     later
 }
@@ -505,7 +505,9 @@ mod tests {
         let order: Vec<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
         assert_eq!(order, ["s1", "c3", "c2", "s0", "c1"]);
         assert_eq!(commits[0].parents, ["c2"], "a stash row's only parent is its commit");
-        assert_eq!(commits[0].summary, "On main: s1");
+        assert_eq!(commits[0].summary, "s1");
+        assert_eq!(later[0].source_branch(), Some("main"));
+        assert_eq!(later[0].message, "On main: s9");
         assert_eq!(later.len(), 1);
         assert_eq!(later[0].sha, "s9");
     }

@@ -47,6 +47,7 @@ fn preview_contents(dir: &Path, rev: &str, file: &str, limit: usize) -> Result<O
 
 #[derive(Serialize, Default)]
 pub struct FileVersions {
+    pub original_path: Option<String>,
     pub new_token: Option<String>,
     pub too_large: bool,
     pub preview_limit: usize,
@@ -128,13 +129,14 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     let limit = if allow_large { LARGE_PREVIEW_MAX } else { PREVIEW_MAX };
     let (old_rev, new_rev) = sides(src, parent);
     let original = if untracked { file.to_owned() } else { git::rename_source(dir, src, file, parent) };
+    let original_path = (original != file).then(|| original.clone());
     let old = if untracked { Ok(None) } else { old_rev.as_deref().map(|r| preview_contents(dir, r, &original, limit)).unwrap_or(Ok(None)) };
     let new = preview_contents(dir, &new_rev, file, limit);
     let lockable = new_rev == WORKDIR && crate::manage::lfs_lockable(dir, file).unwrap_or(false);
     let (Ok(old), Ok(new)) = (old, new) else {
-        return FileVersions { too_large: true, preview_limit: limit, lockable, ..Default::default() };
+        return FileVersions { original_path, too_large: true, preview_limit: limit, lockable, ..Default::default() };
     };
-    let mut v = FileVersions { encoding: "UTF-8".into(), editable: new_rev == WORKDIR, lockable, ..Default::default() };
+    let mut v = FileVersions { original_path, encoding: "UTF-8".into(), editable: new_rev == WORKDIR, lockable, ..Default::default() };
     if new_rev == WORKDIR { v.new_token = Some(content_token(new.as_deref())); }
     if let Some(mime) = mime_of(file) {
         let enc = |b: &Vec<u8>| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
@@ -760,12 +762,12 @@ pub fn range_files(dir: &Path, from: &str, to: &str) -> Result<Vec<FileChange>, 
     while let Some(st) = it.next() {
         let ch = st.chars().next().unwrap_or('M');
         if ch == 'R' || ch == 'C' {
-            let _old = it.next();
+            let original_path = it.next().map(str::to_owned);
             if let Some(p) = it.next() {
-                out.push(FileChange { path: p.to_string(), status: 'R' });
+                out.push(FileChange { path: p.to_string(), original_path, status: 'R' });
             }
         } else if let Some(p) = it.next() {
-            out.push(FileChange { path: p.to_string(), status: ch });
+            out.push(FileChange { path: p.to_string(), original_path: None, status: ch });
         }
     }
     Ok(out)

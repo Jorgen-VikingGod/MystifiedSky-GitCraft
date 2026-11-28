@@ -9,6 +9,26 @@ use crate::metrics::{DIFF_CONTEXT_LINES, DIFF_INTERHUNK_LINES, MERGE_RENAME_LIMI
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+pub fn make_file_patch(dir: &Path, file: &str, staged: bool, untracked: bool) -> Result<Vec<u8>, String> {
+    crate::files::repo_file(dir, file)?;
+    let original = git::rename_source(dir, if staged { &git::DiffSource::Staged } else { &git::DiffSource::Unstaged }, file, None);
+    let mut args = vec!["--literal-pathspecs", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"];
+    if untracked {
+        args.extend(["--no-index", "--", "/dev/null", file]);
+    } else {
+        if staged { args.push("--cached"); }
+        args.extend(["--", file]);
+        if original != file { args.push(&original); }
+    }
+    let output = crate::read_jobs::run_bytes(git::git_command(dir, &args), 64 * 1024 * 1024, None);
+    // A successful --no-index comparison exits 1 when the two files differ.
+    if !output.ok && !(untracked && !output.stdout.is_empty() && output.stderr.is_empty()) {
+        return Err(git::redact_diagnostic(&String::from_utf8_lossy(&output.stderr)));
+    }
+    if output.stdout.is_empty() { return Err("This file has no changes to export.".into()); }
+    Ok(output.stdout)
+}
+
 /// A patch of uncommitted changes (`wip`) or of the given commits (oldest first, mailbox format).
 pub fn make_patch(dir: &Path, shas: &[String]) -> Result<Vec<u8>, String> {
     let patch_bytes = |args: &[&str]| {
@@ -193,6 +213,7 @@ pub struct RepoSummary {
     pub behind: u32,
     /// The checked-out branch's upstream (`origin/main`), when it has one.
     pub upstream: Option<String>,
+    pub main_worktree: Option<String>,
 }
 
 /// Branch, uncommitted-change count and ahead / behind for the Repository Management list.
@@ -208,6 +229,12 @@ pub fn repo_summary(dir: &Path) -> RepoSummary {
         return RepoSummary::default();
     }
     let mut s = RepoSummary { exists: true, ..Default::default() };
+    if dir.join(".git").is_file() {
+        s.main_worktree = git::try_worktrees(dir).ok().and_then(|list| list.into_iter().next()).and_then(|first| {
+            let target = Path::new(&first.path).canonicalize().ok()?;
+            (target != dir.canonicalize().ok()?).then_some(first.path)
+        });
+    }
     let mut records = o.stdout.split('\0');
     while let Some(line) = records.next() {
         if let Some(b) = line.strip_prefix("# branch.head ") {

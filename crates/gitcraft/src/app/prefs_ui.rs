@@ -497,7 +497,7 @@ impl App {
                         ui.add_space(12.0);
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                         icons::paint(ui, r, Icon::Folder, 12.0, c.fg2);
-                        ui.label(egui::RichText::new(format!("Repo:{tab_title}")).size(12.0).color(c.fg2));
+                        ui.label(egui::RichText::new(format!("Repo: {tab_title}")).size(12.0).color(c.fg2));
                     });
                     ui.add_space(4.0);
                     for (id, label, icon) in repo {
@@ -780,9 +780,7 @@ impl App {
             "general" => {
                 h(ui, "General");
                 self.want_config("global", None, &["core.autocrlf", "core.longpaths"]);
-                let fetch = self.settings.num("autoFetchMin", super::DEFAULT_AUTO_FETCH_MINUTES);
-                let w = (fetch > 0.0 && fetch < 2.0).then_some("If you have many visible remotes, this may impact performance.");
-                row(ui, "Auto-Fetch Interval", "Fetches when a repository opens, then at this interval in minutes. Set to 0 to disable auto-fetch.", w, None, false, |ui| self.num(ui, pui, s("autoFetchMin"), 0.0, 60.0, 90.0));
+                row(ui, "Auto-Fetch Interval", "Fetches when a repository opens, then at this interval in minutes. Short intervals use more network and CPU time when several repositories are open. Set to 0 to disable auto-fetch.", None, None, false, |ui| self.num(ui, pui, s("autoFetchMin"), 0.0, 60.0, 90.0));
                 row(ui, "Auto-Prune", "", None, None, false, |ui| self.toggle(ui, s("autoPrune"), true));
                 row(ui, "Keep submodules up to date", "Automatically update all submodules after performing a Git action", None, None, false, |ui| self.toggle(ui, s("autoUpdateSubmodules"), true));
                 let b = self.settings.string("defaultBranch", "main");
@@ -793,16 +791,15 @@ impl App {
                 if cfg!(windows) {
                     row(ui, "Longpaths", "Sets core.longpaths in your global Git Config. By default, Windows only supports file paths less than 260 characters. Enable support for longer file paths.", None, None, false, |ui| self.toggle(ui, Target::Config("global".into(), None, "core.longpaths".into()), true));
                 }
-                row(ui, "Use In-App Terminal Instead", "Open External Terminal (Alt+T) and the Terminal button use the built-in terminal.", None, None, false, |ui| self.toggle(ui, s("useInAppTerminal"), true));
+                row(ui, "Use In-App Terminal Instead", "Use the built-in terminal for Open External Terminal (Alt+T). The toolbar Terminal button always opens the terminal panel.", None, None, false, |ui| self.toggle(ui, s("useInAppTerminal"), true));
                 row(ui, "Remember tabs", "", None, None, false, |ui| self.toggle(ui, s("rememberTabs"), true));
-                let ic = self.settings.num("initialCommits", 2000.0);
-                row(ui, "Initial Commits in Graph", "Minimum 500. If commit lazy loading is enabled, GitCraft will load additional commits if you reach the earliest commit in the Graph.", (ic > 2000.0).then_some("Increasing this value may adversely affect performance."), None, false, |ui| self.num(ui, pui, s("initialCommits"), 500.0, 100000.0, 90.0));
+                row(ui, "Initial Commits in Graph", "Minimum 500. Higher values use more memory and can slow down opening a large repository. With lazy loading, the graph loads older commits as you scroll.", None, None, false, |ui| self.num(ui, pui, s("initialCommits"), 500.0, 100000.0, 90.0));
                 row(ui, "Lazy Load Commits in Graph", "", None, None, false, |ui| self.toggle(ui, s("lazyLoad"), true));
-                let all = self.settings.flag("showAllCommits", false);
-                row(ui, "Show All Commits in Graph", "", all.then_some("Enabling this option may adversely affect performance."), None, false, |ui| self.toggle(ui, s("showAllCommits"), true));
+                row(ui, "Show All Commits in Graph", "Loading the entire history can use more memory and slow down large repositories.", None, None, false, |ui| self.toggle(ui, s("showAllCommits"), true));
                 row(ui, "Use extended logging in activity log", "The activity log keeps Git's full output (standard output and errors) for every command.", None, None, false, |ui| self.toggle(ui, s("extendedLog"), true));
                 row(ui, "Enable proactive conflict detection with target branch", "Unchecking this will disable proactive conflict detection for all repositories. You can disable an individual repository from Repo-Specific Preferences > Conflict Prevention.", None, None, false, |ui| self.toggle(ui, s("conflictDetection"), true));
-                row(ui, "Automatically download GitCraft updates", "Checks GitHub Releases and installs on restart.", None, None, false, |ui| self.toggle(ui, s("autoUpdate"), true));
+                let locale = self.locale();
+                row(ui, locale.text("Automatically download GitCraft updates"), locale.text("Checks GitHub Releases and installs on restart."), None, None, false, |ui| self.toggle(ui, s("autoUpdate"), true));
                 row(ui, "Default folder for clone and init", "", None, None, false, |ui| self.path(ui, pui, s("defaultCloneFolder"), "", true, "Default folder"));
                 row(ui, "Default pull behaviour", "", None, None, false, |ui| self.select(ui, s("pullMode"), &[("ff", "Pull (fast-forward if possible)"), ("ffonly", "Pull (fast-forward only)"), ("rebase", "Pull (rebase)"), ("fetch", "Fetch All")]));
                 row(ui, "Forget all Usernames and Passwords", "Asks Git Credential Manager to forget what it saved for the connected services.", None, None, false, |ui| {
@@ -1123,8 +1120,11 @@ impl App {
             self.add_profile_dialog();
         }
         ui.add_space(16.0);
-        let profiles: Vec<Value> = self.settings.get_root("profiles").unwrap_or_default();
-        let active = self.settings.get_root::<Value>("activeProfile");
+        let mut profiles: Vec<Value> = self.settings.get_root("profiles").unwrap_or_default();
+        let active = self.settings.active_profile_index();
+        if profiles.is_empty() {
+            profiles.push(json!({"name": "Default Profile", "icon": 0}));
+        }
         let mut sorted: Vec<(usize, Value)> = profiles.into_iter().enumerate().collect();
         sorted.sort_by(|a, b| a.1["name"].as_str().unwrap_or("").cmp(b.1["name"].as_str().unwrap_or("")));
         let account = match &self.prefs_data.account {
@@ -1142,7 +1142,7 @@ impl App {
         ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, c.white(0.1)));
         let count = sorted.len();
         for (index, prof) in sorted {
-            let is_active = active.as_ref() == prof.get("id") || (active.is_none() && index == 0);
+            let is_active = active == index;
             let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
             if is_active {
                 ui.painter().rect(r, CornerRadius::ZERO, c.selrow, Stroke::new(1.0, ACCENT), StrokeKind::Inside);

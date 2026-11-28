@@ -38,6 +38,7 @@ pub enum HistoryMode {
 pub struct HistoryTarget {
     pub file: String,
     pub mode: HistoryMode,
+    pub start: Option<String>,
     pub sha: Option<String>,
 }
 
@@ -66,6 +67,7 @@ pub struct TabUi {
     pub issue: Option<String>,
     /// Scroll the graph so the selection shows.
     pub reveal: bool,
+    pub reveal_more: bool,
 }
 
 impl TabUi {
@@ -81,6 +83,7 @@ impl TabUi {
         self.compare_workdir = None;
         self.history = None;
         self.reveal = true;
+        self.reveal_more = false;
     }
 
     /// Whether the centre shows a file, conflict or rebase instead of the graph.
@@ -300,6 +303,7 @@ pub fn predict_status(s: &WorkStatus, a: &Action) -> Option<WorkStatus> {
         let mut merged: Vec<FileChange> = to.iter().filter(|f| !moving.iter().any(|m| m.path == f.path)).cloned().collect();
         merged.extend(moving.iter().map(|f| FileChange {
             path: f.path.clone(),
+            original_path: f.original_path.clone(),
             status: if to_staged { if f.status == '?' { 'A' } else { f.status } } else if f.status == 'A' { '?' } else { f.status },
         }));
         merged.sort_by(|x, y| x.path.cmp(&y.path));
@@ -311,6 +315,29 @@ pub fn predict_status(s: &WorkStatus, a: &Action) -> Option<WorkStatus> {
         Action::Unstage { paths } => shift(&s.staged, &s.unstaged, Some(paths), false).map(|(l, m)| WorkStatus { staged: l, unstaged: m, conflicted: s.conflicted }),
         Action::UnstageAll => shift(&s.staged, &s.unstaged, None, false).map(|(l, m)| WorkStatus { staged: l, unstaged: m, conflicted: s.conflicted }),
         _ => None,
+    }
+}
+
+fn action_caption(action: &Action) -> &'static str {
+    match action {
+        Action::CreateBranch { .. } => "Create branch",
+        Action::RenameBranch { .. } => "Rename branch",
+        Action::DeleteBranch { .. } | Action::DeleteRemoteBranch { .. } => "Delete branch",
+        Action::Checkout { .. } | Action::CheckoutRemote { .. } => "Checkout",
+        Action::SetUpstream { .. } => "Set upstream",
+        Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } => "Fetch",
+        Action::Pull { .. } | Action::PullBranch { .. } => "Pull",
+        Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } => "Push",
+        Action::Merge { .. } | Action::MergeSquash { .. } => "Merge",
+        Action::AbortMerge => "Abort merge",
+        Action::Rebase { .. } => "Rebase",
+        Action::Commit { .. } => "Commit",
+        Action::StashPop { .. } => "Pop stash",
+        Action::StashApply { .. } => "Apply stash",
+        Action::StashBranch { .. } => "Create branch from stash",
+        Action::Discard { .. } | Action::DiscardAll => "Discard changes",
+        Action::DeleteWorkingFile { .. } => "Delete file",
+        _ => "Git operation",
     }
 }
 
@@ -370,12 +397,20 @@ pub fn ssh_host_key_problem(message: &str) -> Option<bool> {
     None
 }
 
+fn pull_blocked_by_local_changes(message: &str) -> bool {
+    message.lines().any(|line| matches!(line.trim(),
+        "error: Your local changes to the following files would be overwritten by merge:"
+        | "error: cannot pull with rebase: You have unstaged changes."
+        | "error: cannot pull with rebase: Your index contains uncommitted changes."
+    ))
+}
+
 fn widgets_kind_primary() -> super::widgets::Kind {
     super::widgets::Kind::Primary
 }
 
 fn network(a: &Action) -> bool {
-    matches!(a, Action::Fetch | Action::Pull { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
+    matches!(a, Action::Fetch | Action::Pull { .. } | Action::PullBranch { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
 }
 
 impl App {
@@ -619,6 +654,9 @@ impl App {
         match result {
             Ok(status) if r.generation == generation => {
                 r.status_during_read |= r.loading;
+                if let Some(target) = r.ui.diff.as_mut().filter(|t| t.source == DiffSource::Unstaged) {
+                    target.untracked = status.unstaged.iter().any(|file| file.path == target.file && file.status == '?');
+                }
                 if let Some(v) = r.view.as_mut() {
                     v.data.status = status;
                 }
@@ -852,12 +890,27 @@ impl App {
         // A checkout that stashed or discarded local changes always says so (and where they went).
         let stashed = matches!(action, Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. }) && (result.message.contains("Your local changes are saved in the stash") || result.message.contains("Discarded changes."));
         if !handled && (!result.ok || (!quiet && (notify || stashed))) {
-            self.toast(result.ok, result.message.clone());
+            self.toast_with_context(result.ok, result.message.clone(), Some((tab, action_caption(&action))));
         }
         let light = index_only(&action) && result.ok;
         let Some(r) = self.repo_mut(tab) else { return };
         let full = r.action_change.take().unwrap_or(false);
         r.running = None;
+        if result.ok && !super::guard::file_dirty(&r.diff_ui)
+            && let Some(target) = r.ui.diff.as_mut()
+        {
+            match (&target.source, &action) {
+                (DiffSource::Unstaged, Action::Stage { paths }) if paths.contains(&target.file) => {
+                    target.source = DiffSource::Staged;
+                    target.untracked = false;
+                }
+                (DiffSource::Staged, Action::Unstage { paths }) if paths.contains(&target.file) => {
+                    target.source = DiffSource::Unstaged;
+                    target.untracked = r.view.as_ref().is_some_and(|view| view.data.status.unstaged.iter().any(|file| file.path == target.file && file.status == '?'));
+                }
+                _ => {}
+            }
+        }
         if light && !full { self.refresh_status(tab) } else { self.load_repo(tab) }
         self.diff_changed(tab);
         self.next_action(tab);
@@ -870,6 +923,14 @@ impl App {
         if self.offer_force_worktree_removal(tab, action, result) {
             return true;
         }
+        if result.needs_stash_resolution() && matches!(action, Action::StashPop { .. } | Action::StashApply { .. } | Action::StashBranch { .. } | Action::Pull { .. }) {
+            if let Some(r) = self.repo_mut(tab) {
+                r.ui.select(Selection::Wip);
+                r.work.tab = super::right::WorkTab::Commit;
+            }
+            self.toast_with_context(false, result.message.lines().next().unwrap_or_default(), Some((tab, action_caption(action))));
+            return true;
+        }
         // What the commit was made from: only that is cleared, so edits made while it ran stay.
         let submitted = if let Action::Commit { .. } = action { self.repo_mut(tab).and_then(|r| r.work.submitted.take()) } else { None };
         if !result.ok && matches!(action, Action::SaveResolved { .. }) {
@@ -879,6 +940,18 @@ impl App {
             self.left_saved(tab, super::guard::Editor::Conflict, false);
         }
         if result.ok {
+            if matches!(action, Action::AbortMerge)
+                && let Some(r) = self.repo_mut(tab)
+                && let Some(prefill) = r.work.merge_draft.take()
+            {
+                let path = r.path.clone();
+                let mut draft = self.draft(&path);
+                if draft.summary == prefill.summary && draft.description == prefill.description {
+                    draft.summary.clear();
+                    draft.description.clear();
+                    self.set_draft(&path, draft);
+                }
+            }
             if let Action::SaveResolved { file, .. } = action {
                 self.conflict_resolved(tab, file);
             }
@@ -932,6 +1005,16 @@ impl App {
             }
             Action::Pull { .. } if !quiet && msg == "Set an upstream branch before pulling." => {
                 self.prompt_upstream(tab);
+                true
+            }
+            Action::Pull { mode, autostash } if !quiet && *autostash != Some(true) && pull_blocked_by_local_changes(msg) => {
+                self.dialog = Some(Dialog::confirm(
+                    "Local changes block the pull",
+                    "Temporarily stash your tracked changes, pull, and reapply them. If reapplying causes conflicts, GitCraft will show the files to resolve and keep the stash. Review the staging of your changes afterward.",
+                    "Stash and Pull",
+                    false,
+                    super::dialogs::Then::Act(tab, Action::Pull { mode: mode.clone(), autostash: Some(true) }),
+                ));
                 true
             }
             _ if network(action) && !quiet && ssh_host_key_problem(msg).is_some() => {

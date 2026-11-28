@@ -24,6 +24,8 @@ impl Locale {
             return label;
         }
         match label {
+            "Automatically download GitCraft updates" => "Descargar automáticamente las actualizaciones de GitCraft",
+            "Checks GitHub Releases and installs on restart." => "Busca versiones nuevas en GitHub y las instala al reiniciar.",
             "File" => "Archivo",
             "Edit" => "Editar",
             "View" => "Ver",

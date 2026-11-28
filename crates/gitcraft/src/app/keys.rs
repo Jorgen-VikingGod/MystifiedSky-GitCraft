@@ -118,6 +118,7 @@ pub const COMMANDS: &[Command] = &[
     c("repo:addSubmodule", "Add Submodule", R, &[], true),
     c("repo:rangeDiff", "Compare commit ranges", R, &[], true),
     c("repo:maintenance", "Repository maintenance", R, &[], true),
+    c("repo:goToHead", "Go to HEAD", R, &["Ctrl+Alt+Home"], true),
     c("repo:fetchHistory", "Fetch more repository history", R, &[], true),
     c("repo:reflog", "Recover commits from reflog", R, &[], true),
     c("repo:cleanup", "Clean Up Local Branches", R, &[], true),
@@ -315,6 +316,15 @@ impl App {
             "repo:redo" => self.act(tab, Action::Redo),
             "repo:focusCommit" => self.focus_commit_summary(tab),
             "repo:searchCommits" => self.open_search(tab),
+            "repo:goToHead" => {
+                if let Some(r) = self.repo_mut(tab)
+                    && let Some(view) = &r.view
+                    && !view.data.head_sha.is_empty()
+                {
+                    r.ui.select(super::repo::Selection::Commit(view.data.head_sha.clone()));
+                    r.ui.reveal_more = r.ui.history_filter.is_none();
+                }
+            }
             "repo:openInEditor" => self.open_in_editor(tab, None),
             "repo:terminal" => self.open_terminal(tab),
             "repo:fileManager" => self.run(&ctx, "repo.file_manager"),
@@ -470,13 +480,15 @@ impl App {
         let tab = self.active;
         self.palette_request += 1;
         let request = self.palette_request;
+        self.palette_files = None;
+        let mut tracked_requested = false;
         if matches!(mode, Picker::History | Picker::Blame)
             && let Some(path) = self.repo(tab).map(|r| r.path.clone())
         {
-            self.palette_files = None;
+            tracked_requested = true;
             self.spawn(move || super::Msg::Tracked { request, result: gitcraft_core::files::tracked_files(std::path::Path::new(&path)) });
         }
-        self.palette = Some(Palette { mode, query: String::new(), selected: 0, focus: true, tab, request, enter: false });
+        self.palette = Some(Palette { mode, query: String::new(), selected: 0, focus: true, tab, request, enter: false, tracked_requested });
     }
 
     /// The tracked files for the file picker; a list for an earlier picker is dropped.
@@ -488,7 +500,9 @@ impl App {
             Ok(files) => self.palette_files = Some(files),
             Err(e) => {
                 self.palette_files = Some(Vec::new());
-                self.toast(false, e);
+                if self.palette.as_ref().is_some_and(|p| p.mode != Picker::Root) {
+                    self.toast(false, e);
+                }
             }
         }
         if let Some(p) = self.palette.as_mut() {
@@ -572,7 +586,42 @@ impl App {
             }
         }
         let q = pal.query.clone();
-        let mut scored: Vec<(i64, usize)> = items.iter().enumerate().map(|(i, it)| ((fuzzy(&q, &it.1) * 2).max(fuzzy(&q, &it.2)), i)).filter(|(s, _)| *s > 0).collect();
+        let mut scored: Vec<(i64, usize)> = items.iter().enumerate().map(|(i, it)| {
+            let score = if pal.mode == Picker::Root && q.trim().eq_ignore_ascii_case("terminal") && it.0 == "ui:terminalPanel" {
+                10_000
+            } else {
+                (fuzzy(&q, &it.1) * 2).max(fuzzy(&q, &it.2))
+            };
+            (score, i)
+        }).filter(|(score, _)| *score > 0).collect();
+        let mut fallback = false;
+        if pal.mode == Picker::Root && scored.is_empty() && !q.trim().is_empty()
+            && let Some(repo) = self.repo(tab)
+            && let Some(view) = &repo.view
+        {
+            fallback = true;
+            let query = q.trim().to_lowercase();
+            for reference in view.data.refs.iter().filter(|r| r.name.to_lowercase().contains(&query)) {
+                use gitcraft_core::git::RefKind;
+                let (group, action, priority) = match reference.kind {
+                    RefKind::Tag => ("Tags", PaletteAction::Reveal(reference.sha.clone()), 4_000),
+                    RefKind::Local => ("Local branches", PaletteAction::Checkout(reference.name.clone(), false), 6_000),
+                    RefKind::Remote => ("Remote branches", PaletteAction::Checkout(reference.name.clone(), true), 6_000),
+                };
+                scored.push((priority + fuzzy(&q, &reference.name), items.len()));
+                items.push((reference.full.clone(), reference.name.clone(), group.into(), String::new(), action));
+            }
+            if !pal.tracked_requested {
+                pal.tracked_requested = true;
+                let (path, request) = (repo.path.clone(), pal.request);
+                self.spawn(move || super::Msg::Tracked { request, result: gitcraft_core::files::tracked_files(std::path::Path::new(&path)) });
+            }
+            for file in self.palette_files.iter().flatten().filter(|file| file.to_lowercase().contains(&query)) {
+                let name = file.rsplit('/').next().unwrap_or(file).to_owned();
+                scored.push((2_000 + fuzzy(&q, file), items.len()));
+                items.push((file.clone(), name, format!("File history · {file}"), String::new(), PaletteAction::History(file.clone(), false)));
+            }
+        }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         scored.truncate(200);
         let shown: Vec<usize> = scored.into_iter().map(|(_, i)| i).collect();
@@ -634,9 +683,13 @@ impl App {
                 if backspace && pal.query.is_empty() && pal.mode != Picker::Root && !resp.changed() {
                     back = true;
                 }
-                egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+                let mut results = egui::ScrollArea::vertical().id_salt(("palette_results", pal.request)).max_height(360.0).auto_shrink([false, true]);
+                if resp.changed() {
+                    results = results.vertical_scroll_offset(0.0);
+                }
+                results.show(ui, |ui| {
                     ui.add_space(4.0);
-                    if matches!(pal.mode, Picker::History | Picker::Blame) && self.palette_files.is_none() {
+                    if (matches!(pal.mode, Picker::History | Picker::Blame) || fallback && shown.is_empty()) && self.palette_files.is_none() {
                         ui.horizontal(|ui| {
                             ui.add_space(12.0);
                             ui.label(egui::RichText::new("Loading files…").size(12.0).color(c.fg3));
@@ -702,6 +755,12 @@ impl App {
                 }
                 PaletteAction::Open(path) => self.open_repo(&path),
                 PaletteAction::Checkout(name, remote) => self.act(tab, if remote { Action::CheckoutRemote { remote_branch: name, stash_if_needed: false, changes: gitcraft_core::actions::CheckoutChanges::Ask } } else { Action::Checkout { target: name, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: true } }),
+                PaletteAction::Reveal(sha) => {
+                    if let Some(repo) = self.repo_mut(tab) {
+                        repo.ui.select(super::repo::Selection::Commit(sha));
+                        repo.ui.reveal_more = repo.ui.history_filter.is_none();
+                    }
+                }
                 PaletteAction::History(file, blame) => self.open_history(tab, &file, if blame { super::repo::HistoryMode::Blame } else { super::repo::HistoryMode::History }),
                 PaletteAction::Theme(id) => self.set_theme(id),
                 PaletteAction::Profile(i) => self.switch_profile(i),
@@ -850,7 +909,18 @@ impl App {
                             }
                             ui.add_space(12.0);
                         }
-                        ui.add(egui::Label::new(egui::RichText::new("Shortcuts need Ctrl, Alt, or the platform modifier (or an F key). Arrow keys, J / K, S / U and Esc work as before.").size(12.0).color(c.fg3)).wrap());
+                        ui.label(egui::RichText::new("Built-in").strong());
+                        for (keys, action) in [
+                            ("↑ / ↓ or J / K", "Select a graph row"),
+                            ("Home / End", "Select the first or last loaded graph row"),
+                            ("Esc", "Clear the graph selection or close the active view"),
+                            ("S / U", "Stage or unstage the file in the diff"),
+                            (if cfg!(target_os = "macos") { "⌘ S" } else { "Ctrl+S" }, "Save file edits"),
+                            (if cfg!(target_os = "macos") { "⌘ Enter" } else { "Ctrl+Enter" }, "Commit from the summary or description"),
+                        ] {
+                            ui.label(format!("{keys}   {action}"));
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new("Custom shortcuts need Ctrl, Alt, or the platform modifier (or an F key).").size(12.0).color(c.fg3)).wrap());
                     });
                 });
             });
@@ -895,6 +965,7 @@ pub enum PaletteAction {
     Open(String),
     Checkout(String, bool),
     History(String, bool),
+    Reveal(String),
     Theme(&'static str),
     Profile(usize),
     Workspace(usize),
@@ -921,6 +992,7 @@ pub struct Palette {
     pub request: u64,
     /// Enter was pressed with new text; run the choice when its results are in.
     pub enter: bool,
+    tracked_requested: bool,
 }
 
 #[derive(Default)]
@@ -937,8 +1009,12 @@ pub fn fuzzy(query: &str, text: &str) -> i64 {
         return 1;
     }
     let t = text.to_lowercase();
-    if let Some(i) = t.find(&q) {
-        return 1000 - t[..i].chars().count() as i64;
+    if let Some(score) = t.match_indices(&q).map(|(i, _)| {
+        let preceding = &t[..i];
+        let word_start = preceding.chars().next_back().is_none_or(|ch| !ch.is_alphanumeric());
+        1000 + if word_start { 100 } else { 0 } - (preceding.chars().count() as i64).min(999)
+    }).max() {
+        return score;
     }
     let chars: Vec<char> = t.chars().collect();
     let mut score = 0;

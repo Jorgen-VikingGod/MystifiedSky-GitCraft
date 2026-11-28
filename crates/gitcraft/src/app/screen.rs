@@ -20,11 +20,15 @@ impl App {
         let mut later: Vec<Later> = Vec::new();
         let c = p();
         let full = ui.max_rect();
-        // Toolbar.
+        // The toolbar may close its popup before the graph reads keyboard input.
+        let popup_was_open = egui::Popup::is_any_open(ui.ctx());
         let bar = Rect::from_min_size(full.min, vec2(full.width(), 50.0));
         {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar));
             self.toolbar(&mut child, tab, Some(&r), &mut later);
+        }
+        if popup_was_open {
+            ui.input_mut(|input| input.consume_key(input.modifiers, egui::Key::Escape));
         }
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let viewing = r.ui.viewing();

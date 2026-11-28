@@ -25,19 +25,23 @@ impl App {
     }
 
     /// A failure also goes to the bell's list.
-    pub(crate) fn notify(&mut self, text: &str) {
-        self.notices.push(super::Notice { text: text.to_owned(), at: chrono::Local::now().timestamp(), read: false });
+    pub(crate) fn notify(&mut self, text: &str, repository: Option<(String, String)>, action: Option<&'static str>) {
+        let title = action.zip(repository.as_ref()).map(|(action, (_, name))| format!("{action} in {name}"));
+        self.notices.push(super::Notice { text: text.to_owned(), repository, action, at: chrono::Local::now().timestamp(), read: false });
         if self.notices.len() > 100 {
             self.notices.remove(0);
         }
         if self.settings.flag("desktopNotifications", false) && !self.ctx.input(|i| i.focused) {
-            super::platform::desktop_notification("GitCraft", text);
+            super::platform::desktop_notification(title.as_deref().unwrap_or("GitCraft"), text);
         }
     }
 
     /// A name for a branch or tag, checked by Git as it is typed.
     fn ref_prompt(&mut self, tab: u64, title: &str, label: &str, value: &str, confirm: &str, kind: &'static str, extra: Option<&str>, then: impl FnOnce(&mut App, &Values) + 'static) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
+        let branches: Vec<String> = self.repo(tab).and_then(|r| r.view.as_ref()).map(|v| {
+            v.data.refs.iter().filter(|r| r.kind == RefKind::Local).map(|r| r.name.clone()).collect()
+        }).unwrap_or_default();
         let mut fields = vec![Field::new("value", label, FieldKind::Text)];
         if let Some(extra) = extra {
             fields.push(Field::new("extra", extra, FieldKind::Text));
@@ -49,6 +53,12 @@ impl App {
                 let name = v.text("value");
                 if name.trim().is_empty() {
                     return Some(String::new());
+                }
+                if kind == "branch" {
+                    let normalized = name.trim().replace(' ', "-");
+                    if branches.contains(&normalized) {
+                        return Some(format!("The branch {normalized} already exists."));
+                    }
                 }
                 let mut c = cache.borrow_mut();
                 let result = c.entry(name.clone()).or_insert_with(|| gitcraft_core::actions::validate_ref_name(Path::new(&path), kind, &name).err());
@@ -79,6 +89,12 @@ impl App {
     pub(crate) fn prompt_rename_branch(&mut self, tab: u64, old: &str) {
         let old = old.to_owned();
         self.ref_prompt(tab, &format!("Rename {old}"), "New branch name", &old.clone(), "Rename", "branch", None, move |app, v| app.act(tab, Action::RenameBranch { old, new: s(v, "value") }));
+    }
+
+    pub(crate) fn prompt_stash_branch(&mut self, tab: u64, index: usize, sha: String) {
+        self.ref_prompt(tab, "Create branch from stash", "Branch name", "", "Create Branch", "branch", None, move |app, v| {
+            app.act(tab, Action::StashBranch { index, expected: Some(sha), name: s(v, "value") });
+        });
     }
 
     pub(crate) fn prompt_stash(&mut self, tab: u64, mode: &'static str) {
@@ -114,17 +130,22 @@ impl App {
     pub(crate) fn prompt_upstream_for(&mut self, tab: u64, branch: &str) {
         let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
         let Some(r) = v.data.refs.iter().find(|r| r.kind == RefKind::Local && r.name == branch) else { return };
-        let guess = if !r.upstream.is_empty() {
-            r.upstream.clone()
-        } else {
-            v.data.refs.iter().filter(|x| x.kind == RefKind::Remote).map(|x| x.name.clone()).find(|n| n.ends_with(&format!("/{branch}"))).unwrap_or_else(|| format!("{}/{branch}", v.data.remotes.first().map_or("origin", String::as_str)))
-        };
+        let mut options: Vec<_> = v.data.refs.iter().filter(|r| r.kind == RefKind::Remote)
+            .map(|r| (r.full.clone(), r.name.clone())).collect();
+        let guess = options.iter().find(|(_, name)| *name == r.upstream)
+            .or_else(|| options.iter().find(|(_, name)| name.ends_with(&format!("/{branch}"))))
+            .or_else(|| options.first()).map(|(full, _)| full.clone());
+        if options.is_empty() && r.upstream.is_empty() {
+            return self.toast(false, "Fetch a remote to list its branches.");
+        }
+        if !r.upstream.is_empty() {
+            options.push((String::new(), "Stop tracking".into()));
+        }
         let branch = branch.to_owned();
-        let mut d = Dialog::prompt("Set Upstream", &format!("What remote/branch should \"{branch}\" push to and pull from? (empty = stop tracking)"), &guess, "Set Upstream", move |app, v| {
-            app.act(tab, Action::SetUpstream { branch, upstream: s(v, "value") })
-        });
-        d.check = None;
-        self.dialog = Some(d);
+        let fields = vec![Field::new("value", "Remote branch", FieldKind::Select(options))];
+        self.dialog = Some(Dialog::new("Set Upstream", Body::Form { intro: format!("Choose an upstream for {branch}."), fields, grid: false })
+            .text_value("value", guess.as_deref().unwrap_or_default())
+            .choice("Set Upstream", Kind::Primary, move |app, v| app.act(tab, Action::SetUpstream { branch, upstream: s(v, "value") })));
     }
 
     /// Hide or solo a ref (`key` "hidden" or "solo"), or show it again.
@@ -239,8 +260,12 @@ impl App {
     }
 
     pub(crate) fn open_history(&mut self, tab: u64, file: &str, mode: HistoryMode) {
+        self.open_history_at(tab, file, mode, None);
+    }
+
+    pub(crate) fn open_history_at(&mut self, tab: u64, file: &str, mode: HistoryMode, start: Option<String>) {
         if let Some(r) = self.repo_mut(tab) {
-            r.ui.history = Some(HistoryTarget { file: file.to_owned(), mode, sha: None });
+            r.ui.history = Some(HistoryTarget { file: file.to_owned(), mode, sha: start.clone(), start });
             r.ui.diff = None;
         }
     }

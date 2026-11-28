@@ -133,6 +133,7 @@ pub enum Action {
     StageAll,
     UnstageAll,
     Discard { paths: Vec<String> },
+    DeleteWorkingFile { file: String },
     DiscardAll,
     RestoreDiscard { reference: String },
     Commit {
@@ -167,6 +168,7 @@ pub enum Action {
     Push { force: bool, #[serde(default)] lease: Option<bool>, #[serde(default)] review: Option<PushReview> },
     /// Push the selected local branch without changing the checked-out branch.
     PushBranch { branch: String },
+    PullBranch { branch: String },
     Stash { message: String },
     StashKeepIndex { message: String },
     StashUntracked { message: String },
@@ -174,6 +176,7 @@ pub enum Action {
     StashPop { index: usize, expected: Option<String>, #[serde(default)] without_index: bool },
     StashApply { index: usize, expected: Option<String>, #[serde(default)] without_index: bool },
     StashDrop { index: usize, expected: Option<String> },
+    StashBranch { index: usize, expected: Option<String>, name: String },
     CherryPick { sha: String, #[serde(default)] mainline: Option<usize> },
     Revert { sha: String, #[serde(default)] mainline: Option<usize> },
     Reset { sha: String, mode: String },
@@ -271,6 +274,15 @@ pub struct ActionResult {
     pub message: String,
 }
 
+const STASH_CONFLICTS: &str = "Resolve the conflicts in Working Changes. The stash was kept.";
+const PULL_STASH_CONFLICTS: &str = "Pulled successfully, but reapplying your local changes caused conflicts.";
+
+impl ActionResult {
+    pub fn needs_stash_resolution(&self) -> bool {
+        !self.ok && (self.message.starts_with(STASH_CONFLICTS) || self.message.starts_with(PULL_STASH_CONFLICTS))
+    }
+}
+
 pub struct AutoFetchResult {
     pub refs_changed: bool,
     pub error: Option<String>,
@@ -348,6 +360,14 @@ struct Stacks {
 }
 
 const UNDO_BYTES: usize = 16 * 1024 * 1024;
+
+fn undo_key(repo: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) && repo.contains('/') {
+        repo.replace('/', "\\").into()
+    } else {
+        repo.into()
+    }
+}
 
 #[derive(Clone)]
 struct UndoStore { file: std::path::PathBuf, refs: String }
@@ -475,19 +495,19 @@ impl Engine {
     }
 
     fn load_undo(&self, repo: &str) {
-        if self.stacks.lock().unwrap_or_else(|error| error.into_inner()).contains_key(repo) { return; }
+        if self.stacks.lock().unwrap_or_else(|error| error.into_inner()).contains_key(undo_key(repo).as_ref()) { return; }
         let store = UndoStore::locate(repo);
         // Metadata reads can be cancelled. Let a later read retry an unresolved directory.
         if store.is_none() { return; }
         let mut state = store.as_ref().and_then(UndoStore::read).unwrap_or_default();
         state.store = store;
-        self.stacks.lock().unwrap_or_else(|error| error.into_inner()).entry(repo.to_owned()).or_insert(state);
+        self.stacks.lock().unwrap_or_else(|error| error.into_inner()).entry(undo_key(repo).into_owned()).or_insert(state);
     }
 
     pub fn undo_info(&self, repo: &str) -> UndoInfo {
         self.load_undo(repo);
         let s = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
-        match s.get(repo) {
+        match s.get(undo_key(repo).as_ref()) {
             Some(st) => UndoInfo {
                 undo: st.undo.last().map(|r| r.label()),
                 redo: st.redo.last().map(|r| r.label()),
@@ -508,7 +528,7 @@ impl Engine {
         self.load_undo(repo);
         let snapshot = {
             let mut s = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
-            let st = s.entry(repo.to_string()).or_default();
+            let st = s.entry(undo_key(repo).into_owned()).or_default();
             st.undo.push(rec);
             st.redo.clear();
             if st.undo.len() > 50 { st.undo.remove(0); }
@@ -900,7 +920,8 @@ impl Engine {
         };
         match &mut action {
             Action::StashPop { index, expected, .. } | Action::StashApply { index, expected, .. } | Action::StashDrop { index, expected }
-                | Action::StashRename { index, expected, .. } | Action::StashTakeFile { index, expected, .. } => {
+                | Action::StashRename { index, expected, .. } | Action::StashTakeFile { index, expected, .. }
+                | Action::StashBranch { index, expected, .. } => {
                 if let Some(expected) = expected {
                     let list = self.git(dir, &["stash", "list", "--format=%H"]);
                     let Some(current) = list.stdout.lines().position(|sha| sha == expected) else {
@@ -935,6 +956,27 @@ impl Engine {
                 }
             }
             Action::Discard { paths } => self.discard(repo, dir, Some(paths)),
+            Action::DeleteWorkingFile { file } => {
+                let remove = || -> Result<(), String> {
+                    let path = crate::files::repo_file(dir, &file)?;
+                    let root = dir.canonicalize().map_err(|error| error.to_string())?;
+                    let parent = path.parent().ok_or("The file has no containing folder.")?
+                        .canonicalize().map_err(|error| error.to_string())?;
+                    let metadata = path.symlink_metadata().map_err(|error| error.to_string())?;
+                    if !parent.starts_with(root) || !metadata.is_file() || (cfg!(windows) && file.contains(':')) {
+                        return Err("Only regular files inside the current working directory can be deleted.".into());
+                    }
+                    let status = git::try_status(dir)?;
+                    if !status.staged.iter().chain(&status.unstaged).any(|change| change.path == file && change.status != 'U') {
+                        return Err("This file is no longer in the working changes. Refresh before deleting it.".into());
+                    }
+                    std::fs::remove_file(path).map_err(|error| format!("Could not delete {file}: {error}"))
+                };
+                match remove() {
+                    Ok(()) => ActionResult { ok: true, message: format!("Deleted {file} from the working directory") },
+                    Err(message) => ActionResult { ok: false, message },
+                }
+            }
             Action::DiscardAll => self.discard(repo, dir, None),
             Action::RestoreDiscard { reference } => done(crate::discard_backups::restore(dir, &reference), "Restored discarded changes"),
             Action::Commit { summary, description, amend, stage_all, skip_hooks, strip_comments, sign_off } => {
@@ -1113,23 +1155,29 @@ impl Engine {
                 if upstream.ok && upstream.stdout.trim().is_empty() {
                     return done(git::GitOut::failed("Set an upstream branch before pulling."), "");
                 }
-                let (out, message) = match mode.as_str() {
-                    "ffonly" => (self.job(repo, "pull", dir, &["pull", "--ff-only", "--progress"]), "Pulled (fast-forward only)"),
-                    "rebase" => {
-                        let mut args = vec!["pull", "--rebase", "--progress"];
-                        if let Some(enabled) = autostash {
-                            args.push(if enabled { "--autostash" } else { "--no-autostash" });
-                        }
-                        (self.job(repo, "pull", dir, &args), "Pulled (rebase)")
-                    }
-                    _ => {
-                        let args = crate::extras::merge_args(dir, "pull", &["--no-rebase", "--progress"]);
-                        (self.job(repo, "pull", dir, &args.iter().map(String::as_str).collect::<Vec<_>>()), "Pulled")
-                    }
+                let (strategy, message) = match mode.as_str() {
+                    "ffonly" => ("--ff-only", "Pulled (fast-forward only)"),
+                    "rebase" => ("--rebase", "Pulled (rebase)"),
+                    _ => ("--no-rebase", "Pulled"),
                 };
+                let mut opts = vec![strategy, "--progress"];
+                if let Some(enabled) = autostash {
+                    opts.push(if enabled { "--autostash" } else { "--no-autostash" });
+                }
+                let args = if strategy == "--no-rebase" {
+                    crate::extras::merge_args(dir, "pull", &opts)
+                } else {
+                    std::iter::once("pull").chain(opts).map(str::to_owned).collect()
+                };
+                let out = self.job(repo, "pull", dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
                 if out.ok && !before.is_empty() && self.branch_ref(dir) == branch {
                     let after = self.rev(dir, "HEAD");
                     if after != before && !after.is_empty() { self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: "pull (local branch)".into(), protect_index: false }); }
+                }
+                // Git can exit successfully after integrating the upstream even when restoring
+                // its automatic stash leaves unmerged entries in the worktree.
+                if out.ok && self.has_unmerged_files(dir) {
+                    return ActionResult { ok: false, message: format!("{PULL_STASH_CONFLICTS} {STASH_CONFLICTS}") };
                 }
                 done(out, message)
             }
@@ -1183,7 +1231,7 @@ impl Engine {
                     remotes.lines().next().unwrap_or("").to_string()
                 };
                 if remote.is_empty() || !remotes.lines().any(|r| r == remote) {
-                    return ActionResult { ok: false, message: "Choose a server remote for this branch before starting a pull request.".into() };
+                    return ActionResult { ok: false, message: "Choose a server remote for this branch before pushing.".into() };
                 }
                 let merge = git::run(dir, &["config", "--get", &format!("branch.{branch}.merge")]).stdout.trim().to_string();
                 let destination = if merge.is_empty() { source.clone() } else { merge };
@@ -1192,6 +1240,38 @@ impl Engine {
                 }
                 let refspec = format!("{source}:{destination}");
                 done(self.job(repo, "push", dir, &["push", "--set-upstream", "--progress", &remote, &refspec]), &format!("Pushed {branch}"))
+            }
+            Action::PullBranch { branch } => {
+                if let Err(error) = validate_ref_name(dir, "branch", &branch) {
+                    return done(git::GitOut::failed(&error), "");
+                }
+                let reference = format!("refs/heads/{branch}");
+                if self.rev(dir, &reference).is_empty() {
+                    return done(git::GitOut::failed("The branch no longer exists."), "");
+                }
+                let tracking = || git::run(dir, &["for-each-ref", "--format=%(upstream)%09%(upstream:remotename)", &reference]);
+                let before = tracking();
+                let Some((upstream, remote)) = before.stdout.trim_end_matches(['\n', '\r']).split_once('\t').filter(|(r, m)| !r.is_empty() && !m.is_empty()) else {
+                    return done(git::GitOut::failed("Set an upstream branch before pulling."), "");
+                };
+                if remote != "." {
+                    let fetched = self.job(repo, "fetch", dir, &["fetch", "--prune", "--progress", "--", remote]);
+                    if !fetched.ok {
+                        return done(fetched, "");
+                    }
+                }
+                let current = tracking();
+                if !current.ok || before.stdout != current.stdout {
+                    return done(git::GitOut::failed("The branch's upstream changed during the fetch. Try again."), "");
+                }
+                let (local, target) = (self.rev(dir, &reference), self.rev(dir, upstream));
+                if local.is_empty() || target.is_empty() {
+                    return done(git::GitOut::failed("The branch or its upstream no longer exists."), "");
+                }
+                if git::run(dir, &["merge-base", "--is-ancestor", &target, &local]).ok {
+                    return ActionResult { ok: true, message: format!("{branch} is up to date with {}", ref_name(upstream)) };
+                }
+                self.perform_locked(repo, Action::FastForward { branch, to: upstream.into() })
             }
             Action::Stash { ref message } | Action::StashKeepIndex { ref message } | Action::StashUntracked { ref message } => {
                 if let Err(error) = self.check_stash_allowed(dir) { return done(error, ""); }
@@ -1217,8 +1297,20 @@ impl Engine {
                 let result = crate::files::stash_hunk(dir, &file, hunk, lines.as_deref(), &expected);
                 done(result, "Stashed the selected changes")
             }
-            Action::StashPop { index, without_index, .. } => done(self.restore_stash(dir, "pop", index, without_index), "Popped stash"),
-            Action::StashApply { index, without_index, .. } => done(self.restore_stash(dir, "apply", index, without_index), "Applied stash"),
+            Action::StashPop { index, without_index, .. } => self.restore_stash(dir, "pop", "Popped stash", index, without_index),
+            Action::StashApply { index, without_index, .. } => self.restore_stash(dir, "apply", "Applied stash", index, without_index),
+            Action::StashBranch { index, name, .. } => {
+                if let Err(error) = validate_ref_name(dir, "branch", &name) {
+                    return done(git::GitOut::failed(&error), "");
+                }
+                let name = name.trim().replace(' ', "-");
+                let stash = format!("stash@{{{index}}}");
+                let out = self.git(dir, &["stash", "branch", &name, &stash]);
+                if !out.ok && self.has_unmerged_files(dir) {
+                    return ActionResult { ok: false, message: format!("{STASH_CONFLICTS}\n{}", out.message()) };
+                }
+                done(out, &format!("Created {name} from stash"))
+            }
             Action::StashDrop { index, .. } => done(self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]), "Deleted stash"),
             Action::CherryPick { sha, mainline } => self.apply_commit(dir, &sha, mainline, false),
             Action::Revert { sha, mainline } => self.apply_commit(dir, &sha, mainline, true),
@@ -1372,7 +1464,38 @@ impl Engine {
                 args.extend(["--", &remote]);
                 done(self.job(repo, "fetch history", dir, &args), "Fetched repository history")
             }
-            Action::FetchRemote { remote } => done(self.job(repo, "fetch", dir, &["fetch", "--prune", "--progress", &remote]), &format!("Fetched {remote}")),
+            Action::FetchRemote { remote } => {
+                let prefix = format!("refs/remotes/{remote}/");
+                let snapshot = || {
+                    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", &prefix]);
+                    refs.ok.then(|| refs.stdout.lines().filter_map(|line| {
+                        let mut parts = line.split('\t');
+                        let (name, sha) = (parts.next()?, parts.next()?);
+                        (parts.next()? == "").then(|| (name.to_owned(), sha.to_owned()))
+                    }).collect::<HashMap<_, _>>())
+                };
+                let before = snapshot();
+                let out = self.job(repo, "fetch", dir, &["fetch", "--prune", "--progress", "--", &remote]);
+                if !out.ok {
+                    return done(out, "");
+                }
+                let message = match (before, snapshot()) {
+                    (Some(before), Some(after)) => {
+                        let updated = after.iter().filter(|(name, sha)| before.get(*name).is_some_and(|old| old != *sha)).count();
+                        let added = after.keys().filter(|name| !before.contains_key(*name)).count();
+                        let removed = before.keys().filter(|name| !after.contains_key(*name)).count();
+                        let mut changes = Vec::new();
+                        for (count, operation) in [(updated, "updated"), (added, "added"), (removed, "deleted")] {
+                            if count > 0 {
+                                changes.push(format!("{count} {} {operation}", if count == 1 { "branch" } else { "branches" }));
+                            }
+                        }
+                        if changes.is_empty() { format!("Fetched {remote}: remote branches already up to date") } else { format!("Fetched {remote}: {}", changes.join(", ")) }
+                    }
+                    _ => format!("Fetched {remote}"),
+                };
+                done(out, &message)
+            }
             Action::RemoteEdit { name, new_name, url, push_url } => {
                 let mut name = name;
                 if !new_name.trim().is_empty() && new_name.trim() != name {
@@ -1837,8 +1960,11 @@ impl Engine {
                     }
                     done(o, &format!("Fast-forwarded {} to {}", ref_name(&branch), ref_name(&to)))
                 } else {
-                    let checked_out = git::try_worktrees(dir).ok().is_some_and(|worktrees| worktrees.iter().any(|worktree| worktree.branch == branch));
-                    if checked_out {
+                    let worktrees = match git::try_worktrees(dir) {
+                        Ok(worktrees) => worktrees,
+                        Err(error) => return done(git::GitOut::failed(&error), ""),
+                    };
+                    if worktrees.iter().any(|worktree| worktree.branch == branch) {
                         return done(git::GitOut::failed(&format!("Open the worktree that has {} checked out before fast-forwarding it.", ref_name(&branch))), "");
                     }
                     if !git::run(dir, &["merge-base", "--is-ancestor", &before, &after]).ok {
@@ -2009,12 +2135,36 @@ impl Engine {
         (true, ActionResult { ok: true, message: format!("{} Deleted {branch}.", removal.message) })
     }
 
-    fn restore_stash(&self, dir: &Path, action: &str, index: usize, without_index: bool) -> git::GitOut {
+    fn has_unmerged_files(&self, dir: &Path) -> bool {
+        let unmerged = git::run(dir, &["ls-files", "--unmerged", "-z"]);
+        unmerged.ok && !unmerged.stdout.is_empty()
+    }
+
+    fn restore_stash(&self, dir: &Path, action: &str, success: &str, index: usize, without_index: bool) -> ActionResult {
+        if self.has_unmerged_files(dir) {
+            return ActionResult { ok: false, message: "Resolve the existing conflicts before restoring another stash.".into() };
+        }
         let stash = format!("stash@{{{index}}}");
-        let mut args = vec!["stash", action, "-q"];
-        if !without_index { args.push("--index"); }
-        args.push(&stash);
-        self.git(dir, &args)
+        let sha = if without_index { String::new() } else { self.rev(dir, &stash) };
+        let run = |mode| self.git(dir, &["stash", action, "-q", mode, &stash]);
+        let mut out = run(if without_index { "--no-index" } else { "--index" });
+        // This particular refusal happens before Git attempts the worktree merge. Other
+        // failures can leave a partial application and must never be retried automatically.
+        let retry = !without_index && !out.ok && out.stderr.lines().any(|line| line.trim() == "error: conflicts in index. Try without --index.");
+        if retry {
+            if sha.is_empty() || self.rev(dir, &stash) != sha {
+                return ActionResult { ok: false, message: "The stash list changed. Select the stash again before restoring it.".into() };
+            }
+            out = run("--no-index");
+        }
+        let message = if out.ok {
+            if retry { format!("{success}. Git could not restore the original staging state.") } else { success.into() }
+        } else if self.has_unmerged_files(dir) {
+            format!("{STASH_CONFLICTS}\n{}", out.message())
+        } else {
+            out.message()
+        };
+        ActionResult { ok: out.ok, message }
     }
 
     #[cfg(windows)]
@@ -2209,7 +2359,7 @@ impl Engine {
         self.load_undo(repo);
         let rec = {
             let mut s = self.stacks.lock().unwrap();
-            s.get_mut(repo).and_then(|st| st.undo.pop())
+            s.get_mut(undo_key(repo).as_ref()).and_then(|st| st.undo.pop())
         };
         let Some(mut rec) = rec else {
             return ActionResult { ok: false, message: "Nothing to undo".into() };
@@ -2220,14 +2370,14 @@ impl Engine {
             let label = rec.label();
             let snapshot = {
                 let mut stacks = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
-                let state = stacks.entry(repo.to_owned()).or_default();
+                let state = stacks.entry(undo_key(repo).into_owned()).or_default();
                 state.redo.push(rec);
                 state.clone()
             };
             self.save_undo(repo, snapshot);
             ActionResult { ok: true, message: format!("Undo Successful: {label}") }
         } else {
-            self.stacks.lock().unwrap().entry(repo.to_string()).or_default().undo.push(rec);
+            self.stacks.lock().unwrap().entry(undo_key(repo).into_owned()).or_default().undo.push(rec);
             ActionResult { ok: false, message: format!("Undo Failed: {}", o.message()) }
         }
     }
@@ -2236,7 +2386,7 @@ impl Engine {
         self.load_undo(repo);
         let rec = {
             let mut s = self.stacks.lock().unwrap();
-            s.get_mut(repo).and_then(|st| st.redo.pop())
+            s.get_mut(undo_key(repo).as_ref()).and_then(|st| st.redo.pop())
         };
         let Some(rec) = rec else {
             return ActionResult { ok: false, message: "Nothing to redo".into() };
@@ -2246,14 +2396,14 @@ impl Engine {
             let label = rec.label();
             let snapshot = {
                 let mut stacks = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
-                let state = stacks.entry(repo.to_owned()).or_default();
+                let state = stacks.entry(undo_key(repo).into_owned()).or_default();
                 state.undo.push(rec);
                 state.clone()
             };
             self.save_undo(repo, snapshot);
             ActionResult { ok: true, message: format!("Redo Successful: {label}") }
         } else {
-            self.stacks.lock().unwrap().entry(repo.to_string()).or_default().redo.push(rec);
+            self.stacks.lock().unwrap().entry(undo_key(repo).into_owned()).or_default().redo.push(rec);
             ActionResult { ok: false, message: format!("Redo Failed: {}", o.message()) }
         }
     }

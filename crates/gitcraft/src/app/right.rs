@@ -33,6 +33,7 @@ pub struct WorkUi {
     /// Folders closed in the tree view.
     pub closed: std::collections::HashSet<String>,
     pub template_applied: bool,
+    pub merge_draft: Option<Draft>,
     pub commit_ai_error: Option<String>,
     summary_spelling: spelling::State,
     description_spelling: spelling::State,
@@ -178,7 +179,11 @@ impl App {
             }
             let g = widgets::fit(ui, label, FontId::proportional(12.5), c.white(0.85), right - x - 20.0);
             ui.painter().galley(pos2(x + 20.0, rect.center().y - g.size().y / 2.0), g, c.fg);
-            let resp = resp.tip(&f.path);
+            let tip = match &f.original_path {
+                Some(old) => format!("{old} → {}", f.path),
+                None => f.path.clone(),
+            };
+            let resp = resp.tip(tip);
             if resp.clicked() && !button_hit {
                 *event = Some(FileEvent::Open(f.clone()));
             }
@@ -411,6 +416,7 @@ impl App {
             let (first, rest) = msg.split_once('\n').unwrap_or((msg, ""));
             draft.summary = first.to_owned();
             draft.description = rest.trim().to_owned();
+            wu.merge_draft = Some(draft.clone());
             draft_changed = true;
         }
         if !wu.template_applied && self.settings.flag("useCommitTemplate", true) && !merging && !draft.amend && draft.summary.is_empty() && draft.description.is_empty() {
@@ -916,6 +922,7 @@ impl App {
     fn commit_details(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, sha: &str, later: &mut Vec<Later>) {
         let c = p();
         let v = r.view.as_ref().expect("view");
+        let stash = v.data.stashes.iter().find(|stash| stash.sha == sha);
         let loaded = r.commit(sha).cloned();
         let commit = match loaded {
             Some(cm) => cm,
@@ -962,7 +969,7 @@ impl App {
         });
         egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 8 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-            ui.add(egui::Label::new(egui::RichText::new(&commit.summary).font(super::fonts::semibold(15.0)).color(c.white(1.0))).wrap().selectable(true));
+            ui.add(egui::Label::new(egui::RichText::new(stash.map_or(commit.summary.as_str(), |stash| stash.display_message())).font(super::fonts::semibold(15.0)).color(c.white(1.0))).wrap().selectable(true));
             // The pull request this commit was the head of, once merged.
             ui.horizontal(|ui| self.merged_pill(ui, tab, None, Some(&commit.sha), later));
             if let Some(Loaded::Ready(_)) = r.commit_files.get(sha) {
@@ -985,7 +992,7 @@ impl App {
             }
             if !commit.body.is_empty() {
                 egui::ScrollArea::vertical().id_salt(("body", tab)).max_height(120.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&commit.body).size(13.0).color(c.white(0.75))).wrap().selectable(true));
+                    show_commit_body(ui, &commit.body, r.side.issue_base.as_deref(), later);
                 });
             }
             if !v.data.remotes.is_empty() {
@@ -998,25 +1005,36 @@ impl App {
         ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, c.white(0.05)));
         widgets::paint_avatar(ui, pos2(rect.left() + 12.0 + 14.0, rect.center().y), 28.0, &commit.author, &commit.email);
         let fmt = self.settings.string("dateTimeFormat", "MM/DD/YYYY @ h:mm A");
-        let parents_w = 130.0;
-        let ag = widgets::fit(ui, &commit.author, FontId::proportional(13.0), c.white(1.0), w - 60.0 - parents_w);
+        let ag = widgets::fit(ui, &commit.author, FontId::proportional(13.0), c.white(1.0), w - 60.0);
         ui.painter().galley(pos2(rect.left() + 48.0, rect.center().y - 16.0), ag, c.white(1.0));
-        let dg = widgets::fit(ui, &format!("authored {}", widgets::format_date(commit.time, &fmt)), FontId::proportional(11.5), c.fg3, w - 60.0 - parents_w);
+        let authored = format!("authored {}", widgets::format_date(commit.time, &fmt));
+        let dg = widgets::fit(ui, &authored, FontId::proportional(11.5), c.fg3, w - 60.0);
         ui.painter().galley(pos2(rect.left() + 48.0, rect.center().y + 2.0), dg, c.fg3);
-        let mut py = rect.center().y - 8.0 * commit.parents.len() as f32;
-        for parent in &commit.parents {
-            let short: String = parent.chars().take(6).collect();
-            let pr = Rect::from_min_size(pos2(rect.right() - 12.0 - parents_w, py), vec2(parents_w, 16.0));
-            let resp = ui.interact(pr, ui.scope_id().with(("parent", parent)), Sense::click());
-            let ink = if resp.hovered() { c.white(1.0) } else { c.fg3 };
-            let sg = ui.painter().layout_no_wrap(short, FontId::monospace(11.5), c.link);
-            let sw = sg.size().x;
-            ui.painter().galley(pos2(pr.right() - sw, pr.center().y - sg.size().y / 2.0), sg, c.link);
-            ui.painter().text(pos2(pr.right() - sw - 4.0, pr.center().y), Align2::RIGHT_CENTER, "parent:", FontId::proportional(11.5), ink);
-            if resp.tip("Jump to parent commit").clicked() {
-                r.ui.select(Selection::Commit(parent.clone()));
-            }
-            py += 16.0;
+        ui.interact(rect, ui.scope_id().with(("authored", sha)), Sense::hover()).tip(&authored);
+        let parents = stash.map_or(commit.parents.as_slice(), |stash| std::slice::from_ref(&stash.base));
+        if let Some(first) = parents.first().filter(|sha| !sha.is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new(if stash.is_some() { "Based on" } else { "Parent" }).size(11.5).color(c.fg3));
+                let short: String = first.chars().take(6).collect();
+                if ui.link(short).tip(first).clicked() {
+                    r.ui.select(Selection::Commit(first.clone()));
+                }
+                if let Some(branch) = stash.and_then(|stash| stash.source_branch()) {
+                    ui.label(egui::RichText::new(format!("({branch})")).size(11.5).color(c.fg3));
+                }
+                if parents.len() > 1 {
+                    ui.menu_button(format!("+{} more", parents.len() - 1), |ui| {
+                        for parent in &parents[1..] {
+                            if ui.link(parent.chars().take(6).collect::<String>()).tip(parent).clicked() {
+                                r.ui.select(Selection::Commit(parent.clone()));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
         }
         let files = match r.commit_files.get(sha) {
             Some(Loaded::Ready(f)) => Some(f.iter().map(|f| f.change.clone()).collect::<Vec<FileChange>>()),
@@ -1280,6 +1298,42 @@ fn min_form_height(tab: WorkTab, options_open: bool, line_h: f32) -> f32 {
     (default_form_height(tab, options_open) - 2.0 * line_h).max(WORK_FORM_MIN)
 }
 
+fn show_commit_body(ui: &mut Ui, body: &str, issue_base: Option<&str>, later: &mut Vec<Later>) {
+    static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>\x22]+|[#][0-9]+\b"#).unwrap());
+    let color = p().white(0.75);
+    let label = |ui: &mut Ui, part: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(part).size(13.0).color(color)).wrap().selectable(true));
+    };
+    for line in body.split('\n') {
+        if line.is_empty() {
+            ui.add_space(13.0);
+            continue;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let mut end = 0;
+            for found in LINKS.find_iter(line) {
+                let part = found.as_str();
+                let (text, url) = if let Some(number) = part.strip_prefix('#') {
+                    let Some(base) = issue_base else { continue };
+                    if line[..found.start()].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '/' | '_' | '-')) { continue; }
+                    (part, format!("{base}{number}"))
+                } else {
+                    let text = part.trim_end_matches(['.', ',', '!', ';', ')', ']', ':']);
+                    if !url::Url::parse(text).is_ok_and(|u| u.host_str().is_some()) { continue; }
+                    (text, text.to_owned())
+                };
+                if end < found.start() { label(ui, &line[end..found.start()]); }
+                if widgets::link(ui, text, 13.0).on_hover_text(&url).clicked() {
+                    later.push(Box::new(move |app| app.open_url(&url)));
+                }
+                end = found.start() + text.len();
+            }
+            if end < line.len() { label(ui, &line[end..]); }
+        });
+    }
+}
+
 /// The description grows by the rows the form gained above its default height.
 fn description_rows(form_h: f32, default_h: f32, line_h: f32) -> usize {
     (4.0 + (form_h - default_h) / line_h.max(1.0)).floor().max(2.0) as usize
@@ -1372,7 +1426,7 @@ mod tests {
 
     #[test]
     fn changes_count_each_file_once() {
-        let f = |p: &str, s: char| FileChange { path: p.into(), status: s };
+        let f = |p: &str, s: char| FileChange { path: p.into(), original_path: None, status: s };
         let s = WorkStatus { staged: vec![f("a", 'A')], unstaged: vec![f("a", 'M'), f("b", 'D')], conflicted: false };
         assert_eq!(working_changes(&s), (2, 1, 1, 0));
     }

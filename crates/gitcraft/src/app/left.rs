@@ -25,6 +25,7 @@ pub struct SideData {
     pub locks_loading: bool,
     pub submodules: Option<Vec<gitcraft_core::manage::Submodule>>,
     pub conflicts: Option<gitcraft_core::extras::ConflictCheck>,
+    pub issue_base: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -47,6 +48,7 @@ impl App {
         }
         let generation = r.generation;
         let path = r.path.clone();
+        let has_remotes = r.view.as_ref().is_some_and(|view| !view.data.remotes.is_empty());
         let detect = detect && self.repo_pref(&path, "conflictDetection").and_then(|v| v.as_bool()).unwrap_or(true);
         // Conflict Prevention's base branches and excluded branches for this repository, one pattern per line.
         let lines = |key: &str| -> Vec<String> { self.repo_pref(&path, key).and_then(|v| v.as_str().map(|s| s.lines().map(str::to_owned).collect())).unwrap_or_default() };
@@ -60,8 +62,14 @@ impl App {
         self.spawn(move || {
             let dir = std::path::Path::new(&path);
             let conflicts = request.detect.then(|| gitcraft_core::extras::conflict_check_with(dir, &request.base, &request.excluded));
+            let issue_base = if has_remotes {
+                let remotes = gitcraft_core::manage::remotes(dir);
+                remotes.iter().find(|r| r.name == "origin").or_else(|| (remotes.len() == 1).then(|| &remotes[0]))
+                    .and_then(|remote| super::weblinks::issue_base(if remote.fetch_url.is_empty() { &remote.push_url } else { &remote.fetch_url }))
+            } else { None };
             let side = SideData {
                 request: Some(request),
+                issue_base,
                 gitflow: Some(gitcraft_core::manage::gitflow_config(dir)),
                 lfs: Some(gitcraft_core::manage::lfs_info(dir)),
                 locks: None,
@@ -213,31 +221,17 @@ impl App {
             }
             self.hide_all_menu(&resp.1, tab, v, &local_full, "local branches", later);
             if is_open("local", &open) {
-                let mut folders: Vec<(String, Vec<&GitRef>)> = Vec::new();
-                let mut plain: Vec<&GitRef> = Vec::new();
-                for rr in &locals {
-                    match rr.name.split_once('/') {
-                        Some((folder, _)) if !folder.is_empty() => match folders.iter_mut().find(|(n, _)| n == folder) {
-                            Some((_, l)) => l.push(rr),
-                            None => folders.push((folder.to_owned(), vec![rr])),
-                        },
-                        _ => plain.push(rr),
-                    }
-                }
-                for (folder, items) in &folders {
-                    row(ui, 1, Icon::Folder, folder, None, false, None);
-                    for rr in items {
-                        self.branch_row(ui, tab, v, rr, 2, &rr.name[folder.len() + 1..], &hidden, &solo, head.as_deref(), later, &mut select_sha);
-                    }
-                }
-                for rr in &plain {
-                    self.branch_row(ui, tab, v, rr, 1, &rr.name, &hidden, &solo, head.as_deref(), later, &mut select_sha);
-                }
+                let tree = BranchFolder::from_refs(locals.iter().map(|r| (r.name.as_str(), *r)));
+                ui.push_id("local_branches", |ui| {
+                    tree.draw(ui, 1, !f.is_empty(), &mut |ui, depth, label, branch| {
+                        self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
+                    });
+                });
                 ui.add_space(4.0);
             }
             // REMOTE
             let remote_full: Vec<GitRef> = by_remote.iter().flat_map(|(_, l)| l.iter().map(|r| (*r).clone())).collect();
-            let resp = section(ui, "REMOTE", Icon::Cloud, Some(by_remote.len()), is_open("remote", &open), Some((Icon::Plus, "Add a remote")), &mut |_| later.push(Box::new(move |app| app.add_remote(tab))));
+            let resp = section(ui, "REMOTE", Icon::Cloud, Some(remotes.len()), is_open("remote", &open), Some((Icon::Plus, "Add a remote")), &mut |_| later.push(Box::new(move |app| app.add_remote(tab))));
             if resp.0 {
                 toggled = Some("remote".into());
             }
@@ -265,10 +259,13 @@ impl App {
                         items.push(ctxmenu::danger(format!("Remove {rem2}"), move |app| app.remove_remote(tab, &r)));
                         items
                     });
-                    for rr in refs {
-                        let label = rr.name.strip_prefix(&format!("{rem}/")).unwrap_or(&rr.name).to_owned();
-                        self.branch_row(ui, tab, v, rr, 2, &label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
-                    }
+                    let prefix = format!("{rem}/");
+                    let tree = BranchFolder::from_refs(refs.iter().map(|r| (r.name.strip_prefix(&prefix).unwrap_or(&r.name), *r)));
+                    ui.push_id(("remote_branches", rem), |ui| {
+                        tree.draw(ui, 2, !f.is_empty(), &mut |ui, depth, label, branch| {
+                            self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
+                        });
+                    });
                 }
                 ui.add_space(4.0);
             }
@@ -385,7 +382,7 @@ impl App {
                 }
                 if is_open("stashes", &open) {
                     for st in &stashes {
-                        let resp = row(ui, 1, Icon::Archive, &st.message, None, false, None).tip(&st.message);
+                        let resp = row(ui, 1, Icon::Archive, st.display_message(), None, false, None).tip(&st.message);
                         if resp.clicked() {
                             select_sha = Some(st.sha.clone());
                         }
@@ -512,7 +509,10 @@ impl App {
         }
         ui.data_mut(|d| d.insert_temp(open_id, open));
         if let Some(sha) = select_sha {
-            r.ui.select(Selection::Commit(sha));
+            r.ui.select(Selection::Commit(sha.clone()));
+            r.ui.reveal_more = r.ui.history_filter.is_none() && solo.is_empty()
+                && (v.data.refs.iter().any(|reference| reference.sha == sha && !hidden.contains(&reference.full))
+                    || v.data.stashes.iter().any(|stash| stash.sha == sha));
         }
         let _ = SECTIONS;
     }
@@ -536,6 +536,9 @@ impl App {
         let mut badges: Vec<String> = Vec::new();
         if solo.contains(&r.full) {
             badges.push("solo".into());
+        }
+        if r.upstream_gone {
+            badges.push("upstream gone".into());
         }
         if r.ahead > 0 {
             badges.push(format!("{}↑", r.ahead));
@@ -568,7 +571,9 @@ impl App {
         } else if resp.clicked() {
             *select = Some(r.sha.clone());
         }
-        let resp = resp.tip(if is_head {
+        let resp = if r.upstream_gone {
+            resp.tip(format!("The upstream branch {} no longer exists locally. Fetch with pruning or set a new upstream.", r.upstream))
+        } else { resp.tip(if is_head {
             "Checked out"
         } else if r.kind == RefKind::Local && super::repo::other_worktree(v, &r.name).is_some() {
             "Double-click to open its worktree"
@@ -576,7 +581,7 @@ impl App {
             "Double-click to check out and fast-forward the local branch if it's behind"
         } else {
             "Double-click to checkout"
-        });
+        }) };
         if resp.double_clicked() && !is_head {
             let target = r.clone();
             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
@@ -627,7 +632,7 @@ impl App {
         let locals = v.map_or(0, |v| v.data.refs.iter().filter(|r| r.kind == RefKind::Local).count());
         let items: [(Icon, &str, Option<usize>); 7] = [
             (Icon::Laptop, "Local", Some(locals)),
-            (Icon::Cloud, "Remote", Some(v.map_or(0, |v| v.data.remotes.len()))),
+            (Icon::Cloud, "Remote", Some(v.map_or(0, |v| v.data.refs.iter().filter(|r| r.kind == RefKind::Remote).count()))),
             (Icon::Network, "Worktrees", Some(v.map_or(0, |v| v.data.worktrees.len()))),
             // Patch files (export and apply), the full panel's PATCHES section; it has no count.
             (Icon::CloudCog, "Patches", None),
@@ -686,15 +691,60 @@ pub(crate) fn tag_annotation(ctx: &egui::Context, repo: &str, full: &str) -> Opt
     notes.insert(key.clone(), None);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let out = gitcraft_core::git::run(std::path::Path::new(&key.0), &["for-each-ref", "--format=%(objecttype)%00%(contents)", &key.1]);
-        let note = out.stdout.split_once('\0').filter(|(kind, _)| *kind == "tag").map(|(_, text)| text.trim().to_owned()).filter(|t| !t.is_empty());
+        let note = read_tag_annotation(&key.0, &key.1);
         NOTES.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Some(note));
         ctx.request_repaint();
     });
     None
 }
 
-/// A submodule's folder inside the repository, with the system's separator.
+pub(super) fn read_tag_annotation(repo: &str, full: &str) -> Option<String> {
+    let out = gitcraft_core::git::run(std::path::Path::new(repo), &["for-each-ref", "--format=%(objecttype)%00%(contents)", full]);
+    out.stdout.split_once('\0').filter(|(kind, _)| *kind == "tag").map(|(_, text)| text.trim().to_owned()).filter(|text| !text.is_empty())
+}
+
+#[derive(Default)]
+struct BranchFolder<'a> {
+    children: std::collections::BTreeMap<&'a str, BranchFolder<'a>>,
+    branches: Vec<(&'a str, &'a GitRef)>,
+}
+
+impl<'a> BranchFolder<'a> {
+    fn from_refs(refs: impl IntoIterator<Item = (&'a str, &'a GitRef)>) -> Self {
+        let mut root = Self::default();
+        for (path, branch) in refs {
+            let mut parts = path.rsplitn(2, '/');
+            let leaf = parts.next().unwrap_or(path);
+            let mut folder = &mut root;
+            for segment in parts.flat_map(|prefix| prefix.split('/')) {
+                folder = folder.children.entry(segment).or_default();
+            }
+            folder.branches.push((leaf, branch));
+        }
+        root
+    }
+
+    fn draw(&self, ui: &mut Ui, indent: usize, filtering: bool, leaf: &mut impl FnMut(&mut Ui, usize, &str, &GitRef)) {
+        for (&name, folder) in &self.children {
+            ui.push_id(name, |ui| {
+                let id = ui.scope_id().with("expanded");
+                let expanded = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
+                let open = filtering || expanded;
+                let icon = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+                if row(ui, indent, icon, name, None, false, None).clicked() && !filtering {
+                    ui.data_mut(|d| d.insert_temp(id, !expanded));
+                }
+                if open {
+                    folder.draw(ui, indent + 1, filtering, leaf);
+                }
+            });
+        }
+        for (name, branch) in &self.branches {
+            leaf(ui, indent, name, branch);
+        }
+    }
+}
+
 fn join_sub(repo: &str, sub: &str) -> String {
     if cfg!(windows) { format!("{repo}\\{}", sub.replace('/', "\\")) } else { format!("{repo}/{sub}") }
 }

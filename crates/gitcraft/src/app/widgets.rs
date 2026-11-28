@@ -197,6 +197,26 @@ pub fn link(ui: &mut Ui, text: &str, size: f32) -> Response {
 }
 
 /// Text cut short with … to fit `width`.
+pub fn fit_path(ui: &Ui, path: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let layout = |text: String| ui.painter().layout_no_wrap(text, font.clone(), color);
+    let full = layout(path.into());
+    if full.size().x <= width { return full; }
+    let indices: Vec<_> = path.char_indices().map(|(i, _)| i).chain(std::iter::once(path.len())).collect();
+    let length = indices.len() - 1;
+    let make = |count: usize| {
+        let prefix = count / 3;
+        let suffix = count - prefix;
+        layout(format!("{}…{}", &path[..indices[prefix]], &path[indices[length - suffix]..]))
+    };
+    let mut low = 0;
+    let mut high = length;
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if make(mid).size().x <= width { low = mid; } else { high = mid - 1; }
+    }
+    if low == 0 { fit(ui, "…", font, color, width) } else { make(low) }
+}
+
 pub fn fit(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
