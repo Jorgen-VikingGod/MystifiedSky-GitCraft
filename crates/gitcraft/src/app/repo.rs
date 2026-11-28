@@ -994,13 +994,25 @@ impl App {
                 true
             }
             Action::Push { force: false, .. } if msg.lines().any(|l| l.trim_start().starts_with("! [rejected]") && (l.contains("(non-fast-forward)") || l.contains("(fetch first)"))) => {
-                self.dialog = Some(Dialog::confirm(
-                    "Push rejected",
-                    "The remote branch has commits you don't have. Pull first, or force push to replace them (with lease, so other people's new work is not lost).",
-                    "Force Push",
-                    true,
-                    super::dialogs::Then::Act(tab, Action::Push { force: true, lease: Some(true), review: None }),
-                ));
+                // The force push only runs with the branch, destination and remote tip read now, so a
+                // change between this offer and the confirmation stops it. Reading the remote tip goes
+                // over the network, so it runs away from the window.
+                let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return false };
+                self.spawn(move || {
+                    let review = gitcraft_core::actions::push_review(std::path::Path::new(&path));
+                    Msg::Apply(Box::new(move |app: &mut App| match review {
+                        Ok(review) => {
+                            app.dialog = Some(Dialog::confirm(
+                                "Push rejected",
+                                &format!("The remote branch has commits you don't have. Pull first, or force push {} to {} {} (with lease, so other people's new work is not lost).", review.branch.trim_start_matches("refs/heads/"), review.remote, review.remote_ref.trim_start_matches("refs/heads/")),
+                                "Force Push",
+                                true,
+                                super::dialogs::Then::Act(tab, Action::Push { force: true, lease: Some(true), review: Some(review) }),
+                            ));
+                        }
+                        Err(error) => app.toast(false, format!("The push was rejected and a force push can't be offered: {error}")),
+                    }))
+                });
                 true
             }
             Action::Pull { .. } if !quiet && msg == "Set an upstream branch before pulling." => {
