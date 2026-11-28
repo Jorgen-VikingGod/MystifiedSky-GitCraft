@@ -1701,6 +1701,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pull_request_sources_drop_the_remote_and_skip_tags() {
+        let named = |name: &str, kind: RefKind| GitRef { name: name.into(), full: String::new(), sha: String::new(), kind, upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0 };
+        assert_eq!(pr_source(&named("feature/login", RefKind::Local)), "feature/login");
+        assert_eq!(pr_source(&named("origin/feature/login", RefKind::Remote)), "feature/login");
+        assert_eq!(pr_source(&named("v1.0", RefKind::Tag)), "");
+        assert_eq!(pr_note(Some(578)), "; Pull request #578");
+        assert_eq!(pr_note(None), "");
+    }
+
+    #[test]
     fn columns_give_way_to_the_message_in_narrow_panes() {
         let cols = Columns { author: true, date: true, ..Columns::default() };
         let wide = layout(&cols, &HashMap::new(), 3, 1400.0);
