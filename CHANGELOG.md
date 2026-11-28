@@ -6,7 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
-- Branch labels in the commit graph show a pull request icon when the branch has an open pull request on the linked hosting service; hover the label to see its number. The list is read again after a fetch, pull or push.
+- Branch labels in the commit graph show a pull request icon when the branch has an open pull request on the linked hosting service; hover the label to see its number. The list is read again after a fetch, pull or push. ([#116](https://github.com/MystifiedSky/GitCraft/pull/116))
 - Create a branch from a stash, push or fast-forward a local branch from its menu, and merge, rebase, or reset to a tag. Choose an upstream from remote branches and see what a remote fetch changed. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Filter the toolbar branch picker and press Enter to check out the first match. Search for branches, tags, and files from the command palette, and use Go to HEAD to reveal the checked-out commit. Commit search opens in a compact overlay. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Open links in commit messages, export individual file changes as a patch, or delete a changed file from the working folder after confirming. Git operation notifications link back to their repository tabs. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
