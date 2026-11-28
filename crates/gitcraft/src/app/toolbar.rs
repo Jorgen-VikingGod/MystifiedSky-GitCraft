@@ -207,7 +207,18 @@ impl App {
                 let query = filter.trim().to_lowercase();
                 ui.data_mut(|data| data.insert_temp(filter_id, filter));
                 let mut entries = vec![Entry::Heading("Checkout a local branch".into())];
-                for b in v.data.refs.iter().filter(|r| r.kind == RefKind::Local && (query.is_empty() || r.name.to_lowercase().contains(&query))) {
+                let mut matches = v.data.refs.iter().filter(|r| r.kind == RefKind::Local && (query.is_empty() || r.name.to_lowercase().contains(&query))).peekable();
+                if (field.has_focus() || field.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && let Some(branch) = matches.peek()
+                {
+                    if Some(&branch.name) != v.data.head_branch.as_ref() {
+                        let target = branch.name.clone();
+                        later.push(Box::new(move |app| app.act(tab, Action::Checkout { target, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: true })));
+                    }
+                    ui.close();
+                    return;
+                }
+                for b in matches {
                     let is_head = Some(&b.name) == v.data.head_branch.as_ref();
                     let name = b.name.clone();
                     let label = if is_head {

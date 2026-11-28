@@ -683,7 +683,12 @@ impl App {
                 if backspace && pal.query.is_empty() && pal.mode != Picker::Root && !resp.changed() {
                     back = true;
                 }
-                let mut results = egui::ScrollArea::vertical().id_salt(("palette_results", pal.request)).max_height(360.0).auto_shrink([false, true]);
+                // The Area starts each frame at its last measured height. Give the scroll area
+                // room for this query even when the previous result list was short.
+                let cap = (screen.height() - 110.0).clamp(30.0, 360.0);
+                let height = (shown.len().max(1) as f32 * 30.0 + 8.0).min(cap);
+                let mut results = egui::ScrollArea::vertical().id_salt(("palette_results", pal.request))
+                    .max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
                 if resp.changed() {
                     results = results.vertical_scroll_offset(0.0);
                 }
@@ -1030,6 +1035,33 @@ pub fn fuzzy(query: &str, text: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_palette_grows_after_a_short_query() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        let tab = app.repo_tab_id("palette-layout-fixture");
+        app.activate(tab);
+        app.open_palette(Picker::Root);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 650.0));
+        let id = egui::Id::NULL.with("palette");
+        let mut height = |query: &str| {
+            app.palette.as_mut().unwrap().query = query.to_owned();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |_| {
+                    app.draw_palette(&ctx);
+                });
+                output.textures_delta.clear();
+            }
+            egui::AreaState::load(&ctx, id).unwrap().rect().height()
+        };
+        let full = height("");
+        let short = height("chk");
+        let long = height("terminal");
+        assert!(short < full);
+        assert!(long >= short + 60.0, "palette height stayed at {long} after a {short}-point list");
+    }
 
     #[test]
     fn every_default_key_parses() {

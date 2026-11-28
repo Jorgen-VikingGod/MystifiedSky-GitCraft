@@ -292,7 +292,13 @@ impl App {
             items.push(item(format!("Fast-forward {name} to {}", r.upstream), act(tab, Action::FastForward { branch: name.clone(), to: r.upstream.clone() })));
         }
         if r.kind == RefKind::Local {
-            let label = if r.upstream.is_empty() { "Set Upstream".to_owned() } else { format!("Set Upstream (now {})", r.upstream) };
+            let label = if r.upstream.is_empty() {
+                "Set Upstream".to_owned()
+            } else if r.upstream_gone {
+                format!("Set Upstream (now {}, deleted)", r.upstream)
+            } else {
+                format!("Set Upstream (now {})", r.upstream)
+            };
             let n = name.clone();
             items.push(item(label, move |app| app.prompt_upstream_for(tab, &n)));
         }

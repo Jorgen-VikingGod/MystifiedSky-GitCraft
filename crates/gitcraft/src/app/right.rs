@@ -1323,6 +1323,7 @@ fn show_commit_body(ui: &mut Ui, body: &str, issue_base: Option<&str>, later: &m
                     if !url::Url::parse(text).is_ok_and(|u| u.host_str().is_some()) { continue; }
                     (text, text.to_owned())
                 };
+                let Some(url) = super::markdown::web_url(&url, "") else { continue };
                 if end < found.start() { label(ui, &line[end..found.start()]); }
                 if widgets::link(ui, text, 13.0).on_hover_text(&url).clicked() {
                     later.push(Box::new(move |app| app.open_url(&url)));
