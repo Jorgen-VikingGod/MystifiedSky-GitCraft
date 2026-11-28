@@ -916,7 +916,8 @@ impl App {
                         // Branch labels can be dragged onto another branch label: merge, rebase, fast-forward, push or
                         // start a pull request (see `ref_dropped`).
                         let draggable = first.kind != RefKind::Tag;
-                        let (label_rect, lresp) = ref_label(ui, &painter, pos2(end_x, rect.center().y), max_w, first, remote, v, fill, fade, ui.scope_id().with(("ref", tab, &first.full)), if draggable { Sense::click_and_drag() } else { Sense::click() });
+                        let first_pr = self.branch_open_pr(tab, pr_source(first), later);
+                        let (label_rect, lresp) = ref_label(ui, &painter, pos2(end_x, rect.center().y), max_w, first, remote, first_pr, v, fill, fade, ui.scope_id().with(("ref", tab, &first.full)), if draggable { Sense::click_and_drag() } else { Sense::click() });
                         if draggable && lresp.drag_started() {
                             lresp.dnd_set_drag_payload(first.clone());
                         }
@@ -941,7 +942,7 @@ impl App {
                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                         }
                         let (f2, r2) = (first.clone(), remote.cloned());
-                        let lresp = lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default());
+                        let lresp = lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr));
                         ctxmenu::attach(&lresp, later, || {
                             let mut items = self.branch_menu(tab, v, &f2);
                             if let Some(rem) = &r2 {
@@ -995,7 +996,7 @@ impl App {
                         }
                         if more > 0 && stack.is_some_and(|(row, _)| row == i) {
                             let shown = groups.len().min(m::REF_ZONE_MAX_REFS as usize);
-                            let widest = groups.iter().take(shown).map(|(g, rem)| ref_width(ui, g, *rem, v)).fold(0.0_f32, f32::max);
+                            let widest = groups.iter().take(shown).map(|(g, rem)| ref_width(ui, g, *rem, v, self.branch_open_pr(tab, pr_source(g), later))).fold(0.0_f32, f32::max);
                             let screen = ui.ctx().content_rect();
                             let w = (widest + 16.0).max(end_x - label_rect.left()).min(320.0).min(screen.width() - 16.0);
                             let desired = shown as f32 * INNER;
@@ -1033,7 +1034,8 @@ impl App {
                                         }
                                         let chevron = if k == 0 { 14.0 } else { 0.0 };
                                         let painter = ui.painter().clone();
-                                        let (lr, _) = ref_label(ui, &painter, pos2(row.left(), row.center().y), w - chevron, g, *rem, v, Color32::TRANSPARENT, 1.0, ui.scope_id().with(("stack_label", &g.full)), Sense::hover());
+                                        let g_pr = self.branch_open_pr(tab, pr_source(g), later);
+                                        let (lr, _) = ref_label(ui, &painter, pos2(row.left(), row.center().y), w - chevron, g, *rem, g_pr, v, Color32::TRANSPARENT, 1.0, ui.scope_id().with(("stack_label", &g.full)), Sense::hover());
                                         if k == 0 {
                                             icons::paint(ui, Rect::from_min_size(pos2(lr.right(), row.center().y - 5.5), Vec2::splat(11.0)), Icon::ChevronDown, 11.0, c.fg.gamma_multiply(0.6));
                                         }
@@ -1045,7 +1047,7 @@ impl App {
                                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                                         }
                                         let (g2, r2) = ((*g).clone(), rem.cloned());
-                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default());
+                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default() + &pr_note(g_pr));
                                         ctxmenu::attach(&rresp, later, || {
                                             let mut items = self.branch_menu(tab, v, &g2);
                                             if let Some(rem) = &r2 {
@@ -1457,6 +1459,21 @@ impl App {
     }
 }
 
+/// The branch name a pull request would name as its source: a local branch's name, or a remote branch's name
+/// without its remote. Tags are never a source.
+fn pr_source(r: &GitRef) -> &str {
+    match r.kind {
+        RefKind::Local => &r.name,
+        RefKind::Remote => r.name.split_once('/').map_or("", |(_, branch)| branch),
+        RefKind::Tag => "",
+    }
+}
+
+/// The tooltip's mention of a branch's open pull request.
+fn pr_note(pr: Option<u64>) -> String {
+    pr.map(|number| format!("; Pull request #{number}")).unwrap_or_default()
+}
+
 /// "v0.1.3 (Tag)", "main (Current Branch)".
 fn describe_ref(r: &GitRef, v: &RepoView) -> String {
     let kind = match r.kind {
@@ -1472,12 +1489,12 @@ fn describe_ref(r: &GitRef, v: &RepoView) -> String {
 /// and behind counts. Returns its rect and response.
 #[allow(clippy::too_many_arguments)]
 /// How wide a label is with its whole name.
-fn ref_width(ui: &Ui, r: &GitRef, remote: Option<&GitRef>, v: &RepoView) -> f32 {
+fn ref_width(ui: &Ui, r: &GitRef, remote: Option<&GitRef>, v: &RepoView, pr: Option<u64>) -> f32 {
     let head = r.kind == RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref();
     let icons = match r.kind {
         RefKind::Local if remote.is_some() => 2.0,
         _ => 1.0,
-    } + if head { 1.0 } else { 0.0 };
+    } + if head { 1.0 } else { 0.0 } + if pr.is_some() { 1.0 } else { 0.0 };
     let counts = if r.kind == RefKind::Local && (r.ahead > 0 || r.behind > 0) { format!("↑{}↓{}", r.ahead, r.behind) } else { String::new() };
     let counts_w = if counts.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(counts, FontId::proportional(10.5), p().fg).size().x + 4.0 };
     let name_w = ui.painter().layout_no_wrap(r.name.clone(), FontId::proportional(12.0), p().fg).size().x;
@@ -1485,7 +1502,7 @@ fn ref_width(ui: &Ui, r: &GitRef, remote: Option<&GitRef>, v: &RepoView) -> f32 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32, r: &GitRef, remote: Option<&GitRef>, v: &RepoView, fill: Color32, fade: f32, id: egui::Id, sense: Sense) -> (Rect, egui::Response) {
+fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32, r: &GitRef, remote: Option<&GitRef>, pr: Option<u64>, v: &RepoView, fill: Color32, fade: f32, id: egui::Id, sense: Sense) -> (Rect, egui::Response) {
     let c = p();
     let head = r.kind == RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref();
     let mut icons_w = 0.0;
@@ -1499,6 +1516,9 @@ fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32
         RefKind::Remote => vec![Icon::Cloud],
     };
     icons_w += kinds.len() as f32 * 17.0;
+    if pr.is_some() {
+        icons_w += 17.0;
+    }
     let counts = if r.kind == RefKind::Local && (r.ahead > 0 || r.behind > 0) {
         format!("{}{}", if r.ahead > 0 { format!("↑{}", r.ahead) } else { String::new() }, if r.behind > 0 { format!("↓{}", r.behind) } else { String::new() })
     } else {
@@ -1520,6 +1540,10 @@ fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32
     x += name.size().x + 4.0;
     for k in kinds {
         icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), k, 12.0, ink.gamma_multiply(0.9));
+        x += 17.0;
+    }
+    if pr.is_some() {
+        icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), Icon::GitPullRequest, 12.0, ink.gamma_multiply(0.9));
         x += 17.0;
     }
     if !counts.is_empty() {

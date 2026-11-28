@@ -43,6 +43,8 @@ pub struct Hosted {
     pub review_sha: HashMap<u64, String>,
     /// Recently merged pull requests (number, source branch, source commit, URL), for the Merged pills.
     pub merged: Option<Loaded<Vec<MergedPr>>>,
+    /// Open pull requests (number, source branch), for the pull request mark on branch labels.
+    pub open: Option<Loaded<Vec<(u64, String)>>>,
 }
 
 /// A merged pull request: its number, source branch, source commit and URL.
@@ -165,6 +167,39 @@ impl App {
                 });
             }))
         });
+    }
+
+    /// Read the repository's open pull requests once, for the marks on branch labels. Network actions clear the
+    /// list so it is read again.
+    pub(crate) fn want_open_prs(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
+        let gitlab = self.gitlab();
+        let h = self.hosted_mut(tab);
+        if h.open.is_some() {
+            return;
+        }
+        h.open = Some(Loaded::Loading);
+        self.spawn(move || {
+            let r = gitcraft_core::session::remote_of(&path, &gitlab).and_then(|remote| gitcraft_core::hosting::pull_requests_page(&remote, None, gitcraft_core::hosting::PullFilter::Open));
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                app.hosted_mut(tab).open = Some(match r {
+                    Ok(page) => Loaded::Ready(page.items.into_iter().map(|pr| (pr.number, pr.source)).collect()),
+                    Err(e) => Loaded::Failed(e),
+                });
+            }))
+        });
+    }
+
+    /// The number of the open pull request whose source is `branch`. Asks for the list the first time.
+    pub(crate) fn branch_open_pr(&self, tab: u64, branch: &str, later: &mut Vec<Later>) -> Option<u64> {
+        match self.hosted.get(&tab).and_then(|h| h.open.as_ref()) {
+            None => {
+                later.push(Box::new(move |app| app.want_open_prs(tab)));
+                None
+            }
+            Some(Loaded::Ready(list)) => list.iter().find(|(_, source)| !branch.is_empty() && source == branch).map(|(number, _)| *number),
+            _ => None,
+        }
     }
 
     /// The merged pull request whose source was `branch` or ended at commit `sha`: its number and URL. Asks for the
