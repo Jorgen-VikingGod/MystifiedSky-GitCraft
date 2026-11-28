@@ -1168,6 +1168,9 @@ impl App {
             let m = ui.interact(mr, ui.scope_id().with(("profile_menu", index)), Sense::click());
             icons::paint(ui, mr, Icon::EllipsisVertical, 15.0, if m.hovered() { c.white(1.0) } else { c.fg2 });
             egui::Popup::menu(&m).show(|ui| {
+                if ui.button("Edit profile").clicked() {
+                    self.edit_profile_dialog(index);
+                }
                 if ui.add_enabled(!is_active, egui::Button::new("Switch to this profile")).clicked() {
                     self.switch_profile(index);
                 }
