@@ -387,10 +387,16 @@ impl App {
             DiffSource::Staged => Some(&r.view.as_ref().expect("view").data.status.staged),
             _ => None,
         };
+        let commit_status = match &target.source {
+            DiffSource::Commit(sha) if let Some(Loaded::Ready(files)) = r.commit_files.get(sha) => {
+                files.iter().find(|file| file.change.path == target.file).map(|file| file.change.status)
+            }
+            _ => None,
+        };
         let in_list = status_list.is_some_and(|l| l.iter().any(|f| f.path == target.file));
         let can_stage = target.source == DiffSource::Unstaged && in_list;
         let can_unstage = target.source == DiffSource::Staged && in_list;
-        let status = status_list.and_then(|l| l.iter().find(|f| f.path == target.file)).map(|f| f.status).unwrap_or(if target.untracked { '?' } else { 'M' });
+        let status = status_list.and_then(|l| l.iter().find(|f| f.path == target.file)).map(|f| f.status).or(commit_status).unwrap_or(if target.untracked { '?' } else { 'M' });
         let (dir, name) = match target.file.rfind('/') {
             Some(i) => (&target.file[..=i], &target.file[i + 1..]),
             None => ("", target.file.as_str()),
@@ -437,7 +443,10 @@ impl App {
             let f = target.file.clone();
             later.push(Box::new(move |app| app.act_quiet(tab, Action::Stage { paths: vec![f] }, true)));
         }
-        bar_ui.label(egui::RichText::new(v.map_or("UTF-8", |v| v.encoding.as_str())).size(11.0).color(c.fg3));
+        if let Some(v) = v {
+            let encoding = if v.binary { "Binary" } else { v.encoding.as_str() };
+            bar_ui.label(egui::RichText::new(encoding).size(11.0).color(c.fg3));
+        }
         // Lines removed and added: from the hunks, or from the whole-file comparison in the
         // Inline and Split views.
         let counts = if mode == "hunk" {
@@ -451,11 +460,18 @@ impl App {
         }
         let rest = bar_ui.available_width();
         let mut job = egui::text::LayoutJob::default();
+        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) {
+            job.append(&format!("{old} → "), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.fg2));
+        }
         job.append(dir, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.fg2));
         job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.white(1.0)));
         job.wrap = egui::text::TextWrapping::truncate_at_width(rest);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(bar.left() + 34.0, bar.center().y - g.size().y / 2.0), g, c.fg);
+        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) && rest > 2.0 {
+            let path_rect = Rect::from_min_size(pos2(bar.left() + 34.0, bar.top()), vec2(rest - 2.0, bar.height()));
+            ui.interact(path_rect, ui.scope_id().with("diff_renamed_path"), Sense::hover()).tip(format!("{old} → {}", target.file));
+        }
         // Tools bar.
         let (tools, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
         ui.painter().line_segment([tools.left_bottom(), tools.right_bottom()], Stroke::new(1.0, c.white(0.05)));
@@ -614,6 +630,32 @@ impl App {
                 }
             }
         }
+        if !r.diff_ui.editing {
+            let historical = match &target.source {
+                DiffSource::Commit(sha) => Some(if status == 'D' { target.parent.clone().unwrap_or_else(|| format!("{sha}^")) } else { sha.clone() }),
+                DiffSource::Range(_, to) if to != WORKDIR => Some(to.clone()),
+                _ => None,
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                for (label, mode) in [("Blame", super::repo::HistoryMode::Blame), ("History", super::repo::HistoryMode::History)] {
+                    if widgets::small(ui, Kind::Default, label).clicked() {
+                        let (file, start) = (target.file.clone(), historical.clone());
+                        later.push(Box::new(move |app| app.open_history_at(tab, &file, mode, start)));
+                    }
+                }
+                if historical.is_some() && widgets::small(ui, Kind::Default, "Edit in Working Directory").tip("Open the current file in your configured editor").clicked() {
+                    let file = target.file.clone();
+                    later.push(Box::new(move |app| {
+                        if app.repo(tab).is_some_and(|repo| std::path::Path::new(&repo.path).join(&file).is_file()) {
+                            app.open_in_editor(tab, Some(&file));
+                        } else {
+                            app.toast(false, "This file does not exist in the working directory.");
+                        }
+                    }));
+                }
+            });
+        }
         // Body.
         let note = |ui: &mut Ui, text: &str, error: bool| {
             ui.add_space(16.0);
@@ -638,6 +680,14 @@ impl App {
                 }
             });
             return;
+        }
+        if !r.diff_ui.file_view
+            && let Some(mode_change) = lines.and_then(|lines| lines.iter().find(|line| line.kind == DiffLineKind::Meta && line.text.starts_with("File mode changed from ")))
+        {
+            note(ui, &mode_change.text, false);
+            if lines.is_some_and(|lines| lines.iter().all(|line| line.kind == DiffLineKind::Meta)) {
+                return;
+            }
         }
         if let Some((before, after)) = cache.and_then(|c| c.images.as_ref()) {
             return image_diff(ui, &key, before.as_deref(), after.as_deref());
@@ -724,7 +774,7 @@ impl App {
         }
         let Some(lines) = lines else { return note(ui, "Loading diff…", false) };
         if lines.is_empty() {
-            return note(ui, "No changes to show (the file may be empty, or only its mode changed).", false);
+            return note(ui, "No text changes to show.", false);
         }
         let actions = (can_stage || can_unstage || matches!(target.source, DiffSource::Commit(_))) && !ignore_ws;
         let hunk_hl = cache.and_then(|c| c.hunk_hl.as_ref()).filter(|h| h.0 == dark).map(|h| &h.1);
@@ -898,7 +948,7 @@ impl App {
                                 }
                             }
                             DiffSource::Commit(_) => {
-                                let label = if n > 0 { format!("Revert {n} Line{}", plural(n)) } else { "Revert Hunk".into() };
+                                let label = if n > 0 { format!("Revert {n} Line{} in Working Tree", plural(n)) } else { "Revert Hunk in Working Tree".into() };
                                 if widgets::button(&mut bar, Kind::Default, None, &label, 20.0, true).tip("Apply the inverse of this hunk to your working directory").clicked() {
                                     revert = Some((hi, lines_arg.clone()));
                                 }

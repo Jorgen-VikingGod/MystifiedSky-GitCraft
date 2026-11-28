@@ -6,6 +6,10 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Create a branch from a stash, push or fast-forward a local branch from its menu, and merge, rebase, or reset to a tag. Choose an upstream from remote branches and see what a remote fetch changed. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Filter the toolbar branch picker and press Enter to check out the first match. Search for branches, tags, and files from the command palette, and use Go to HEAD to reveal the checked-out commit. Commit search opens in a compact overlay. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Open links in commit messages, export individual file changes as a patch, or delete a changed file from the working folder after confirming. Git operation notifications link back to their repository tabs. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Identify linked worktrees in Repository Management and see the end of long paths. The Profiles table lists the Default Profile before you add any profiles. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - The File, Edit, View and Help menus share the window title bar, as in VS Code, saving a row of space. Turn it off in Preferences → UI Customization. ([#65](https://github.com/MystifiedSky/GitCraft/pull/65))
 - Force-remove a worktree with local changes after a separate confirmation explains which files and branches will be deleted.
 - Create a repository on a linked hosting service, choose its destination and visibility, and open the new local copy. Connect an account from the Create Repository dialog and return to the same form.
@@ -87,6 +91,15 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Move the Rust backend into its own crate, `crates/gitcraft-core`, which no longer depends on Tauri. `cargo build` and `cargo test` cover the whole workspace.
 
 ### Fixed
+
+- Keep the selected commit when Escape closes a toolbar menu, preserve the commit message you typed when aborting a merge, and enable Undo in linked worktree tabs on Windows. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Keep the open diff on the file when staging or unstaging it. Show the change type, original rename path, file-mode changes, and binary file labels in the diff. Open history and blame at the commit shown in the diff. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Group slash-separated local and remote branches in the sidebar, count remote branches, and mark missing upstreams. Show the stash’s title, source branch, and base commit separately. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Expand the command palette as results increase and reset its scroll position after a search edit. Keep commit details readable when a commit has many parents, and fall back to installed fonts for Chinese, Japanese, and Korean characters. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Show which branch deleted a conflicted file and which modified it. Make history filter placeholders distinct and translate the automatic update setting into Spanish. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+- Keep commit messages visible in wide histories. Scroll across extra lanes from the Graph column header. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
+
+- Resolve conflicting stash applies and pops in the conflict editor. If local edits block a pull, choose **Stash and Pull** to retry with a temporary stash. A conflict while restoring edits keeps the stash available. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 
 - Drag the bar above the Commit, Stash and Patch tabs to resize the form against the file lists; the same height is kept for all three tabs, the text area grows with the form, and the tabs, options and commit button stay visible. ([#62](https://github.com/MystifiedSky/GitCraft/pull/62))
 - Generate an overall commit message for large change sets using a file summary and selected excerpts.

@@ -194,10 +194,31 @@ impl App {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pill).layout(egui::Layout::left_to_right(egui::Align::Center)));
             self.merged_pill(&mut child, tab, Some(head), None, later);
         }
+        let resp = resp.tip(&bname);
         if let Some(v) = v {
+            let filter_id = resp.id.with((tab, "filter"));
+            let opening = resp.clicked();
             egui::Popup::menu(&resp).show(|ui| {
+                let mut filter = if opening { String::new() } else { ui.data_mut(|data| data.get_temp::<String>(filter_id)).unwrap_or_default() };
+                let field = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter branches").desired_width(230.0));
+                if opening {
+                    field.request_focus();
+                }
+                let query = filter.trim().to_lowercase();
+                ui.data_mut(|data| data.insert_temp(filter_id, filter));
                 let mut entries = vec![Entry::Heading("Checkout a local branch".into())];
-                for b in v.data.refs.iter().filter(|r| r.kind == RefKind::Local) {
+                let mut matches = v.data.refs.iter().filter(|r| r.kind == RefKind::Local && (query.is_empty() || r.name.to_lowercase().contains(&query))).peekable();
+                if (field.has_focus() || field.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && let Some(branch) = matches.peek()
+                {
+                    if Some(&branch.name) != v.data.head_branch.as_ref() {
+                        let target = branch.name.clone();
+                        later.push(Box::new(move |app| app.act(tab, Action::Checkout { target, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: true })));
+                    }
+                    ui.close();
+                    return;
+                }
+                for b in matches {
                     let is_head = Some(&b.name) == v.data.head_branch.as_ref();
                     let name = b.name.clone();
                     let label = if is_head {
@@ -212,6 +233,9 @@ impl App {
                             app.act(tab, Action::Checkout { target: name, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: true });
                         }
                     }));
+                }
+                if entries.len() == 1 {
+                    entries.push(Entry::Heading("No matching branches".into()));
                 }
                 entries.push(Entry::Separator);
                 entries.push(item(format!("Create branch...    {}+B", super::menu::MOD), move |app| app.prompt_branch(tab, None, true)));

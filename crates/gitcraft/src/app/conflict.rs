@@ -316,6 +316,17 @@ impl App {
         let segments = parse_conflicts(&working, marker);
         let chunks: Vec<usize> = segments.iter().enumerate().filter(|(_, s)| matches!(s, Segment::Conflict { .. })).map(|(i, _)| i).collect();
         let (ours_label, theirs_label) = (info.ours_label.clone(), info.theirs_label.clone());
+        let modify_delete = if info.base.is_some() && info.ours.is_some() != info.theirs.is_some() {
+            Some(info.ours.is_none())
+        } else {
+            None
+        };
+        let side_button = |ours: bool| match modify_delete {
+            Some(deleted_ours) if ours == deleted_ours => "Keep deletion".into(),
+            Some(_) => "Keep modified file".into(),
+            None if ours => format!("Take current ({ours_label})"),
+            None => format!("Take incoming ({theirs_label})"),
+        };
         let mut close = false;
         // Header.
         let w = ui.available_width();
@@ -328,14 +339,14 @@ impl App {
         if widgets::icon_button(&mut hr, Icon::X, 16.0, "Close (Esc)").clicked() {
             close = true;
         }
-        if widgets::button(&mut hr, Kind::Default, None, &format!("Take incoming ({theirs_label})"), 22.0, true).clicked() {
+        if widgets::button(&mut hr, Kind::Default, None, &side_button(false), 22.0, true).clicked() {
             let f = file.to_owned();
             later.push(Box::new(move |app| {
                 // The picks are dropped and the editor closes once Git confirms (see `take_side_done`).
                 app.act(tab, Action::TakeSide { paths: vec![f], side: "theirs".into() });
             }));
         }
-        if widgets::button(&mut hr, Kind::Default, None, &format!("Take current ({ours_label})"), 22.0, true).clicked() {
+        if widgets::button(&mut hr, Kind::Default, None, &side_button(true), 22.0, true).clicked() {
             let f = file.to_owned();
             later.push(Box::new(move |app| {
                 app.act(tab, Action::TakeSide { paths: vec![f], side: "ours".into() });
@@ -363,11 +374,12 @@ impl App {
             r.ui.conflict = None;
             return;
         }
-        if info.binary || chunks.is_empty() {
-            let text = if info.binary {
-                "This is a binary file, so its lines can't be merged here. Choose which version to keep with Take current or Take incoming."
-            } else {
-                "This file has no conflict markers (for example one side deleted it). Choose which version to keep, or mark it resolved from the file list."
+        if modify_delete.is_some() || info.binary || chunks.is_empty() {
+            let text = match modify_delete {
+                Some(true) => format!("Deleted in {ours_label}, modified in {theirs_label}."),
+                Some(false) => format!("Deleted in {theirs_label}, modified in {ours_label}."),
+                None if info.binary => "This is a binary file, so its lines can't be merged here. Choose which version to keep with Take current or Take incoming.".into(),
+                None => "This file has no conflict markers. Choose which version to keep, or mark it resolved from the file list.".into(),
             };
             egui::Frame::new().inner_margin(egui::Margin::same(20)).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(c.fg2)).wrap());

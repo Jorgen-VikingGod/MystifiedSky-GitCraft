@@ -35,6 +35,19 @@ fn auto_fetch_shows_remote_main_while_another_branch_is_checked_out() {
     assert!(data.refs.iter().any(|r| r.full == "refs/heads/main" && r.sha == original));
     assert!(!engine.auto_fetch(&local, false).refs_changed);
 
+    let path = local.to_string_lossy();
+    let fetched = engine.perform(&path, Action::FetchRemote { remote: "origin".into() });
+    assert!(fetched.ok && fetched.message.contains("already up to date"), "{}", fetched.message);
+    checked(author.path(), &["commit", "-qm", "Next upstream update", "--allow-empty"]);
+    checked(author.path(), &["push", "-q", "origin", "main"]);
+    let fetched = engine.perform(&path, Action::FetchRemote { remote: "origin".into() });
+    assert!(fetched.ok && fetched.message.contains("1 branch updated"), "{}", fetched.message);
+    let pulled = engine.perform(&path, Action::PullBranch { branch: "main".into() });
+    assert!(pulled.ok, "{}", pulled.message);
+    assert_eq!(git::run(&local, &["rev-parse", "refs/heads/main"]).stdout.trim(), head(author.path()));
+    assert_eq!(git::run(&local, &["branch", "--show-current"]).stdout.trim(), "skylar");
+    assert_eq!(head(&local), original);
+
     let missing_remote = workspace.path().join("missing.git");
     checked(&local, &["remote", "add", "broken", missing_remote.to_str().unwrap()]);
     checked(author.path(), &["commit", "-qm", "Another remote update", "--allow-empty"]);
@@ -248,6 +261,73 @@ fn fixture(label: &str) -> tempfile::TempDir {
     folder
 }
 fn head(path: &Path) -> String { git::run(path, &["rev-parse", "HEAD"]).stdout.trim().to_owned() }
+
+#[test]
+fn issue_file_patch_preserves_index_and_working_versions() {
+    let fixture = fixture("gitcraft-file-issue-");
+    let dir = fixture.path();
+    let index = dir.join("file.txt");
+    std::fs::write(&index, "staged version\n").unwrap();
+    assert!(git::run(dir, &["add", "--", "file.txt"]).ok);
+    std::fs::write(&index, "working version\n").unwrap();
+    let staged = crate::extras::make_file_patch(dir, "file.txt", true, false).unwrap();
+    let working = crate::extras::make_file_patch(dir, "file.txt", false, false).unwrap();
+    assert!(String::from_utf8_lossy(&staged).contains("+staged version"));
+    assert!(String::from_utf8_lossy(&working).contains("+working version"));
+    std::fs::write(dir.join("new.txt"), "untracked content\n").unwrap();
+    let added = crate::extras::make_file_patch(dir, "new.txt", false, true).unwrap();
+    assert!(String::from_utf8_lossy(&added).contains("+untracked content"));
+    let result = Engine::default().perform(&dir.to_string_lossy(), Action::DeleteWorkingFile { file: "file.txt".into() });
+    assert!(result.ok, "{}", result.message);
+    assert!(!index.exists());
+    assert_eq!(git::run(dir, &["show", ":file.txt"]).stdout, "staged version\n");
+}
+
+#[test]
+fn issue_rename_and_mode_information_survives_git_parsing() {
+    let fixture = fixture("gitcraft-rename-issue-");
+    let dir = fixture.path();
+    assert!(git::run(dir, &["mv", "--", "file.txt", "renamed.txt"]).ok);
+    let status = git::try_status(dir).unwrap();
+    assert_eq!(status.staged[0].original_path.as_deref(), Some("file.txt"));
+    let versions = crate::files::versions(dir, &git::DiffSource::Staged, "renamed.txt", None, false);
+    assert_eq!(versions.original_path.as_deref(), Some("file.txt"));
+    let lines = git::parse_diff("diff --git a/file.txt b/file.txt\nold mode 100644\nnew mode 100755\n");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].text, "File mode changed from 100644 to 100755");
+}
+
+#[cfg(windows)]
+#[test]
+fn issue_linked_worktree_undo_uses_either_path_separator() {
+    let fixture = fixture("gitcraft-undo-issue-");
+    let temp = tempfile::tempdir().unwrap();
+    let worktree = temp.path().join("worktree");
+    let path = worktree.to_string_lossy();
+    assert!(git::run(fixture.path(), &["worktree", "add", "-qb", "linked", &path]).ok);
+    let engine = Engine::default();
+    let forward_slashes = path.replace('\\', "/");
+    assert!(engine.perform(&forward_slashes, Action::CreateBranch { name: "undo-me".into(), at: None, checkout: false }).ok);
+    assert!(engine.undo_info(&path).undo.is_some());
+    assert!(engine.perform(&path, Action::Undo).ok);
+    assert!(!git::run(&worktree, &["show-ref", "--verify", "refs/heads/undo-me"]).ok);
+}
+
+#[test]
+fn issue_stash_branch_restores_the_selected_stash_from_its_base() {
+    let fixture = fixture("gitcraft-stash-issue-");
+    let dir = fixture.path();
+    std::fs::write(dir.join("file.txt"), "stashed edit\n").unwrap();
+    assert!(git::run(dir, &["stash", "push", "-qm", "edit"]).ok);
+    let stash = git::run(dir, &["rev-parse", "stash@{0}"]).stdout.trim().to_owned();
+    std::fs::write(dir.join("file.txt"), "conflicting edit\n").unwrap();
+    assert!(git::run(dir, &["commit", "-qam", "conflicting edit"]).ok);
+    let result = Engine::default().perform(&dir.to_string_lossy(), Action::StashBranch { index: 1, expected: Some(stash), name: "recovered".into() });
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(git::run(dir, &["branch", "--show-current"]).stdout.trim(), "recovered");
+    assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "stashed edit\n");
+    assert!(!git::run(dir, &["rev-parse", "--verify", "refs/stash"]).ok);
+}
 
 #[test]
 fn desktop_checkout_opens_the_existing_worktree_and_can_still_detach() {
@@ -1953,4 +2033,72 @@ fn pull_rebase_autostash_restores_dirty_tracked_changes() {
     assert!(result.ok, "{}", result.message);
     assert_eq!(head(local.path()), head(remote.path()));
     assert_eq!(std::fs::read_to_string(local.path().join("file.txt")).unwrap(), edit);
+}
+
+#[test]
+fn stash_restore_retries_index_refusal_and_keeps_conflicting_stash() {
+    for pop in [false, true] {
+        let fixture = fixture("gitcraft-stash-conflict-");
+        let dir = fixture.path();
+        let git = |args: &[&str]| {
+            let out = git::run(dir, args);
+            assert!(out.ok, "{}", out.message());
+            out.stdout.trim().to_owned()
+        };
+        std::fs::write(dir.join("file.txt"), "from stash\n").unwrap();
+        git(&["add", "file.txt"]);
+        git(&["stash", "push", "-qm", "staged edit"]);
+        let saved = git(&["rev-parse", "refs/stash"]);
+        std::fs::write(dir.join("file.txt"), "from main\n").unwrap();
+        git(&["commit", "-qam", "upstream edit"]);
+
+        let refusal = git::run(dir, &["stash", "apply", "--index", "stash@{0}"]);
+        assert!(!refusal.ok && refusal.stderr.contains("Try without --index."));
+        assert!(git(&["status", "--short"]).is_empty());
+        let engine = Engine::default();
+        let path = dir.to_str().unwrap();
+        let expected = Some(saved.clone());
+        let action = if pop { Action::StashPop { index: 0, expected, without_index: false } }
+            else { Action::StashApply { index: 0, expected, without_index: false } };
+        let result = engine.perform(path, action);
+        assert!(result.needs_stash_resolution(), "{}", result.message);
+        let info = crate::rewrite::conflict_info(dir, "file.txt");
+        assert_eq!(info.ours.as_deref(), Some("from main\n"));
+        assert_eq!(info.theirs.as_deref(), Some("from stash\n"));
+        assert_eq!(info.theirs_label, "Stashed changes");
+        let saved_resolution = engine.perform(path, Action::SaveResolved {
+            file: "file.txt".into(), content: "from stash\n".into(), expected: Some(info.working_token), utf8: None,
+        });
+        assert!(saved_resolution.ok, "{}", saved_resolution.message);
+        assert!(git(&["ls-files", "--unmerged"]).is_empty());
+        assert_eq!(git(&["show", ":file.txt"]), "from stash");
+        assert_eq!(git(&["rev-parse", "refs/stash"]), saved);
+    }
+}
+
+#[test]
+fn pull_autostash_conflict_advances_head_and_preserves_local_edits() {
+    let remote = fixture("gitcraft-pull-stash-remote-");
+    for mode in ["ff", "ffonly", "rebase"] {
+        let local = tempfile::tempdir().unwrap();
+        let dir = local.path();
+        let url = url::Url::from_file_path(remote.path()).unwrap();
+        assert!(git::run(dir, &["clone", "-c", "core.autocrlf=false", url.as_str(), "."]).ok);
+        assert!(git::run(dir, &["config", "user.name", "Test"]).ok);
+        assert!(git::run(dir, &["config", "user.email", "test@example.com"]).ok);
+        let old_head = head(dir);
+        std::fs::write(remote.path().join("file.txt"), format!("upstream {mode}\n")).unwrap();
+        assert!(git::run(remote.path(), &["commit", "-qam", "upstream edit"]).ok);
+        std::fs::write(dir.join("file.txt"), "local edit\n").unwrap();
+        let engine = Engine::default();
+        let path = dir.to_str().unwrap();
+        let blocked = engine.perform(path, Action::Pull { mode: mode.into(), autostash: Some(false) });
+        assert!(!blocked.ok && !blocked.needs_stash_resolution(), "{}", blocked.message);
+        assert_eq!(head(dir), old_head);
+        let result = engine.perform(path, Action::Pull { mode: mode.into(), autostash: Some(true) });
+        assert!(result.needs_stash_resolution(), "{mode}: {}", result.message);
+        assert_eq!(head(dir), head(remote.path()));
+        assert!(git::status(dir).conflicted);
+        assert_eq!(git::run(dir, &["show", "stash@{0}:file.txt"]).stdout.trim(), "local edit");
+    }
 }

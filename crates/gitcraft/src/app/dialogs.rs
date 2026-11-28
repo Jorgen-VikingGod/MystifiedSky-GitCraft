@@ -322,6 +322,7 @@ pub enum Pick {
     ApplyPatch(u64),
     /// Save the given commits as a patch file.
     SavePatch(u64, Vec<String>),
+    SaveFilePatch(u64, String, bool, bool),
     /// A preferences field.
     Pref(super::prefs_ui::Target),
 }
@@ -371,6 +372,7 @@ impl App {
             }),
             Pick::ApplyPatch(tab) => self.act(tab, Action::ApplyPatchFile { file: path }),
             Pick::SavePatch(tab, shas) => self.save_patch_to(tab, shas, path),
+            Pick::SaveFilePatch(tab, file, staged, untracked) => self.save_file_patch_to(tab, file, staged, untracked, path),
             Pick::Pref(target) => {
                 if let Some(p) = self.prefs.as_mut() {
                     p.buffers.clear();
@@ -1085,7 +1087,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                                     .password(matches!(f.kind, FieldKind::Password))
                                     .frame(egui::Frame::NONE)
                                     .font(FontId::proportional(13.0))
-                                    .hint_text(RichText::new(&f.placeholder).color(c.fg3))
+                                    .hint_text(RichText::new(&f.placeholder).italics().color(c.fg3))
                                     .align(Align2::LEFT_CENTER)
                                     .desired_width(rect.width() - 16.0);
                                 let r = ui.put(rect.shrink2(vec2(8.0, 0.0)), edit);

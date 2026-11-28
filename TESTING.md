@@ -101,6 +101,33 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ## Desktop smoke test
 
+### macOS repository tabs and terminal
+
+1. In an installed build, open the sample project and a second repository tab. Try **⌃ Tab** and **⌃ ⇧ Tab** to cycle through the tabs. Also try **⌘ ⇧ ]** and **⌘ ⇧ [**.
+2. With a repository selected, press Control plus the backtick key twice. Check that it opens and hides the built-in terminal. If the shortcuts have been customized, restore the defaults for this check.
+3. Record the GitCraft and macOS versions, the keyboard layout, and the result for each shortcut.
+
+### Mixed-DPI commit graph
+
+1. Open a repository with history on a desktop with two displays set to different scaling values. Note both scaling values and the GitCraft and OS versions.
+2. Move the GitCraft window fully onto each display. Check that text, commit markers and graph lines become sharp on the destination display.
+3. Hover several rows near the top and bottom of the viewport. Check that the highlighted row tracks the pointer, then click a row and verify that Commit Details shows the selected commit. Repeat after moving the window back.
+
+### Linux file reveal
+
+1. In a disposable repository, change a tracked file inside a subfolder. Right-click it under **Unstaged Files** and choose **Open in File Manager**. On a desktop with an `org.freedesktop.FileManager1` handler, check that the file manager reveals and selects the file.
+2. Repeat on a disposable desktop environment with no FileManager1 handler and a working default directory opener. Check that GitCraft opens the file’s containing folder.
+3. Record the distribution, desktop environment, file manager, whether FileManager1 was available, and what appeared in each case.
+
+### Repository, history, and diff workflows
+
+- In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
+- Select a commit, open the toolbar branch picker, and press Escape. The branch picker closes and the commit stays selected. Filter the picker and choose a branch. From the command palette, run **Go to HEAD** and check the selected row.
+- In a disposable repo, open an unstaged diff and press S, then U. Check that the diff follows the file. Compare a staged rename and hover its file row to find the original path. Open **History** and **Blame** on a file that exists only at an older commit.
+- In a disposable repo with a conflicting stash, use **Create branch from stash**. Confirm that it starts from the stash’s base and the restored changes appear on the new branch. For a modify/delete conflict, verify both **Keep deletion** and **Keep modified file** on separate fixtures.
+
+### General checks
+
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 
 - Edit a tracked file with CRLF line endings and repeated identifiers. Fold a function, find text inside it, edit repeated selections, and undo once. Switch among File, Inline, and Split views, then save and check that the file contains only the intended edits.
@@ -120,8 +147,10 @@ Use a disposable repository with a local bare remote. Record the app version, OS
 - Create and switch branches; merge, resolve a conflict, rebase, and exercise guarded undo/redo.
 - In a disposable repository, remove the `.git` link file from a linked worktree, leave a test file in its folder, and use **Remove worktree**. Verify that only the selected entry disappears and the file is preserved. In a valid worktree with uncommitted changes, verify that ordinary removal opens a separate **Force Remove** confirmation. Cancel and verify the folder, files, and both branches remain. Repeat, confirm **Force Remove**, and verify only the requested worktree and branches are removed.
 - Stash and restore work; fetch, pull, and push against the local remote.
+- Stash a staged edit and commit a different edit to the same line. Pop the stash, open the conflicted file in Working Changes, and save a resolution. Verify the file is staged and the stash is still available. Repeat with a dirty local edit and a remote change to the same line. Choose **Stash and Pull**, then verify the branch advanced and the automatic stash survived the conflict.
 - With GitCraft on a topic branch and auto-fetch enabled, push a new commit to the remote's main branch from a second clone. Verify `origin/main` advances in the graph after the scheduled fetch while the topic branch remains checked out and local `main` stays put.
 - Verify graph scrolling, author images, diffs, file watching, and multiple repository tabs.
+- Open a repository with more lanes than fit in the graph column. Resize the window and verify that commit messages stay visible as you drag the slider in the Graph header to either end.
 - Open the terminal, external editor, and native file dialogs. Verify preferences persist.
 - Edit a file without saving, then open another file, close the tab, close the window, and restart for an update: each asks to Save, Discard, or Cancel, and Cancel keeps the text. Do the same with conflict picks.
 - In the terminal, drag, double-click, and triple-click to select, copy with Ctrl+Shift+C (Cmd+C on macOS), and check that wide characters such as `漢字` and combined accents keep the caret and selection on their columns.

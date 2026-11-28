@@ -467,9 +467,17 @@ impl App {
             return;
         }
         let mut remove = None;
+        let mut open_repo = None;
         egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 168.0).max(120.0)).show(ui, |ui| {
             for i in shown {
                 let n = &mut self.notices[i];
+                if let Some((path, name)) = &n.repository {
+                    let label = format!("{} in {name}", n.action.unwrap_or("Git operation"));
+                    if widgets::link(ui, &label, 12.5).on_hover_text(path).clicked() {
+                        n.read = true;
+                        open_repo = Some(path.clone());
+                    }
+                }
                 ui.horizontal_top(|ui| {
                     if !n.read {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(7.0, 16.0), egui::Sense::hover());
@@ -495,6 +503,10 @@ impl App {
         });
         if let Some(i) = remove {
             self.notices.remove(i);
+        }
+        if let Some(path) = open_repo {
+            self.open_repo(&path);
+            *close = true;
         }
     }
 }
@@ -526,8 +538,8 @@ mod tests {
     #[test]
     fn notification_bulk_actions_use_the_list_filter() {
         let mut notices = [
-            Notice { text: "already read".into(), at: 0, read: true },
-            Notice { text: "unread".into(), at: 1, read: false },
+            Notice { text: "already read".into(), repository: None, action: None, at: 0, read: true },
+            Notice { text: "unread".into(), repository: None, action: None, at: 1, read: false },
         ];
         NoticeFilter::Read.mark_all(&mut notices, true);
         assert_eq!(notices.each_ref().map(|notice| notice.read), [true, false]);

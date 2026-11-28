@@ -69,6 +69,17 @@ pub fn web_base(remote_url: &str) -> Option<String> {
     Some(format!("{site_scheme}://{host}/{path}"))
 }
 
+pub(super) fn issue_base(remote_url: &str) -> Option<String> {
+    let base = web_base(remote_url)?;
+    let parsed = url::Url::parse(&base).ok()?;
+    let tail = match parsed.host_str()? {
+        "github.com" | "bitbucket.org" => "/issues/",
+        "gitlab.com" => "/-/issues/",
+        _ => return None,
+    };
+    Some(base + tail)
+}
+
 fn enc(s: &str) -> String {
     s.split('/').map(|part| url::form_urlencoded::byte_serialize(part.as_bytes()).collect::<String>().replace('+', "%20")).collect::<Vec<_>>().join("/")
 }

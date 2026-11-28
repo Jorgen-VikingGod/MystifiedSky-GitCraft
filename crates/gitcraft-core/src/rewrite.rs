@@ -265,16 +265,23 @@ pub fn conflict_info(dir: &Path, file: &str) -> ConflictInfo {
     let encoding = crate::prefs::encoding_for(dir);
     let utf16 = encoding.is_some_and(|e| e == encoding_rs::UTF_16LE || e == encoding_rs::UTF_16BE);
     let binary = !utf16 && working.as_deref().map(crate::files::is_binary).unwrap_or(false);
-    let (ours_label, theirs_label) = conflict_labels(dir);
+    let (ours_label, mut theirs_label) = conflict_labels(dir);
     let working_token=crate::files::content_token(working.as_deref());
     let marker_size = marker_size_for(conflict_marker_size(dir, file), working.as_deref().map(String::from_utf8_lossy).as_deref().unwrap_or(""));
     let mut decoding_loss=false;
     let mut decoded=[working,crate::files::contents(dir,":1",file),crate::files::contents(dir,":2",file),crate::files::contents(dir,":3",file)].into_iter().map(|bytes|bytes.map(|bytes| {
         let (text,loss)=crate::prefs::decode_preview(&bytes,encoding);decoding_loss|=loss;text
     })).collect::<Vec<_>>().into_iter();
+    let working = decoded.next().unwrap();
+    if theirs_label == "incoming" && working.as_ref().is_some_and(|text| text.lines().any(|line| {
+        let label = line.trim_start_matches('>');
+        line.len() - label.len() >= marker_size && label.trim() == "Stashed changes"
+    })) {
+        theirs_label = "Stashed changes".into();
+    }
     ConflictInfo {
         working_token,decoding_loss,
-        working:decoded.next().unwrap(),base:decoded.next().unwrap(),ours:decoded.next().unwrap(),theirs:decoded.next().unwrap(),
+        working,base:decoded.next().unwrap(),ours:decoded.next().unwrap(),theirs:decoded.next().unwrap(),
         ours_label,theirs_label,binary,
         marker_size,
     }

@@ -33,6 +33,7 @@ pub struct GitRef {
     pub sha: String,       // commit it points at (tags are peeled)
     pub kind: RefKind,
     pub upstream: String,  // for local branches
+    pub upstream_gone: bool,
     pub ahead: usize,
     pub behind: usize,
 }
@@ -53,9 +54,25 @@ pub struct Stash {
     pub time: i64,
 }
 
+impl Stash {
+    fn origin_and_message(&self) -> (Option<&str>, &str) {
+        for prefix in ["On ", "WIP on "] {
+            let Some((branch, message)) = self.message.strip_prefix(prefix).and_then(|rest| rest.split_once(": ")) else { continue };
+            if !branch.is_empty() && (branch == "(no branch)" || !branch.chars().any(char::is_whitespace)) {
+                return (Some(branch), message);
+            }
+        }
+        (None, &self.message)
+    }
+
+    pub fn display_message(&self) -> &str { self.origin_and_message().1 }
+    pub fn source_branch(&self) -> Option<&str> { self.origin_and_message().0 }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct FileChange {
     pub path: String,
+    pub original_path: Option<String>,
     pub status: char, // M, A, D, R, ?, U
 }
 
@@ -655,7 +672,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
             continue;
         };
         let (ahead, behind) = parse_track(f[4]);
-        d.refs.push(GitRef { name, full, sha, kind, upstream: f[3].to_string(), ahead, behind });
+        d.refs.push(GitRef { name, full, sha, kind, upstream: f[3].to_string(), upstream_gone: f[4] == "[gone]", ahead, behind });
     }
 
     if head.ok {
@@ -797,23 +814,22 @@ pub fn try_status(dir: &Path) -> Result<WorkStatus, String> {
         let x = bytes[0];
         let y = bytes[1];
         let path: String = bytes[3..].iter().collect();
-        if x == 'R' || x == 'C' {
-            parts.next(); // original path
-        }
+        let is_rename = |status| matches!(status, 'R' | 'C');
+        let original = if is_rename(x) || is_rename(y) { parts.next().map(str::to_owned) } else { None };
         if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
             w.conflicted = true;
-            w.unstaged.push(FileChange { path, status: 'U' });
+            w.unstaged.push(FileChange { path, original_path: None, status: 'U' });
             continue;
         }
         if x == '?' {
-            w.unstaged.push(FileChange { path, status: '?' });
+            w.unstaged.push(FileChange { path, original_path: None, status: '?' });
             continue;
         }
         if x != ' ' {
-            w.staged.push(FileChange { path: path.clone(), status: x });
+            w.staged.push(FileChange { path: path.clone(), original_path: original.clone().filter(|_| is_rename(x)), status: x });
         }
         if y != ' ' {
-            w.unstaged.push(FileChange { path, status: y });
+            w.unstaged.push(FileChange { path, original_path: original.filter(|_| is_rename(y)), status: y });
         }
     }
     Ok(w)
@@ -830,12 +846,12 @@ pub fn commit_files(dir: &Path, c: &Commit) -> Vec<FileChange> {
     while let Some(st) = it.next() {
         let ch = st.chars().next().unwrap_or('M');
         if ch == 'R' || ch == 'C' {
-            let _old = it.next();
+            let original_path = it.next().map(str::to_owned);
             if let Some(newp) = it.next() {
-                out.push(FileChange { path: newp.to_string(), status: 'R' });
+                out.push(FileChange { path: newp.to_string(), original_path, status: 'R' });
             }
         } else if let Some(p) = it.next() {
-            out.push(FileChange { path: p.to_string(), status: ch });
+            out.push(FileChange { path: p.to_string(), original_path: None, status: ch });
         }
     }
     out
@@ -864,7 +880,12 @@ pub fn parse_diff(text: &str) -> Vec<DiffLine> {
     let mut old_no = 0usize;
     let mut new_no = 0usize;
     let mut in_hunk = false;
+    let mut old_mode = None;
     for line in text.lines() {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            old_mode = None;
+        }
         if line.starts_with("@@") {
             in_hunk = true;
             // @@ -a,b +c,d @@
@@ -879,6 +900,13 @@ pub fn parse_diff(text: &str) -> Vec<DiffLine> {
             continue;
         }
         if !in_hunk {
+            if let Some(mode) = line.strip_prefix("old mode ") {
+                old_mode = Some(mode);
+            }
+            if let (Some(old), Some(new)) = (old_mode, line.strip_prefix("new mode ")) {
+                old_mode = None;
+                out.push(DiffLine { kind: DiffLineKind::Meta, old_no: None, new_no: None, text: format!("File mode changed from {old} to {new}") });
+            }
             if line.starts_with("Binary files") {
                 out.push(DiffLine { kind: DiffLineKind::Meta, old_no: None, new_no: None, text: line.to_string() });
             }
@@ -1265,7 +1293,7 @@ pub fn commit_file_entries(dir: &Path, commit: &Commit) -> Vec<CommitFile> {
             let names = run(dir, &["ls-tree", "-r", "--name-only", "-z", &commit.parents[2]]);
             for path in names.stdout.split('\0').filter(|s| !s.is_empty()) {
                 if !files.iter().any(|f| f.change.path == path) {
-                    files.push(CommitFile { change: FileChange { path: path.into(), status: 'A' }, storage: Some(commit.parents[2].clone()) });
+                    files.push(CommitFile { change: FileChange { path: path.into(), original_path: None, status: 'A' }, storage: Some(commit.parents[2].clone()) });
                 }
             }
         }

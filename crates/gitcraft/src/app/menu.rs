@@ -28,6 +28,11 @@ impl App {
         let editor = super::external_tools::editor_name(&s.string("externalEditor", "vscode"));
         let i = |id: &str, label: &str| -> Node { self.item(id, locale.text(label)).into() };
         let on = |id: &str, label: &str, enabled: bool| -> Node { self.item(id, locale.text(label)).enabled(enabled).into() };
+        let update = match self.update.checked_at {
+            Some(at) if at.elapsed().as_secs() < 60 => format!("{} · checked just now", locale.text("Check for Updates")),
+            Some(at) => format!("{} · checked {}m ago", locale.text("Check for Updates"), at.elapsed().as_secs() / 60),
+            None => locale.text("Check for Updates").to_owned(),
+        };
         let file = vec![
             i("nav:newTab", "New Tab"),
             i("nav:closeTab", "Close Tab"),
@@ -47,7 +52,7 @@ impl App {
             Node::Separator,
             i("ui:settings", "Preferences..."),
             Node::Separator,
-            i("app.update", "Check for Updates"),
+            self.item("app.update", &update).into(),
             i("app.sign_out", "Sign Out"),
             self.item("app.exit", locale.text("Exit")).role(ItemRole::Quit).into(),
         ];
