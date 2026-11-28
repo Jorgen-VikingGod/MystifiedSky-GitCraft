@@ -92,7 +92,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
-- Force Push in the Push rejected dialog works again instead of failing with “Review the branch and destination again before forcing a push.” The dialog names the branch and destination it will force push to.
+- Force Push in the Push rejected dialog works again instead of failing with “Review the branch and destination again before forcing a push.” The dialog names the branch and destination it will force push to. ([#115](https://github.com/MystifiedSky/GitCraft/pull/115))
 - Keep the selected commit when Escape closes a toolbar menu, preserve the commit message you typed when aborting a merge, and enable Undo in linked worktree tabs on Windows. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Keep the open diff on the file when staging or unstaging it. Show the change type, original rename path, file-mode changes, and binary file labels in the diff. Open history and blame at the commit shown in the diff. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Group slash-separated local and remote branches in the sidebar, count remote branches, and mark missing upstreams. Show the stash’s title, source branch, and base commit separately. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
