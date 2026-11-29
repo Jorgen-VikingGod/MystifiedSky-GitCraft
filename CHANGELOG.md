@@ -79,6 +79,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
+
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
 - Keep the View Changes button in reach when the commit details pane is narrow. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))
