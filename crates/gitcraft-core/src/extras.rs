@@ -399,6 +399,9 @@ pub struct ConflictCheck {
     pub files: Vec<String>,
     /// The check could not run (no target branch, or Git too old).
     pub note: Option<String>,
+    /// Exact tips passed to merge-tree, so file previews use the same revisions.
+    #[serde(skip)]
+    pub revisions: Option<[String; 2]>,
 }
 
 /// Prefer the default branch advertised by the current branch's upstream remote.
@@ -474,23 +477,31 @@ pub fn conflict_check(dir: &Path, target: Option<&str>) -> ConflictCheck {
     let Some(target) = target.map(|s| s.to_string()).or_else(|| default_target(dir)) else {
         return ConflictCheck { note: Some("No target branch to compare with.".into()), ..Default::default() };
     };
+    let target_commit = format!("{target}^{{commit}}");
+    let tips = git::run(dir, &["rev-parse", "--revs-only", "--end-of-options", "HEAD^{commit}", &target_commit]);
+    let commits: Vec<&str> = tips.stdout.lines().filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).collect();
+    let [head, incoming] = commits.as_slice() else {
+        return ConflictCheck { target, note: Some("Git could not resolve both commits for the preview.".into()), ..Default::default() };
+    };
+    let mut check = ConflictCheck { target, revisions: Some([(*head).into(), (*incoming).into()]), ..Default::default() };
     let mut args = merge_config(dir);
     // Git 2.38 supports merge-tree. Its default similarity threshold is
     // already 50%, matching the threshold passed explicitly to git merge.
-    args.extend(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--", "HEAD", &target].map(str::to_owned));
+    args.extend(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--", head, incoming].map(str::to_owned));
     let o = git::run(dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
     // Exit 0 means clean. On conflict, Git emits the tree ID followed by NUL-delimited paths.
     if o.ok {
-        return ConflictCheck { target, ..Default::default() };
+        return check;
     }
     if let Some((tree, paths)) = o.stdout.split_once('\0') {
         if matches!(tree.len(), 40 | 64) && tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            let files: Vec<String> = paths.split_terminator('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
-            let note = files.is_empty().then(|| "Git reported a merge conflict without naming a file.".into());
-            return ConflictCheck { target, files, note };
+            check.files = paths.split_terminator('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
+            check.note = check.files.is_empty().then(|| "Git reported a merge conflict without naming a file.".into());
+            return check;
         }
     }
-    ConflictCheck { target, files: vec![], note: Some(o.message()) }
+    check.note = Some(o.message());
+    check
 }
 
 #[cfg(test)]
