@@ -115,7 +115,7 @@ pub enum Msg {
     Status { tab: u64, generation: u64, result: Result<gitcraft_core::git::WorkStatus, String> },
     Changed { path: String, full: bool },
     Watching { tab: u64, result: Result<Arc<gitcraft_core::watch::RepoWatch>, String> },
-    Acted { tab: u64, path: String, action: Box<Action>, quiet: bool, result: DesktopActionResult },
+    Acted { tab: u64, path: String, action: Box<Action>, quiet: bool, dialog_token: Option<u64>, result: DesktopActionResult },
     CommitFiles { tab: u64, sha: String, files: Vec<gitcraft_core::git::CommitFile>, signature: String },
     CommitDetails { tab: u64, sha: String, result: Result<gitcraft_core::git::Commit, String> },
     RangeFiles { tab: u64, request: u64, key: (String, String), result: Result<Vec<gitcraft_core::git::FileChange>, String> },
@@ -1053,11 +1053,14 @@ impl App {
             Msg::Status { tab, generation, result } => self.status_loaded(tab, generation, result),
             Msg::Changed { path, full } => self.changed(&path, full),
             Msg::Watching { tab, result } => self.watching(tab, result),
-            Msg::Acted { tab, path, action, quiet, result } => {
+            Msg::Acted { tab, path, action, quiet, dialog_token, result } => {
                 self.finish_busy_repo(&path);
-                let (result, removed_worktree) = match result {
-                    DesktopActionResult::Performed(result) => (result, false),
-                    DesktopActionResult::WorktreeRemoved(result) => (result, true),
+                let (result, removed_worktree, push_prompt) = match result {
+                    DesktopActionResult::Performed(result) => (result, false, false),
+                    DesktopActionResult::WorktreeRemoved(result) => (result, true, false),
+                    DesktopActionResult::PushRejected { result, review } => {
+                        (result, false, !quiet && self.offer_rejected_push(tab, &path, review))
+                    }
                     DesktopActionResult::OpenWorktree { path, action } => {
                         self.checkout_opened_worktree(tab, &path);
                         if let Some(action) = action {
@@ -1117,7 +1120,7 @@ impl App {
                     self.take_side_done(tab, paths);
                 }
                 let worktree = (removed_worktree || matches!(*action, Action::WorktreeAdd { .. } | Action::WorktreeRemove { .. }) && result.ok).then(|| (*action).clone());
-                self.acted(tab, *action, quiet, result);
+                self.acted(tab, *action, quiet, dialog_token, result, push_prompt);
                 if let Some(action) = worktree {
                     self.worktree_done(tab, &action);
                 }
@@ -1342,6 +1345,37 @@ mod tests {
     }
 
     #[test]
+    fn headless_ref_dialog_keeps_input_after_git_rejects_a_tag() {
+        use gitcraft_core::git::{GitRef, RefKind, RepoData};
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        let path = std::env::temp_dir().join("gitcraft-tag-dialog-fixture");
+        let path = path.to_string_lossy().into_owned();
+        let tab = app.repo_tab_id(&path);
+        let tag = GitRef { name: "v1".into(), full: "refs/tags/v1".into(), sha: String::new(), kind: RefKind::Tag,
+            upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0 };
+        let data = RepoData { refs: vec![tag], ..Default::default() };
+        app.repo_mut(tab).unwrap().view = Some(gitcraft_core::session::RepoView {
+            path, name: String::new(), data, graph: Default::default(), history_cursor: None, undo: Default::default(),
+        });
+        app.prompt_tag(tab, None, true, "v1".into());
+        let dialog = app.dialog.as_mut().unwrap();
+        assert_eq!(dialog.check.as_ref().unwrap()(&dialog.values).as_deref(), Some("The tag v1 already exists."));
+        dialog.values.0.insert("value".into(), dialogs::Value::Text("v2".into()));
+        dialog.values.0.insert("extra".into(), dialogs::Value::Text("Release notes".into()));
+        dialog.busy = Some("Working".into());
+        let token = dialog.token;
+        let failure = gitcraft_core::actions::ActionResult { ok: false, message: "fatal: tag 'v2' already exists".into() };
+        assert!(!app.finish_ref_dialog(token + 1, &failure));
+        assert!(app.finish_ref_dialog(token, &failure));
+        let dialog = app.dialog.as_ref().unwrap();
+        assert!(dialog.busy.is_none());
+        assert_eq!(dialog.values.text("value"), "v2");
+        assert_eq!(dialog.values.text("extra"), "Release notes");
+        assert_eq!(dialog.error.as_deref(), Some("tag 'v2' already exists"));
+    }
+
+    #[test]
     fn headless_auto_fetch_checks_new_repos_and_retries_busy_repos_without_resetting_the_interval() {
         use std::time::{Duration, Instant};
         let ctx = egui::Context::default();
@@ -1408,7 +1442,7 @@ mod tests {
             stale_only: false, force: false,
         };
         app.handle(Msg::Acted {
-            tab, path: repo, action: Box::new(action), quiet: false,
+            tab, path: repo, action: Box::new(action), quiet: false, dialog_token: None,
             result: DesktopActionResult::Performed(gitcraft_core::actions::ActionResult {
                 ok: false, message: format!("fatal: '{worktree}' contains modified or untracked files, use --force to delete it"),
             }),
@@ -1443,6 +1477,7 @@ mod tests {
             path: source_path,
             action: Box::new(action.clone()),
             quiet: false,
+            dialog_token: None,
             result: DesktopActionResult::OpenWorktree { path: dest.clone(), action: Some(action) },
         });
         let tab = app.tabs.iter().find(|t| t.path().is_some_and(|p| same_folder(p, &dest))).expect("destination tab");

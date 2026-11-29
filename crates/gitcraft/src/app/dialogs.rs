@@ -810,7 +810,7 @@ impl App {
                                         close = true;
                                     }
                                 } else {
-                                    if dialog.hosted_init.is_some() && dialog.busy.is_some() {
+                                    if dialog.stay_open && dialog.busy.is_some() {
                                         ui.disable();
                                     }
                                     body(ui, &mut dialog, &mut browse, &mut chosen);

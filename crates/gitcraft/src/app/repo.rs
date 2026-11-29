@@ -103,6 +103,18 @@ pub struct Draft {
     pub amend: bool,
 }
 
+impl Draft {
+    pub(super) fn prefill_merge(&mut self, message: Option<&str>) {
+        if self.summary.is_empty() && self.description.is_empty()
+            && let Some(message) = message
+        {
+            let (summary, description) = message.split_once('\n').unwrap_or((message, ""));
+            self.summary = summary.to_owned();
+            self.description = description.trim().to_owned();
+        }
+    }
+}
+
 pub struct RepoTab {
     pub path: String,
     pub view: Option<RepoView>,
@@ -138,7 +150,7 @@ pub struct RepoTab {
     /// The read each `Loading` entry of `range_files` waits for; only that read's answer is installed.
     pub range_requests: HashMap<(String, String), u64>,
     /// Actions waiting to run, oldest first; one runs at a time.
-    queue: VecDeque<(Action, bool)>,
+    queue: VecDeque<(Action, bool, Option<u64>)>,
     pub running: Option<String>,
     /// A change the watcher saw while an action ran (true: a full read).
     action_change: Option<bool>,
@@ -209,11 +221,11 @@ impl RepoTab {
         }
     }
 
-    fn queue_action(&mut self, action: Action, quiet: bool, busy: bool) -> bool {
+    fn queue_action(&mut self, action: Action, quiet: bool, busy: bool, dialog_token: Option<u64>) -> bool {
         if busy && matches!(&action, Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } | Action::Pull { .. }) {
             return false;
         }
-        self.queue.push_back((action, quiet));
+        self.queue.push_back((action, quiet, dialog_token));
         true
     }
 
@@ -776,10 +788,25 @@ impl App {
         }
         let busy = self.repo(tab).is_some_and(|r| self.repo_pull_busy(&r.path));
         let Some(r) = self.repo_mut(tab) else { return };
-        if !r.queue_action(action, quiet, busy) {
+        if !r.queue_action(action, quiet, busy, None) {
             return;
         }
         if r.running.is_none() {
+            self.next_action(tab);
+        }
+    }
+
+    pub(crate) fn act_from_ref_dialog(&mut self, tab: u64, action: Action) {
+        let Some(dialog) = self.dialog.as_mut() else { return };
+        let token = dialog.token;
+        let Some(repo) = self.repos.get_mut(&tab) else {
+            dialog.error = Some("The repository is no longer open.".into());
+            return;
+        };
+        dialog.error = None;
+        dialog.busy = Some("Working…".into());
+        repo.queue.push_back((action, false, Some(token)));
+        if repo.running.is_none() {
             self.next_action(tab);
         }
     }
@@ -846,11 +873,20 @@ impl App {
     fn next_action(&mut self, tab: u64) {
         let engine = self.engine.clone();
         let Some(r) = self.repo_mut(tab) else { return };
-        let Some((action, quiet)) = r.queue.pop_front() else {
+        let Some((action, quiet, dialog_token)) = r.queue.pop_front() else {
             r.running = None;
             r.spinning = None;
             return self.update_busy();
         };
+        if matches!(action, Action::AbortMerge) {
+            // Older versions saved the untouched merge message as a draft. Recognize it
+            // even after the app has restarted, using the message before Git removes it.
+            r.work.abort_merge_prefill = r.view.as_ref().and_then(|view| view.data.merge_msg.as_deref()).map(|message| {
+                let mut prefill = Draft::default();
+                prefill.prefill_merge(Some(message));
+                prefill
+            });
+        }
         r.running = Some(busy_label(&action).to_owned());
         r.spinning = spin_for(&action);
         r.action_change = Some(false);
@@ -868,7 +904,7 @@ impl App {
         let sent = action.clone();
         self.spawn(move || {
             let result = engine.perform_for_desktop(&path, sent);
-            Msg::Acted { tab, path, action: Box::new(action), quiet, result }
+            Msg::Acted { tab, path, action: Box::new(action), quiet, dialog_token, result }
         });
     }
 
@@ -884,9 +920,26 @@ impl App {
         }
     }
 
-    pub(crate) fn acted(&mut self, tab: u64, action: Action, quiet: bool, result: ActionResult) {
+    pub(super) fn offer_rejected_push(&mut self, tab: u64, path: &str, review: gitcraft_core::actions::PushReview) -> bool {
+        if self.active != tab || self.dialog.is_some() || self.repo(tab).is_none_or(|r| r.path != path || !r.queue.is_empty()) {
+            return false;
+        }
+        let branch = review.branch.trim_start_matches("refs/heads/");
+        let destination = review.remote_ref.trim_start_matches("refs/heads/");
+        self.dialog = Some(super::dialogs::Dialog::confirm(
+            "Push rejected",
+            &format!("The remote branch has commits you don't have. Pull first, or force push {branch} to {}/{destination}. This replaces the reviewed remote tip and stops if the remote changes again.", review.remote),
+            "Force Push",
+            true,
+            super::dialogs::Then::Act(tab, Action::Push { force: true, lease: Some(true), review: Some(review) }),
+        ));
+        true
+    }
+
+    pub(crate) fn acted(&mut self, tab: u64, action: Action, quiet: bool, dialog_token: Option<u64>, result: ActionResult, push_prompt: bool) {
         let notify = self.settings.flag("notifySuccess", true);
-        let handled = self.after_action(tab, &action, &result, quiet);
+        let dialog_handled = dialog_token.is_some_and(|token| self.finish_ref_dialog(token, &result));
+        let handled = self.after_action(tab, &action, &result, quiet) || dialog_handled || push_prompt;
         // A checkout that stashed or discarded local changes always says so (and where they went).
         let stashed = matches!(action, Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. }) && (result.message.contains("Your local changes are saved in the stash") || result.message.contains("Discarded changes."));
         if !handled && (!result.ok || (!quiet && (notify || stashed))) {
@@ -916,6 +969,19 @@ impl App {
         self.next_action(tab);
     }
 
+    pub(super) fn finish_ref_dialog(&mut self, token: u64, result: &ActionResult) -> bool {
+        let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.token == token) else { return false };
+        if result.ok {
+            self.dialog = None;
+            return false;
+        }
+        dialog.busy = None;
+        dialog.error = Some(result.message.lines().map(|line| {
+            line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")).unwrap_or(line)
+        }).collect::<Vec<_>>().join("\n"));
+        true
+    }
+
     /// Follow-ups for some failures: offer to add a remote, force push, set an upstream.
     /// Returns whether it showed something instead of the plain message.
     fn after_action(&mut self, tab: u64, action: &Action, result: &ActionResult, quiet: bool) -> bool {
@@ -942,7 +1008,7 @@ impl App {
         if result.ok {
             if matches!(action, Action::AbortMerge)
                 && let Some(r) = self.repo_mut(tab)
-                && let Some(prefill) = r.work.merge_draft.take()
+                && let Some(prefill) = r.work.abort_merge_prefill.take()
             {
                 let path = r.path.clone();
                 let mut draft = self.draft(&path);
@@ -975,7 +1041,7 @@ impl App {
                 if sent.push
                     && let Some(r) = self.repo_mut(tab)
                 {
-                    r.queue.push_front((Action::Push { force: false, lease: None, review: None }, false));
+                    r.queue.push_front((Action::Push { force: false, lease: None, review: None }, false, None));
                 }
             }
             return false;
@@ -991,28 +1057,6 @@ impl App {
                     false,
                     super::dialogs::Then::AddRemote(tab),
                 ));
-                true
-            }
-            Action::Push { force: false, .. } if msg.lines().any(|l| l.trim_start().starts_with("! [rejected]") && (l.contains("(non-fast-forward)") || l.contains("(fetch first)"))) => {
-                // The force push only runs with the branch, destination and remote tip read now, so a
-                // change between this offer and the confirmation stops it. Reading the remote tip goes
-                // over the network, so it runs away from the window.
-                let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return false };
-                self.spawn(move || {
-                    let review = gitcraft_core::actions::push_review(std::path::Path::new(&path));
-                    Msg::Apply(Box::new(move |app: &mut App| match review {
-                        Ok(review) => {
-                            app.dialog = Some(Dialog::confirm(
-                                "Push rejected",
-                                &format!("The remote branch has commits you don't have. Pull first, or force push {} to {} {} (with lease, so other people's new work is not lost).", review.branch.trim_start_matches("refs/heads/"), review.remote, review.remote_ref.trim_start_matches("refs/heads/")),
-                                "Force Push",
-                                true,
-                                super::dialogs::Then::Act(tab, Action::Push { force: true, lease: Some(true), review: Some(review) }),
-                            ));
-                        }
-                        Err(error) => app.toast(false, format!("The push was rejected and a force push can't be offered: {error}")),
-                    }))
-                });
                 true
             }
             Action::Pull { .. } if !quiet && msg == "Set an upstream branch before pulling." => {
@@ -1286,7 +1330,7 @@ fn headless_squash_preference_applies_to_targeted_merges() {
     repo.running = Some("test".into());
     app.repos.insert(7, repo);
     app.act_quiet(7, Action::Merge { branch: "refs/heads/ff".into(), into: Some("dev".into()), changes: gitcraft_core::actions::CheckoutChanges::Ask }, false);
-    let (action, _) = app.repos.get(&7).unwrap().queue.back().expect("queued action");
+    let (action, _, _) = app.repos.get(&7).unwrap().queue.back().expect("queued action");
     assert!(matches!(action, Action::MergeSquash { branch, into: Some(into), changes: gitcraft_core::actions::CheckoutChanges::Ask } if branch == "refs/heads/ff" && into == "dev"));
 }
 
@@ -1299,7 +1343,7 @@ fn headless_busy_pull_fetch_dispatch_is_rejected() {
                 let mut repo = RepoTab::new("/repo");
                 repo.running = Some(running.into());
                 let busy = pull_busy(repo.running.is_some(), &[], &repo.path);
-                assert!(!repo.queue_action(action, quiet, busy));
+                assert!(!repo.queue_action(action, quiet, busy, None));
                 assert!(repo.queue.is_empty());
             }
         }
@@ -1315,7 +1359,7 @@ fn headless_busy_pull_fetch_dispatch_is_rejected() {
             let mut repo = RepoTab::new("/repo");
             let background = vec!["/repo/".into()];
             let busy = pull_busy(repo.running.is_some(), &background, &repo.path);
-            assert!(!repo.queue_action(action, quiet, busy));
+            assert!(!repo.queue_action(action, quiet, busy, None));
             assert!(repo.queue.is_empty());
         }
     }
@@ -1323,11 +1367,11 @@ fn headless_busy_pull_fetch_dispatch_is_rejected() {
     let mut repo = RepoTab::new("/repo");
     let unrelated = vec!["/other".into()];
     let busy = pull_busy(repo.running.is_some(), &unrelated, &repo.path);
-    assert!(repo.queue_action(Action::Pull { mode: "ff".into(), autostash: None }, false, busy));
+    assert!(repo.queue_action(Action::Pull { mode: "ff".into(), autostash: None }, false, busy, None));
     assert_eq!(repo.queue.len(), 1);
 
     let mut repo = RepoTab::new("/repo");
     repo.running = Some("pull".into());
-    assert!(repo.queue_action(Action::StageAll, false, true));
+    assert!(repo.queue_action(Action::StageAll, false, true, None));
     assert_eq!(repo.queue.len(), 1);
 }
