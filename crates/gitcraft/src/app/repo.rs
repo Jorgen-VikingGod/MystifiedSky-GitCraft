@@ -60,6 +60,70 @@ pub(super) struct HistorySelection {
     history: Option<HistoryTarget>,
 }
 
+#[derive(Default)]
+pub(super) struct FetchHistory {
+    all: FetchAttempt,
+    remotes: HashMap<String, FetchAttempt>,
+}
+
+#[derive(Default)]
+struct FetchAttempt {
+    success: Option<String>,
+    failed: Option<String>,
+}
+
+impl FetchHistory {
+    pub(super) fn record(&mut self, remote: Option<&str>, ok: bool) {
+        let attempt = match remote {
+            Some(remote) => self.remotes.entry(remote.to_owned()).or_default(),
+            None => &mut self.all,
+        };
+        let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        if ok {
+            attempt.success = Some(time);
+            attempt.failed = None;
+        } else {
+            attempt.failed = Some(time);
+        }
+    }
+
+    pub(super) fn describe(&self, remote: Option<&str>) -> String {
+        let mut lines = Vec::new();
+        let mut describe = |name: &str, attempt: &FetchAttempt| {
+            if let Some(time) = &attempt.failed {
+                lines.push(format!("{name} failed at {time}."));
+            }
+            if let Some(time) = &attempt.success {
+                lines.push(format!("{name} last succeeded at {time}."));
+            }
+        };
+        if let Some((remote, attempt)) = remote.and_then(|remote| self.remotes.get(remote).map(|attempt| (remote, attempt))) {
+            describe(&format!("Fetch {remote}"), attempt);
+        }
+        describe("Fetch all", &self.all);
+        if lines.is_empty() {
+            "No matching fetch recorded in this GitCraft session.".into()
+        } else {
+            lines.join("\n")
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fetch_freshness_keeps_success_separate_from_a_failed_attempt() {
+    let mut history = FetchHistory::default();
+    history.record(None, true);
+    history.record(Some("origin"), true);
+    history.record(Some("origin"), false);
+    let origin = history.describe(Some("origin"));
+    assert!(origin.contains("Fetch origin failed") && origin.contains("Fetch origin last succeeded"));
+    assert!(origin.contains("Fetch all last succeeded"));
+    assert!(!history.describe(Some("upstream")).contains("Fetch origin"));
+    history.record(Some("origin"), true);
+    assert!(!history.describe(Some("origin")).contains("failed"));
+}
+
 /// What the tab shows besides its data.
 #[derive(Clone, Default)]
 pub struct TabUi {
@@ -294,6 +358,7 @@ pub struct RepoTab {
     pub error: Option<String>,
     pub loading: bool,
     pub last_fetch: Option<std::time::Instant>,
+    pub(super) fetch_history: FetchHistory,
     /// Bumped by every change that makes running reads stale.
     pub generation: u64,
     /// What the running full read asks for, and what the history shown was read with: loaded
@@ -356,6 +421,7 @@ impl RepoTab {
             error: None,
             loading: false,
             last_fetch: None,
+            fetch_history: FetchHistory::default(),
             generation: 0,
             requested: None,
             shown_query: None,

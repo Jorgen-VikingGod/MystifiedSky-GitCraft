@@ -122,6 +122,7 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 ### Repository, history, and diff workflows
 
 - Run `cargo test -p gitcraft closing_comparison`. Select a commit, Ctrl-click another, and close the comparison using Escape from the graph. Then right-click another commit and compare it with the working directory. Open a file in that comparison, close the comparison from the details pane, and confirm the original commit is selected.
+- Fetch a local fixture remote and hover the toolbar branch and its graph badge. Verify the tooltip distinguishes local tracking status from fetch results. Temporarily move the fixture remote out of reach, try Fetch again, and check the new failure appears without replacing the last successful fetch time.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
 - Select a commit, open the toolbar branch picker, and press Escape. The branch picker closes and the commit stays selected. Filter the picker and choose a branch. From the command palette, run **Go to HEAD** and check the selected row.
