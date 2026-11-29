@@ -42,6 +42,7 @@ pub struct ConflictUi {
     /// Bumped by every edit; an AI answer for an older edit is dropped.
     pub revision: u64,
     pub saving: bool,
+    pub show_base: bool,
     /// The latest read of the file's conflict (a run-wide id), so an earlier read, also one from
     /// before the editor opened again, doesn't replace it.
     pub request: u64,
@@ -156,6 +157,48 @@ pub fn has_conflict_markers(text: &str, marker: usize) -> bool {
 fn hex(c: &str) -> Color32 {
     let v = u32::from_str_radix(c.trim_start_matches('#'), 16).unwrap_or(0);
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+fn next_conflict_file<'a>(files: &[&'a str], current: &str) -> Option<&'a str> {
+    let current_index = files.iter().position(|file| *file == current);
+    let next = current_index.and_then(|index| files.get(index + 1)).or_else(|| files.first());
+    next.copied().filter(|file| *file != current)
+}
+
+fn show_base_preview(ui: &mut Ui, rect: Rect, editor: u64, base: &str) {
+    if rect.height() <= 28.0 {
+        return;
+    }
+    let c = p();
+    let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    panel.set_clip_rect(rect);
+    panel.spacing_mut().item_spacing.y = 0.0;
+    egui::Frame::new().fill(c.toolbar).inner_margin(egui::Margin::symmetric(8, 3)).show(&mut panel, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Base version").size(12.0).strong());
+            ui.label(egui::RichText::new("Common ancestor").size(11.5).color(c.fg3));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button(ui, Icon::Copy, 13.0, "Copy base version").clicked() {
+                    ui.ctx().copy_text(base.to_owned());
+                }
+            });
+        });
+    });
+    if base.is_empty() {
+        panel.label(egui::RichText::new("The base file is empty.").size(12.0).color(c.fg3));
+        return;
+    }
+    let lines: Vec<&str> = base.lines().collect();
+    egui::ScrollArea::both().id_salt(("conflict_base", editor)).auto_shrink([false, false])
+        .show_rows(&mut panel, 19.0, lines.len(), |ui, rows| {
+            for index in rows {
+                ui.horizontal(|ui| {
+                    ui.add_sized([38.0, 19.0], egui::Label::new(egui::RichText::new((index + 1).to_string()).monospace().size(11.0).color(c.fg3)));
+                    ui.add(egui::Label::new(egui::RichText::new(lines[index]).monospace().size(12.0)).extend());
+                });
+            }
+        });
 }
 
 impl App {
@@ -327,46 +370,80 @@ impl App {
             None if ours => format!("Take current ({ours_label})"),
             None => format!("Take incoming ({theirs_label})"),
         };
+        let unresolved_files: Vec<_> = r.view.as_ref().into_iter()
+            .flat_map(|view| &view.data.status.unstaged).filter(|entry| entry.status == 'U')
+            .map(|entry| entry.path.as_str()).collect();
+        let next_file = next_conflict_file(&unresolved_files, file).map(str::to_owned);
+        let saving = cu.saving;
+        let mut move_file = false;
         let mut close = false;
-        // Header.
+        let base_content = info.base.as_deref().filter(|_| !info.binary);
         let w = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
         ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, c.black(0.3)));
         widgets::status_mark(ui, Rect::from_min_size(pos2(bar.left() + 12.0, bar.center().y - 7.0), Vec2::splat(14.0)), 'U');
         let mut hr = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        hr.spacing_mut().item_spacing.x = 6.0;
         if widgets::icon_button(&mut hr, Icon::X, 16.0, "Close (Esc)").clicked() {
             close = true;
         }
-        if widgets::button(&mut hr, Kind::Default, None, &side_button(false), 22.0, true).clicked() {
-            let f = file.to_owned();
-            later.push(Box::new(move |app| {
-                // The picks are dropped and the editor closes once Git confirms (see `take_side_done`).
-                app.act(tab, Action::TakeSide { paths: vec![f], side: "theirs".into() });
-            }));
+        let room = (hr.available_width() - 34.0).max(0.0);
+        let path = widgets::fit_path(ui, file, FontId::proportional(13.0), c.fg, room);
+        ui.painter().galley(pos2(bar.left() + 34.0, bar.center().y - path.size().y / 2.0), path, c.fg);
+        let path_rect = Rect::from_min_size(pos2(bar.left() + 34.0, bar.top()), vec2(room, bar.height()));
+        ui.interact(path_rect, ui.scope_id().with("conflict_path"), Sense::hover()).tip(file);
+        egui::Frame::new().fill(c.toolbar).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (ours, label, side) in [(true, "Keep Current", "ours"), (false, "Keep Incoming", "theirs")] {
+                    let text = side_button(ours);
+                    let label = if modify_delete.is_some() { &text } else { label };
+                    if widgets::button(ui, Kind::Default, None, label, 22.0, !saving).tip(text).clicked() {
+                        let path = file.to_owned();
+                        later.push(Box::new(move |app| app.act(tab, Action::TakeSide { paths: vec![path], side: side.into() })));
+                    }
+                }
+                let n = chunks.len();
+                if n > 0 {
+                    if widgets::icon_button(ui, Icon::ArrowUp, 14.0, "Previous conflict").clicked() {
+                        cu.current = (cu.current + n - 1) % n;
+                        cu.jump = true;
+                    }
+                    if widgets::icon_button(ui, Icon::ArrowDown, 14.0, "Next conflict").clicked() {
+                        cu.current = (cu.current + 1) % n;
+                        cu.jump = true;
+                    }
+                    ui.label(egui::RichText::new(format!("Conflict {} of {n}", (cu.current + 1).min(n))).size(12.0).color(c.fg2));
+                }
+                if let Some(next) = &next_file {
+                    move_file = widgets::button(ui, Kind::Default, None, "Next Unresolved File", 22.0, !saving).tip(next).clicked();
+                }
+                if base_content.is_some() {
+                    if widgets::small(ui, Kind::Default, if cu.show_base { "Hide Base" } else { "Show Base" })
+                        .tip("Inspect the common ancestor from Git's conflict index")
+                        .clicked()
+                    {
+                        cu.show_base = !cu.show_base;
+                    }
+                } else {
+                    let text = match (&info.base, &info.ours, &info.theirs) {
+                        (None, Some(_), Some(_)) => "No base · Added on both sides",
+                        (None, _, _) => "No base version",
+                        (Some(_), _, _) => "Base preview unavailable for binary conflicts",
+                    };
+                    ui.label(egui::RichText::new(text).size(12.0).color(c.fg3));
+                }
+                if !unresolved_files.is_empty() {
+                    let remaining = unresolved_files.len();
+                    ui.label(egui::RichText::new(format!("{remaining} {} left", if remaining == 1 { "file" } else { "files" })).size(12.0).color(c.fg2));
+                }
+            });
+        });
+        if move_file {
+            r.ui.conflict = next_file;
+            return;
         }
-        if widgets::button(&mut hr, Kind::Default, None, &side_button(true), 22.0, true).clicked() {
-            let f = file.to_owned();
-            later.push(Box::new(move |app| {
-                app.act(tab, Action::TakeSide { paths: vec![f], side: "ours".into() });
-            }));
-        }
-        if !chunks.is_empty() {
-            let n = chunks.len();
-            if widgets::icon_button(&mut hr, Icon::ArrowDown, 14.0, "Next conflict").clicked() {
-                cu.current = (cu.current + 1) % n;
-                cu.jump = true;
-            }
-            if widgets::icon_button(&mut hr, Icon::ArrowUp, 14.0, "Previous conflict").clicked() {
-                cu.current = (cu.current + n - 1) % n;
-                cu.jump = true;
-            }
-            hr.label(egui::RichText::new(format!("conflict {} of {n}", (cu.current + 1).min(n))).size(12.0).color(c.fg2));
-        }
-        let room = hr.available_width() - 40.0;
-        let g = widgets::fit(ui, file, FontId::proportional(13.0), c.white(1.0), room);
-        ui.painter().galley(pos2(bar.left() + 34.0, bar.center().y - g.size().y / 2.0), g, c.white(1.0));
         if !ui.ctx().egui_wants_keyboard_input() && !super::dialog_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
@@ -374,6 +451,7 @@ impl App {
             r.ui.conflict = None;
             return;
         }
+        let base_content = base_content.filter(|_| cu.show_base);
         if modify_delete.is_some() || info.binary || chunks.is_empty() {
             let text = match modify_delete {
                 Some(true) => format!("Deleted in {ours_label}, modified in {theirs_label}."),
@@ -384,6 +462,9 @@ impl App {
             egui::Frame::new().inner_margin(egui::Margin::same(20)).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(c.fg2)).wrap());
             });
+            if let Some(base) = base_content {
+                show_base_preview(ui, ui.available_rect_before_wrap(), cu.editor, base);
+            }
             return;
         }
         let pick_of = |picks: &HashMap<usize, Pick>, i: usize| -> Pick {
@@ -393,8 +474,19 @@ impl App {
             })
         };
         let body = ui.available_rect_before_wrap();
-        let out_h = (body.height() * 0.45).round();
-        let panes = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - out_h));
+        let output_top = body.bottom() - (body.height() * 0.45).round();
+        let side_by_side = base_content.is_some() && body.width() >= 920.0;
+        let base_height = if base_content.is_some() && !side_by_side { (body.height() * 0.20).round() } else { 0.0 };
+        let base_width = if side_by_side { (body.width() / 3.0).round() } else { 0.0 };
+        let panes = Rect::from_min_max(body.min, pos2(body.right() - base_width, output_top - base_height));
+        if let Some(base) = base_content {
+            let base_rect = if side_by_side {
+                Rect::from_min_max(pos2(panes.right(), panes.top()), pos2(body.right(), output_top))
+            } else {
+                Rect::from_min_max(pos2(body.left(), panes.bottom()), pos2(body.right(), output_top))
+            };
+            show_base_preview(ui, base_rect, cu.editor, base);
+        }
         let half = panes.width() / 2.0;
         let mut changed: Option<(usize, Pick)> = None;
         let mut take_all: Option<(bool, bool)> = None;
@@ -478,7 +570,6 @@ impl App {
         if jump_to.is_some() {
             cu.jump = false;
         }
-        let saving = cu.saving;
         if !saving {
             if let Some((i, mut p)) = changed {
                 if cu.base.is_none() {
@@ -510,14 +601,12 @@ impl App {
         let unresolved = if cu.manual.is_none() { chunks.iter().filter(|i| !cu.picks.get(i).is_some_and(|p| p.touched)).count() } else { parse_conflicts(&output, marker).iter().filter(|s| matches!(s, Segment::Conflict { .. })).count() };
         let all_done = !has_conflict_markers(&output, marker);
         let out_color = hex(&gitcraft_core::metrics::metrics().conflict_output);
-        let orect = Rect::from_min_max(pos2(body.left(), panes.bottom()), body.max);
+        let orect = Rect::from_min_max(pos2(body.left(), output_top), body.max);
         let mut oui = ui.new_child(egui::UiBuilder::new().max_rect(orect).layout(egui::Layout::top_down(egui::Align::Min)));
         oui.set_clip_rect(orect);
         oui.spacing_mut().item_spacing = Vec2::ZERO;
         oui.painter().rect_filled(Rect::from_min_size(orect.min, vec2(orect.width(), 2.0)), CornerRadius::ZERO, out_color);
         oui.add_space(2.0);
-        let (ohead, _) = oui.allocate_exact_size(vec2(orect.width(), 30.0), Sense::hover());
-        let t = oui.painter().text(pos2(ohead.left() + 8.0, ohead.center().y), Align2::LEFT_CENTER, "Output", super::fonts::bold(12.0), out_color);
         let state = if !all_done {
             if unresolved > 0 { format!("{unresolved} conflict{} left", if unresolved == 1 { "" } else { "s" }) } else { "conflict markers remain".into() }
         } else if cu.manual.is_some() {
@@ -525,35 +614,39 @@ impl App {
         } else {
             "all conflicts decided".into()
         };
-        oui.painter().text(pos2(t.right() + 8.0, ohead.center().y), Align2::LEFT_CENTER, state, FontId::proportional(12.0), c.fg3);
-        let mut orow = oui.new_child(egui::UiBuilder::new().max_rect(ohead.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        orow.spacing_mut().item_spacing.x = 6.0;
-        if widgets::button(&mut orow, Kind::Success, None, if all_done { "Save Output" } else { "Create Conflict Chunks" }, 22.0, !saving).clicked() {
-            later.push(Box::new(move |app| {
-                app.save_conflict(tab, false);
-            }));
-        }
-        if widgets::button(&mut orow, Kind::Default, None, "Reset", 22.0, !saving).clicked() {
-            cu.picks.clear();
-            cu.manual = None;
-            cu.base = None;
-            cu.current = 0;
-            cu.revision += 1;
-            cu.ai_notes.clear();
-        }
-        if cu.manual.is_none() && widgets::button(&mut orow, Kind::Default, Some(Icon::Pencil), "Edit", 22.0, !saving).tip("Type in the output directly").clicked() {
-            if cu.base.is_none() {
-                cu.base = Some(info.clone());
-            }
-            cu.manual = Some(built.clone());
-            cu.revision += 1;
-        }
-        let ai_label = if cu.ai_busy { "Resolving…" } else { "Auto-resolve with AI" };
-        if widgets::button(&mut orow, Kind::Ai, Some(Icon::Sparkles), ai_label, 22.0, !cu.ai_busy).tip("Ask the AI (Preferences > AI) to merge both sides; check the result before saving").clicked() {
-            cu.ai_busy = true;
-            let (base, ours, theirs, f, editor, revision) = (info.base.clone().unwrap_or_default(), info.ours.clone().unwrap_or_default(), info.theirs.clone().unwrap_or_default(), file.to_owned(), cu.editor, cu.revision);
-            later.push(Box::new(move |app| app.ai_resolve_conflict(tab, base, ours, theirs, f, editor, revision)));
-        }
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4)).show(&mut oui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Output").strong().color(out_color));
+                ui.label(egui::RichText::new(state).size(12.0).color(c.fg2));
+                    if widgets::button(ui, Kind::Success, None, if all_done { "Save Output" } else { "Create Conflict Chunks" }, 22.0, !saving).clicked() {
+                        later.push(Box::new(move |app| {
+                            app.save_conflict(tab, false);
+                        }));
+                    }
+                    if widgets::button(ui, Kind::Default, None, "Reset", 22.0, !saving).clicked() {
+                        cu.picks.clear();
+                        cu.manual = None;
+                        cu.base = None;
+                        cu.current = 0;
+                        cu.revision += 1;
+                        cu.ai_notes.clear();
+                    }
+                    if cu.manual.is_none() && widgets::button(ui, Kind::Default, Some(Icon::Pencil), "Edit", 22.0, !saving).tip("Type in the output directly").clicked() {
+                        if cu.base.is_none() {
+                            cu.base = Some(info.clone());
+                        }
+                        cu.manual = Some(built.clone());
+                        cu.revision += 1;
+                    }
+                    let ai_label = if cu.ai_busy { "Resolving…" } else { "Auto-resolve with AI" };
+                    if widgets::button(ui, Kind::Ai, Some(Icon::Sparkles), ai_label, 22.0, !cu.ai_busy).tip("Ask the AI (Preferences > AI) to merge both sides; check the result before saving").clicked() {
+                        cu.ai_busy = true;
+                        let (base, ours, theirs, f, editor, revision) = (info.base.clone().unwrap_or_default(), info.ours.clone().unwrap_or_default(), info.theirs.clone().unwrap_or_default(), file.to_owned(), cu.editor, cu.revision);
+                        later.push(Box::new(move |app| app.ai_resolve_conflict(tab, base, ours, theirs, f, editor, revision)));
+                    }
+            });
+        });
         // The AI's notes on its suggestion: each conflict, how it was resolved, and how sure it is.
         if !cu.ai_notes.is_empty() && cu.manual.is_some() {
             egui::CollapsingHeader::new(egui::RichText::new(format!("AI notes ({})", cu.ai_notes.len())).size(12.0).color(c.fg2)).id_salt(("ai_notes", cu.editor)).default_open(true).show(&mut oui, |ui| {
@@ -645,6 +738,15 @@ use super::Msg;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn next_unresolved_wraps_and_skips_the_only_current_file() {
+        assert_eq!(super::next_conflict_file(&["a", "b", "c"], "b"), Some("c"));
+        assert_eq!(super::next_conflict_file(&["a", "b"], "b"), Some("a"));
+        assert_eq!(super::next_conflict_file(&["b"], "a"), Some("b"));
+        assert_eq!(super::next_conflict_file(&["a"], "a"), None);
+        assert_eq!(super::next_conflict_file(&[], "a"), None);
+    }
+
     use super::*;
 
     const TEXT: &str = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> branch\nz\n";

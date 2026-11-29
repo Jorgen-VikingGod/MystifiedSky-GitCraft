@@ -136,25 +136,32 @@ pub fn versions(gpg_program: &str) -> Versions {
 pub fn config_get(dir: Option<&Path>, scope: &str, keys: &[String]) -> HashMap<String, String> {
     let d = dir.map(|p| p.to_path_buf()).unwrap_or_else(std::env::temp_dir);
     let mut args = vec!["config", "--list", "-z", "--includes"];
-    if !scope.is_empty() { args.push(if scope == "local" { "--local" } else { "--global" }); }
+    let scope_option = match scope { "" => None, "local" => Some("--local"), _ => Some("--global") };
+    args.extend(scope_option);
     let output = git::run(&d, &args);
     let mut values = HashMap::new();
     for record in output.stdout.split('\0') {
         if let Some((key, value)) = record.split_once('\n') { values.insert(key.to_lowercase(), value.trim().to_owned()); }
         else if !record.is_empty() { values.insert(record.to_lowercase(), "true".into()); }
     }
-    keys.iter().map(|key| {
+    keys.iter().filter_map(|key| {
         let lower=key.to_lowercase();
-        let mut value=values.get(&lower).cloned().unwrap_or_default();
-        if matches!(lower.as_str(), "commit.gpgsign" | "tag.gpgsign") {
-            let enabled=match value.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" => true,
-                "" | "false" | "no" | "off" => false,
-                _ => value.parse::<i64>().is_ok_and(|number| number != 0),
-            };
-            value=enabled.to_string();
+        if matches!(lower.as_str(), "pull.autostash" | "rebase.autostash") && !values.contains_key(&lower) {
+            return None;
         }
-        (key.clone(),value)
+        let mut value=values.get(&lower).cloned().unwrap_or_default();
+        if matches!(lower.as_str(), "commit.gpgsign" | "tag.gpgsign" | "tag.forcesignannotated" | "pull.autostash" | "rebase.autostash") {
+            let mut args = vec!["config", "--type=bool", "--includes"];
+            args.extend(scope_option);
+            args.extend(["--get", &lower]);
+            let result = git::run(&d, &args);
+            if result.ok {
+                value = result.stdout.trim().to_owned();
+            } else if !matches!(lower.as_str(), "pull.autostash" | "rebase.autostash") {
+                value = "false".into();
+            }
+        }
+        Some((key.clone(), value))
     }).collect()
 }
 

@@ -87,20 +87,28 @@ pub struct WorkStatus {
 pub struct Worktree {
     pub path: String,
     pub branch: String,
+    pub detached: bool,
     pub locked: bool,
     pub prunable: bool,
+}
+
+impl Worktree {
+    pub fn has_branch(&self, name: &str) -> bool {
+        !self.detached && self.branch == name
+    }
 }
 
 fn parse_worktrees(output: &str) -> Vec<Worktree> {
     output.split("\0\0").filter_map(|record| {
         let mut fields = record.split('\0');
         let path = fields.next()?.strip_prefix("worktree ")?.to_owned();
-        let mut worktree = Worktree { path, branch: String::new(), locked: false, prunable: false };
+        let mut worktree = Worktree { path, branch: String::new(), detached: false, locked: false, prunable: false };
         for field in fields {
             if let Some(branch) = field.strip_prefix("branch refs/heads/") {
                 worktree.branch = branch.to_owned();
             } else if field == "detached" {
                 worktree.branch = "(detached)".into();
+                worktree.detached = true;
             } else if field == "locked" || field.starts_with("locked ") {
                 worktree.locked = true;
             } else if field == "prunable" || field.starts_with("prunable ") {
@@ -111,7 +119,7 @@ fn parse_worktrees(output: &str) -> Vec<Worktree> {
     }).collect()
 }
 
-pub(crate) fn try_worktrees(dir: &Path) -> Result<Vec<Worktree>, String> {
+pub fn try_worktrees(dir: &Path) -> Result<Vec<Worktree>, String> {
     let out = run(dir, &["worktree", "list", "--porcelain", "-z"]);
     if !out.ok { return Err(out.message()); }
     Ok(parse_worktrees(&out.stdout))
@@ -135,6 +143,8 @@ pub struct RepoData {
     pub status: WorkStatus,
     pub bisect: Option<BisectProgress>,
     pub state_note: Option<String>, // "merging", "rebasing" ...
+    pub merge_head: Option<String>,
+    pub abort_token: Option<String>,
     /// More commits exist beyond the ones loaded (lazy loading in the graph).
     pub has_more: bool,
     /// Message git prepared for a merge commit (MERGE_MSG), to prefill the commit box.
@@ -149,6 +159,66 @@ pub struct RepoData {
 pub struct BisectProgress {
     pub tested: usize,
     pub first_bad: Option<String>,
+}
+
+pub fn state_note(git_dir: &Path) -> Option<String> {
+    [
+        ("MERGE_HEAD", "merging"),
+        ("rebase-apply/applying", "applying-mailbox"),
+        ("rebase-merge", "rebasing"),
+        ("rebase-apply", "rebasing"),
+        ("CHERRY_PICK_HEAD", "cherry-picking"),
+        ("REVERT_HEAD", "reverting"),
+    ].into_iter().find(|(file, _)| git_dir.join(file).exists()).map(|(_, operation)| operation.to_owned())
+}
+
+pub(crate) fn read_merge_head(git_dir: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(git_dir.join("MERGE_HEAD")).ok()?;
+    let contents = contents.trim_end();
+    (!contents.is_empty()).then(|| contents.to_owned())
+}
+
+/// Snapshot of the Git state shown in an abort confirmation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AbortGuard {
+    pub head: String,
+    pub token: String,
+}
+
+pub(crate) fn read_abort_token(git_dir: &Path, operation: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let paths: &[&str] = match operation {
+        "rebasing" if git_dir.join("rebase-merge").is_dir() => &[
+            "rebase-merge/head-name", "rebase-merge/orig-head", "rebase-merge/onto",
+            "rebase-merge/stopped-sha", "rebase-merge/msgnum", "rebase-merge/git-rebase-todo",
+        ],
+        "rebasing" | "applying-mailbox" => &[
+            "rebase-apply/next", "rebase-apply/last", "rebase-apply/orig-head",
+            "rebase-apply/onto", "rebase-apply/original-commit", "rebase-apply/abort-safety",
+        ],
+        "cherry-picking" => &["CHERRY_PICK_HEAD", "sequencer/head", "sequencer/todo"],
+        "reverting" => &["REVERT_HEAD", "sequencer/head", "sequencer/todo"],
+        _ => return None,
+    };
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    operation.hash(&mut hash);
+    let mut found = false;
+    for name in paths {
+        let path = git_dir.join(name);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        found = true;
+        name.hash(&mut hash);
+        metadata.len().hash(&mut hash);
+        metadata.modified().ok().hash(&mut hash);
+        if metadata.len() <= 64 * 1024 {
+            std::fs::read(path).ok()?.hash(&mut hash);
+        }
+    }
+    found.then(|| format!("{:016x}", hash.finish()))
 }
 
 pub fn bisect_progress(gitdir: &Path) -> Option<BisectProgress> {
@@ -192,6 +262,22 @@ pub struct LogEntry {
     pub command: String,
     pub ok: bool,
     pub output: String,
+    #[serde(skip)]
+    pub repository: Option<String>,
+    #[serde(skip)]
+    pub operation: &'static str,
+    #[serde(skip)]
+    pub pull: Option<PullLogLink>,
+}
+
+/// The working tree and Git identities a pull affected.
+#[derive(Clone, Debug)]
+pub struct PullLogLink {
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub conflicted: bool,
+    pub stash: Option<String>,
 }
 
 pub struct GitOut {
@@ -335,7 +421,7 @@ pub(crate) fn english_diagnostics(command: &mut Command) {
     command.env("LC_MESSAGES", "C").env("LANGUAGE", "C");
 }
 
-fn command_args<'a>(mut args: &'a [&'a str]) -> &'a [&'a str] {
+pub(crate) fn command_args<'a>(mut args: &'a [&'a str]) -> &'a [&'a str] {
     while let Some((first, rest)) = args.split_first() {
         if !first.starts_with('-') { break; }
         args = if matches!(*first, "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") {
@@ -346,10 +432,12 @@ fn command_args<'a>(mut args: &'a [&'a str]) -> &'a [&'a str] {
 }
 
 fn uses_network_credentials(args: &[&str]) -> bool {
-    matches!(command_args(args),
+    let command = command_args(args);
+    matches!(command,
         ["fetch" | "pull" | "push" | "clone" | "ls-remote", ..]
             | ["submodule", "update" | "add", ..]
-            | ["lfs", "fetch" | "pull" | "push" | "lock" | "unlock" | "locks", ..])
+            | ["lfs", "fetch" | "pull" | "push" | "lock" | "unlock" | "locks" | "smudge", ..])
+        || matches!(command, ["lfs", "prune", flags @ ..] if flags.contains(&"--verify-remote"))
 }
 
 #[cfg(windows)]
@@ -445,18 +533,45 @@ pub struct HistoryFilter {
     pub path: Option<String>,
     pub text: Option<String>,
     pub mode: Option<String>,
+    pub from_date: Option<String>,
+    pub through_date: Option<String>,
 }
 
 impl HistoryFilter {
-    /// Whether the history is narrowed by author, path or text.
+    /// Whether the history is narrowed by author, path, text or committer date.
     pub fn is_active(&self) -> bool {
-        [&self.author, &self.path, &self.text].iter().any(|v| v.as_deref().is_some_and(|v| !v.is_empty()))
+        [&self.author, &self.path, &self.text, &self.from_date, &self.through_date]
+            .iter().any(|value| value.as_deref().is_some_and(|value| !value.trim().is_empty()))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.arguments().map(|_| ())
     }
 
     fn arguments(&self) -> Result<(Vec<String>, Option<&str>), String> {
         let mut options = Vec::new();
+        if self.author.iter().chain(self.text.iter()).any(|value| value.contains('\0') || value.len() > 4096) {
+            return Err("History filters must be at most 4,096 bytes and cannot contain NUL characters.".into());
+        }
         if let Some(author) = self.author.as_deref().filter(|value| !value.is_empty()) {
-            options.extend(["--use-mailmap".into(), "--fixed-strings".into(), "--regexp-ignore-case".into(), format!("--author={author}")]);
+            options.extend(["--use-mailmap".into(), "--fixed-strings".into(), "--regexp-ignore-case".into()]);
+            options.extend(author.lines().map(str::trim).filter(|author| !author.is_empty()).map(|author| format!("--author={author}")));
+        }
+        let date = |value: Option<&str>| value.filter(|value| !value.is_empty()).map(|value| {
+            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+                .filter(|date| date.format("%Y-%m-%d").to_string() == value)
+                .ok_or_else(|| "Enter dates in YYYY-MM-DD format.".to_owned())
+        }).transpose();
+        let from = date(self.from_date.as_deref())?;
+        let through = date(self.through_date.as_deref())?;
+        if let (Some(from), Some(through)) = (from, through) {
+            if from > through { return Err("The end date must be on or after the start date.".into()); }
+        }
+        if let Some(from) = from {
+            options.push(format!("--since-as-filter={from}T00:00:00Z"));
+        }
+        if let Some(through) = through {
+            options.push(format!("--until={through}T23:59:59Z"));
         }
         if let Some(text) = self.text.as_deref().filter(|value| !value.is_empty()) {
             let option = match self.mode.as_deref() {
@@ -473,9 +588,6 @@ impl HistoryFilter {
                 || path.contains(['\\', '\0']) || path.as_bytes().get(1) == Some(&b':') {
                 return Err("Enter a repository-relative path using forward slashes.".into());
             }
-        }
-        if self.author.iter().chain(self.text.iter()).any(|value| value.contains('\0') || value.len() > 4096) {
-            return Err("History filters must be at most 4,096 bytes and cannot contain NUL characters.".into());
         }
         Ok((options, path))
     }
@@ -751,17 +863,12 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
     let gitdir = gitdir.stdout.trim().to_string();
     let gd = dir.join(gitdir);
     d.bisect = bisect_progress(&gd);
-    if gd.join("MERGE_HEAD").exists() {
-        d.state_note = Some("merging".into());
+    d.state_note = state_note(&gd);
+    if d.state_note.as_deref() == Some("merging") {
+        d.merge_head = read_merge_head(&gd);
         d.merge_msg = crate::rewrite::merge_message(dir);
-    } else if gd.join("rebase-apply/applying").exists() {
-        d.state_note = Some("applying-mailbox".into());
-    } else if gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists() {
-        d.state_note = Some("rebasing".into());
-    } else if gd.join("CHERRY_PICK_HEAD").exists() {
-        d.state_note = Some("cherry-picking".into());
-    } else if gd.join("REVERT_HEAD").exists() {
-        d.state_note = Some("reverting".into());
+    } else if let Some(operation) = &d.state_note {
+        d.abort_token = read_abort_token(&gd, operation);
     }
     if d.state_note.is_some() {
         d.conflict_labels = Some(crate::rewrite::conflict_labels(dir));
@@ -950,7 +1057,9 @@ pub fn file_diff(dir: &Path, src: &DiffSource, path: &str, untracked: bool, pare
 
 /// Resolve the source path before a rename without losing it at the UI boundary.
 pub fn rename_source(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>) -> String {
-    let mut args = vec!["diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv"];
+    // Auto-refresh can touch index.lock and make the file watcher invalidate this preview.
+    let mut args = vec!["--no-optional-locks", "-c", "diff.autoRefreshIndex=false",
+        "diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv"];
     match src {
         DiffSource::Unstaged => {},
         DiffSource::Staged => args.push("--cached"),
@@ -990,7 +1099,8 @@ fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>
     // Diff options: 3 context lines, hunks never merged.
     let ctx = format!("-U{}", crate::metrics::DIFF_CONTEXT_LINES);
     let inter = format!("--inter-hunk-context={}", crate::metrics::DIFF_INTERHUNK_LINES);
-    let mut args: Vec<&str> = vec!["--literal-pathspecs", "-c", "diff.noprefix=false", "diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", ctx.as_str(), inter.as_str()];
+    let mut args: Vec<&str> = vec!["--no-optional-locks", "--literal-pathspecs",
+        "-c", "diff.autoRefreshIndex=false", "-c", "diff.noprefix=false", "diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", ctx.as_str(), inter.as_str()];
     if ignore_ws {
         // Ignore all whitespace (git -w).
         args.push("--ignore-all-space");

@@ -7,6 +7,54 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 ### Added
 
 - Drag a branch in the left panel onto another branch, there or in the graph, for the same actions as dragging branch labels in the graph: merge, rebase, fast-forward, push, or start a pull request. ([#133](https://github.com/MystifiedSky/GitCraft/pull/133))
+
+- The conflict editor can show the common ancestor alongside the two inputs and output. It explains when the file was added on both sides and has no base. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Activity Log can filter by repository, operation, and result. Copy Summary shares the matching timestamps and outcomes without command arguments, output, or repository paths. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Identify stash and pull-autostash conflicts in Working Changes. Review the retained stash and see which affected paths are unresolved, staged, or unstaged before deciding whether to delete the saved copy. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- See how GitCraft resolves the configured external editor and test it with a disposable sample file from Preferences. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Search Preferences by task, such as auto-fetch, signing, or checkout. Results link to the relevant application, profile, Git, or repository section and preserve pending edits. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Merge commit details let you compare with any parent. Switching parents updates the changed-file list and keeps the current file open. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Applying a patch now previews affected files, patch hunks, and any direct apply errors. GitCraft checks that the patch still matches the preview before applying. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Remote details show the effective fetch and push destinations and the local branches that track the remote. Editing the remote keeps unchanged URL aliases and additional push destinations. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Blame's revision actions can open the prior revision at its historical file path, including when later edits split the lines from one commit. They can also show the originating commit or copy its SHA. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- A branch's context menu opens a comparison with its upstream, showing both commit IDs and the fetch status at the time of the comparison. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Repository Management can scan a folder, group linked worktrees, and show the repositories it found before adding your selection to Favorites. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Import a local editor workspace into GitCraft. The preview resolves relative folders and identifies missing, non-Git, and duplicate entries before saving your chosen repositories. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Choose which files to stash from the working changes panel, and see what will be included before making a commit. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Hide and reorder sections in the repository sidebar. Restore the default layout or let active conflicts and hosting errors bring back their sections. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Focus the Local, Remote, or Worktrees sidebar section in its own scrolling list and restore the previous layout when finished. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- See the target and time of a conflict prediction in the sidebar, and open a read-only comparison of each affected file at the two checked revisions. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Review the old and new commit IDs after a rebase and open a comparison from the repository view. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Inspect binary file sizes and Git LFS object status in file previews. Download one LFS object to the cache, then restore its matching working file separately. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Inspect a submodule's recorded, staged and checked-out revisions and local changes. Review a URL change before Git updates .gitmodules and synchronizes the registered submodule. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Attach a remote by URL or create a hosted repository from an existing local repository. Review its destination, visibility and exact branch tip before creating it and pushing. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Group Launchpad pull requests by requested reviewer or team. Combine that view with a repository or workspace filter. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Launchpad links parent and dependent pull requests that share a verified branch in the same repository. Review the current and proposed base commits before changing a supported pull request's base. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Pin Launchpad items or snooze them for a set time or until the provider reports a newer update. Pin and snooze choices stay in your profile. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Open, copy, or check out a pull request from its Launchpad row. The checkout confirmation names the local repository and explains detached HEAD. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- See CI status next to each Launchpad pull request and open check details when the service supplies a link. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Save named Launchpad views in each profile, including search, filters, grouping, and row density. Rename and delete views from the same menu. Reloading account data retains the current view. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Open Local Work from Launchpad to see the branches, changes, linked worktrees and fetch status of open repositories without signing in. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Save and switch graph layouts per repository, including resized columns and Smart Branch Visibility. Return to the profile defaults from the graph menu. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Review a file’s encoding, line endings and byte count before saving it as UTF-8 with a byte-order mark or converting its line endings. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Preview selection, warning and destructive-action colors in dark, light and high-contrast themes from UI Customization. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Choose which Git job, hosting and update notices appear in the notification inbox. Follow an error to Activity Log, Launchpad or the update check. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Review the source, merge targets, tag and source-branch deletion before finishing Gitflow work. A resumed release shows the existing tag it will reuse. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Save named instructions for each AI feature, preview a commit message’s request locally, and choose whether to review the suggestion before replacing the draft. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Preview Git LFS cache cleanup before freeing disk space. GitCraft shows the estimated savings and asks Git LFS to verify that every candidate is backed up before removing its local copy. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Filter commit history by several authors and an inclusive committer date range. Save named filters per repository and reuse them from the history filter dialog. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Compare image changes with linked zoom and panning, pixel dimensions, and an adjustable overlay. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Choose whether Tab moves focus out of the in-app terminal or goes to your shell for completion. Shell-native key handling remains the default. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Review and share a patch on a branch in a private GitHub repository you own or administer. GitCraft shows the affected files and checks the destination again before creating the patch file. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Practice conflict resolution, stash recovery, and commit review in disposable local repositories from Help > Guided Sample Workflows. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
 - Browse the full file tree at a selected commit, expand folders in place, filter visible files, and read files as they existed at that commit. Retry failed folder reads and distinguish unsupported paths and unchanged files. File View, Diff View, Blame, and History share a toolbar. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))
@@ -80,6 +128,37 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Activity Log shows when Git stashed local changes, updated the branch, and restored those changes during Pull. A pull that leaves conflicts can link to the conflict or the retained stash. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Explain what aborting a merge or rebase will do before running it, and report what remains in Working Changes afterward. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Offer to fetch the reviewed remote after a rejected push, guide users through a changed destination, and show the server's reason for a rejection. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Navigate to the next unresolved file from the conflict editor and keep file actions and output controls reachable in narrow windows. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Review a worktree's status before removing it. See whether GitCraft will delete the folder or only remove a stale registration. Branch deletion is optional and starts unchecked. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- When adding a worktree, see where a branch is already checked out and open it. Fix an invalid branch or destination without re-entering the form. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- After opening Working Changes from commit details or a historical file, use Back to History to return to the selected commit, comparison, or file. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Working Changes marks files that have both staged and unstaged edits. After staging or unstaging lines, the diff stays on the same file and moves to the nearest remaining hunk. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Branch cleanup shows why the default branch and branches checked out in worktrees are excluded. Changing the filters clears selections for branches that are no longer visible. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Launchpad groups pull requests by available review and check status, keeps loaded rows visible during refresh, and filters by provider, workspace, role, or search with label matching. Pull requests open in GitCraft when an open repository matches, with a browser fallback. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- On Windows, Discard All identifies files that are in use before showing the confirmation. Close the program holding the file and check again from the same dialog. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Use Branch Actions from the command palette to choose two branches with the keyboard. The same menu opens when dragging a branch and shows which worktree each operation will affect. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Clone and Create keep long destination paths readable and show the full path on hover. Shallow clone fields use the full form width, drop-down options stay above their dialogs, and blobless clone is available with or without sparse checkout. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Commit options show the effective author and signing key for the current worktree. Profiles explain when switching updates your global Git author settings. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Repository Management shows when each working copy was checked, displays repository operations in progress, and explains why an unavailable repository could not be read. Refresh status rereads local state without fetching. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- The commit graph looks beyond the first page of open pull requests. Worktrees of the same hosted repository share the request, and badges remain visible while a refresh is running. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Commit search shows your position among matches, looks through older history as you advance, and returns to the original graph viewport when closed. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Renamed files show separate previous and current paths in comparisons and file history. You can copy either path. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- File diffs keep previous and next change above file actions. Narrow panes move view modes, word wrap, and whitespace options into a Display menu and keep a back button on the file header. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- The tag dialog shows the exact target commit and Git's tag signing settings, with room for a multiline annotation. Annotated tags honor Git's signing preference, and when Git rejects a tag, your name and annotation stay in the dialog. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- The tab strip shows the name of the workspace you opened, with an icon on narrow windows. Select it to manage workspaces. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
+- Keyboard Shortcuts shows where a binding applies, explains conflicts and previews the platform default before restoring it. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Show the effective Pull, Checkout and Conflict Prevention settings and where their values come from. Restore a single setting to its inherited value. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Agents shows when a hook last reported, the worktree it belongs to and where to restore missing reports. Saved sessions show their own activity status. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
 - Keep the View Changes button in reach when the commit details pane is narrow. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))
@@ -109,6 +188,10 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Move the Rust backend into its own crate, `crates/gitcraft-core`, which no longer depends on Tauri. `cargo build` and `cargo test` cover the whole workspace.
 
 ### Fixed
+
+- Protect working files and saved stashes when recovering conflicts or restoring Git LFS content. Abort confirmations verify that the same Git operation is still active. Recovery controls stay clear of the status text when the graph is narrow. Keep open dialogs and drafts intact when a review completes in the background. Working-file previews avoid Git index refreshes that could repeatedly restart loading. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Closing a commit comparison restores the previously selected commit or file. Press Escape from the graph or use Close comparison in the details pane. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Launchpad explains when accounts, permissions, or filters leave its list empty. Retry one provider while results from other services stay visible. Workspace filters keep results for the repositories GitCraft could read and explain when a retry is needed. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 
 - Keep branch names and commit messages readable in narrow graph panes when wide author, date, and other metadata columns are enabled. Scroll horizontally to reach the metadata. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

@@ -19,6 +19,7 @@ mod guard;
 mod highlight;
 mod history;
 mod keys;
+mod local_work;
 mod hosting;
 mod icons;
 mod left;
@@ -90,6 +91,26 @@ pub struct Notice {
     pub action: Option<&'static str>,
     pub at: i64,
     pub read: bool,
+    pub category: NoticeCategory,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeCategory {
+    Git,
+    Hosting,
+    Updates,
+    Other,
+}
+
+impl NoticeCategory {
+    pub(super) fn preference(self) -> Option<&'static str> {
+        match self {
+            Self::Git => Some("notifyGitJobs"),
+            Self::Hosting => Some("notifyHosting"),
+            Self::Updates => Some("notifyUpdates"),
+            Self::Other => None,
+        }
+    }
 }
 
 /// A long job's progress (clone, fetch, pull, push).
@@ -117,6 +138,7 @@ pub enum Msg {
     Watching { tab: u64, result: Result<Arc<gitcraft_core::watch::RepoWatch>, String> },
     Acted { tab: u64, path: String, action: Box<Action>, quiet: bool, dialog_token: Option<u64>, result: DesktopActionResult },
     CommitFiles { tab: u64, sha: String, files: Vec<gitcraft_core::git::CommitFile>, signature: String },
+    PatchPreview { tab: u64, token: u64, file: String, result: Result<gitcraft_core::extras::PatchPreview, String> },
     CommitDetails { tab: u64, sha: String, result: Result<gitcraft_core::git::Commit, String> },
     RangeFiles { tab: u64, request: u64, key: (String, String), result: Result<Vec<gitcraft_core::git::FileChange>, String> },
     Stats { tab: u64, stats: Vec<gitcraft_core::files::Stats> },
@@ -204,6 +226,7 @@ pub struct App {
     /// What the status bar says is running.
     pub(crate) busy: Option<String>,
     sample_loading: bool,
+    guided_demo: Option<(String, gitcraft_core::sample::GuidedWorkflow)>,
     pub(crate) job: Option<Job>,
     pub(crate) drafts: HashMap<String, repo::Draft>,
     /// Drafts to set once the action that asked for them is queued.
@@ -247,6 +270,7 @@ pub struct App {
     pub(crate) ai_requests: u64,
     /// AI requests in flight (their read ids, for Stop AI).
     pub(crate) ai_reads: Vec<String>,
+    pending_commit_ai: std::collections::VecDeque<ai::PendingCommitMessage>,
     pub(crate) ai_label: Option<String>,
     /// The last few AI explanations (what was explained, title, text), newest first.
     pub(crate) explanations: std::collections::VecDeque<(String, String, String)>,
@@ -258,11 +282,13 @@ pub struct App {
     pub(crate) synced: u64,
     pub(crate) prefs: Option<prefs_ui::PrefsUi>,
     pub(crate) prefs_data: prefs_ui::PrefsData,
+    editor_samples: Vec<gitcraft_core::external::EditorSample>,
     pub(crate) terminals: gitcraft_core::terminal::Terminals,
     pub(crate) term_panels: HashMap<u64, terminal::Panel>,
     pub(crate) term_pending: terminal::Pending,
     pub(crate) term_exits: Arc<std::sync::Mutex<Vec<u32>>>,
     pub(crate) hosted: HashMap<u64, hosting::Hosted>,
+    open_pr_queries: hosting::OpenPrQueries,
     pub(crate) launchpad: hosting::Launchpad,
     /// Counts the Launchpad resets, so a page requested before one is dropped.
     pub(crate) launchpad_generation: u64,
@@ -315,6 +341,7 @@ impl App {
             })),
             busy: None,
             sample_loading: false,
+            guided_demo: None,
             job: None,
             drafts: HashMap::new(),
             pending_drafts: Vec::new(),
@@ -341,6 +368,7 @@ impl App {
             focus_summary: None,
             ai_requests: 0,
             ai_reads: Vec::new(),
+            pending_commit_ai: Default::default(),
             ai_label: None,
             explanations: Default::default(),
             recompose_pending: None,
@@ -348,11 +376,13 @@ impl App {
             synced: 0,
             prefs: None,
             prefs_data: Default::default(),
+            editor_samples: Vec::new(),
             terminals: Default::default(),
             term_panels: HashMap::new(),
             term_pending: Default::default(),
             term_exits: Default::default(),
             hosted: HashMap::new(),
+            open_pr_queries: hosting::OpenPrQueries::default(),
             launchpad: Default::default(),
             launchpad_generation: 0,
             pr_waiting: None,
@@ -462,14 +492,18 @@ impl App {
         groups
     }
 
+    fn auto_fetch_interval(&self) -> Duration {
+        let minutes = self.settings.num("autoFetchMin", DEFAULT_AUTO_FETCH_MINUTES).clamp(0.0, 60.0) as u64;
+        Duration::from_secs(minutes * 60)
+    }
+
     /// Fetch each open repository when it first loads and later at its configured interval.
     /// Only one batch runs at a time, and busy repositories keep their original due time.
     fn auto_fetch(&mut self, ctx: &egui::Context) {
-        let minutes = self.settings.num("autoFetchMin", DEFAULT_AUTO_FETCH_MINUTES).clamp(0.0, 60.0) as u64;
-        if minutes == 0 || self.screenshot.is_some() || self.fetching {
+        let every = self.auto_fetch_interval();
+        if every.is_zero() || self.screenshot.is_some() || self.fetching {
             return;
         }
-        let every = std::time::Duration::from_secs(minutes * 60);
         let (paths, next) = self.due_fetches(std::time::Instant::now(), every);
         if let Some(next) = next {
             ctx.request_repaint_after(next);
@@ -519,6 +553,7 @@ impl App {
                 && let Some(repo) = self.repo_mut(tab)
             {
                 repo.last_fetch = Some(finished);
+                repo.fetch_history.record(None, result.error.is_none());
                 if result.refs_changed {
                     if !found_worktrees && let Some(view) = &repo.view {
                         refresh.extend(view.data.worktrees.iter().map(|worktree| worktree.path.clone()));
@@ -543,7 +578,7 @@ impl App {
             }
         }
         if warn && let Some(error) = result.error {
-            self.toast(false, error);
+            self.toast_category(error, NoticeCategory::Git);
         }
     }
 
@@ -777,13 +812,24 @@ impl App {
         self.toast_with_context(ok, text, None);
     }
 
+    pub(super) fn toast_category(&mut self, text: impl Into<String>, category: NoticeCategory) {
+        let text = text.into();
+        self.notify(&text, None, None, category);
+        self.push_toast(false, text);
+    }
+
     fn toast_with_context(&mut self, ok: bool, text: impl Into<String>, context: Option<(u64, &'static str)>) {
         let text = text.into();
         if !ok {
             let repository = context.and_then(|(tab, _)| self.tabs.iter().find(|t| t.id == tab))
                 .and_then(|t| t.path().map(|path| (path.to_owned(), t.title.clone())));
-            self.notify(&text, repository, context.map(|(_, operation)| operation));
+            let category = if context.is_some() { NoticeCategory::Git } else { NoticeCategory::Other };
+            self.notify(&text, repository, context.map(|(_, operation)| operation), category);
         }
+        self.push_toast(ok, text);
+    }
+
+    fn push_toast(&mut self, ok: bool, text: String) {
         self.toasts.push(Toast { ok, text, until: Instant::now() + Duration::from_secs(if ok { 4 } else { 8 }) });
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
@@ -954,6 +1000,7 @@ impl eframe::App for App {
         self.draw_shortcuts(&ctx);
         // After everything that can open another file or close one, before the prompt it asks.
         self.guard_unsaved_moves();
+        self.show_pending_commit_ai();
         self.draw_dialog(&ctx);
 
         frame::window_edges(&ctx);
@@ -1058,6 +1105,18 @@ impl App {
                 self.finish_busy_repo(&path);
                 let (result, removed_worktree, push_prompt) = match result {
                     DesktopActionResult::Performed(result) => (result, false, false),
+                    DesktopActionResult::StashConflicts { result, recovery } => {
+                        if let Some(repo) = self.repo_mut(tab).filter(|repo| same_folder(&repo.path, &path)) {
+                            repo.stash_recovery = Some(recovery);
+                        }
+                        (result, false, false)
+                    }
+                    DesktopActionResult::Rebased { result, review } => {
+                        if let Some(repo) = self.repo_mut(tab).filter(|repo| same_folder(&repo.path, &path)) {
+                            repo.rebase_review = Some(review);
+                        }
+                        (result, false, false)
+                    }
                     DesktopActionResult::WorktreeRemoved(result) => (result, true, false),
                     DesktopActionResult::PushRejected { result, review } => {
                         (result, false, !quiet && self.offer_rejected_push(tab, &path, review))
@@ -1073,7 +1132,7 @@ impl App {
                 };
                 // The submodule list in Preferences is read again only after the change is in place, so a frame drawn
                 // meanwhile can't fill the cache with the old list.
-                if matches!(*action, Action::SubmoduleAdd { .. } | Action::SubmoduleUpdate { .. } | Action::SubmoduleRemove { .. })
+                if matches!(*action, Action::SubmoduleAdd { .. } | Action::SubmoduleSetUrl { .. } | Action::SubmoduleUpdate { .. } | Action::SubmoduleRemove { .. })
                     && let Some(p) = self.prefs.as_mut()
                 {
                     p.submodules = None;
@@ -1099,7 +1158,8 @@ impl App {
                 if result.ok && matches!(*action, Action::Pull { .. } | Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. }) {
                     self.update_submodules_after(tab);
                 }
-                if let Action::Stash { message } = &*action
+                if let Action::Stash { message } | Action::StashTracked { message } |
+                    Action::StashKeepIndex { message } | Action::StashUntracked { message } = &*action
                     && result.ok
                     && let Some(r) = self.repo_mut(tab)
                     && r.work.stash_message == *message
@@ -1107,8 +1167,18 @@ impl App {
                     // Newer text typed while the stash ran is kept.
                     r.work.stash_message.clear();
                 }
-                if result.ok && matches!(*action, Action::Fetch) && let Some(repo) = self.repo_mut(tab) {
-                    repo.last_fetch = Some(std::time::Instant::now());
+                if let Some(repo) = self.repo_mut(tab) {
+                    match &*action {
+                        Action::Fetch | Action::AutoFetch { .. } => {
+                            repo.fetch_history.record(None, result.ok);
+                            if result.ok && matches!(*action, Action::Fetch) {
+                                repo.last_fetch = Some(std::time::Instant::now());
+                            }
+                        }
+                        Action::FetchRemote { remote } => repo.fetch_history.record(Some(remote), result.ok),
+                        Action::Pull { mode, .. } if mode == "fetch" => repo.fetch_history.record(None, result.ok),
+                        _ => {}
+                    }
                 }
                 if let Action::MergeSquash { branch, into, .. } = &*action
                     && result.ok
@@ -1126,6 +1196,7 @@ impl App {
                     self.worktree_done(tab, &action);
                 }
             }
+            Msg::PatchPreview { tab, token, file, result } => self.show_patch_preview(tab, token, file, result),
             Msg::CommitFiles { tab, sha, files, signature } => {
                 if let Some(r) = self.repo_mut(tab) {
                     r.signatures.insert(sha.clone(), signature);
@@ -1350,7 +1421,7 @@ mod tests {
         use gitcraft_core::git::{GitRef, RefKind, RepoData};
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
-        let path = std::env::temp_dir().join("gitcraft-tag-dialog-fixture");
+        let path = std::env::temp_dir();
         let path = path.to_string_lossy().into_owned();
         let tab = app.repo_tab_id(&path);
         let tag = GitRef { name: "v1".into(), full: "refs/tags/v1".into(), sha: String::new(), kind: RefKind::Tag,
@@ -1359,10 +1430,11 @@ mod tests {
         app.repo_mut(tab).unwrap().view = Some(gitcraft_core::session::RepoView {
             path, name: String::new(), data, graph: Default::default(), history_cursor: None, undo: Default::default(),
         });
-        app.prompt_tag(tab, None, true, "v1".into());
+        app.show_tag_form(tab, "Create annotated tag", true, "v1", "abc".into(), "Commit abc\nGit tag signing is off".into());
         let dialog = app.dialog.as_mut().unwrap();
         assert_eq!(dialog.check.as_ref().unwrap()(&dialog.values).as_deref(), Some("The tag v1 already exists."));
         dialog.values.0.insert("value".into(), dialogs::Value::Text("v2".into()));
+        assert_eq!(dialog.check.as_ref().unwrap()(&dialog.values).as_deref(), Some("Enter an annotation message."));
         dialog.values.0.insert("extra".into(), dialogs::Value::Text("Release notes".into()));
         dialog.busy = Some("Working".into());
         let token = dialog.token;
@@ -1374,6 +1446,8 @@ mod tests {
         assert_eq!(dialog.values.text("value"), "v2");
         assert_eq!(dialog.values.text("extra"), "Release notes");
         assert_eq!(dialog.error.as_deref(), Some("tag 'v2' already exists"));
+        assert!(matches!(&dialog.body, dialogs::Body::Form { intro, fields, .. }
+            if intro.contains("Commit abc") && matches!(fields[1].kind, dialogs::FieldKind::Multiline(5))));
     }
 
     #[test]
@@ -1410,7 +1484,7 @@ mod tests {
         let linked_path = linked_path.to_str().unwrap();
         let linked_tab = app.repo_tab_id(linked_path);
         let worktree = |path: &str| gitcraft_core::git::Worktree {
-            path: path.into(), branch: String::new(), locked: false, prunable: false,
+            path: path.into(), branch: String::new(), detached: false, locked: false, prunable: false,
         };
         let view = app.repo_mut(tab).unwrap().view.as_mut().unwrap();
         view.data.worktrees = vec![worktree(path), worktree(linked_path)];

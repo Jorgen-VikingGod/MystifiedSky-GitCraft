@@ -5,7 +5,125 @@
 
 use crate::git::{self, GitOut};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub struct RepositoryScan {
+    pub repositories: Vec<PathBuf>,
+    pub linked_worktrees: usize,
+    pub unreadable: usize,
+}
+
+/// Scan the chosen directory without descending into Git metadata or following filesystem links.
+pub fn scan_repositories(root: &Path, mut progress: impl FnMut(usize) -> bool) -> Result<RepositoryScan, String> {
+    let mut folders = vec![root.to_path_buf()];
+    let mut repositories: std::collections::HashMap<PathBuf, (PathBuf, bool)> = Default::default();
+    let mut report = RepositoryScan { repositories: Vec::new(), linked_worktrees: 0, unreadable: 0 };
+    let mut visited = 0;
+    while let Some(folder) = folders.pop() {
+        if !progress(visited) {
+            return Err("Repository scan canceled.".into());
+        }
+        visited += 1;
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if folder == root => return Err(format!("Could not scan this folder: {error}")),
+            Err(_) => {
+                report.unreadable += 1;
+                continue;
+            }
+        };
+        if let Some((key, root, primary)) = scanned_worktree(&folder) {
+            match repositories.entry(key) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert((root, primary));
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let (other, other_primary) = entry.get();
+                    if (primary && !*other_primary) || (primary == *other_primary && &root < other) {
+                        entry.insert((root, primary));
+                    }
+                    report.linked_worktrees += 1;
+                }
+            }
+        }
+        for entry in entries {
+            let Ok(entry) = entry else {
+                report.unreadable += 1;
+                continue;
+            };
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && !kind.is_symlink() && !directory_reparse_point(&entry) => folders.push(entry.path()),
+                Ok(_) => {}
+                Err(_) => report.unreadable += 1,
+            }
+        }
+    }
+    report.repositories = repositories.into_values().map(|(path, _)| path).collect();
+    report.repositories.sort();
+    Ok(report)
+}
+
+fn scanned_worktree(folder: &Path) -> Option<(PathBuf, PathBuf, bool)> {
+    let git_path = folder.join(".git");
+    if !git_path.exists() {
+        return None;
+    }
+    let result = git::run_limited(folder,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir", "--show-toplevel"], 64 * 1024);
+    if !result.ok {
+        return None;
+    }
+    let mut paths = result.stdout.lines();
+    let common_dir = Path::new(paths.next()?).canonicalize().ok()?;
+    let git_dir = Path::new(paths.next()?).canonicalize().ok()?;
+    let top = Path::new(paths.next()?).canonicalize().ok()?;
+    if folder.canonicalize().ok()? != top {
+        return None;
+    }
+    let primary = git_dir == common_dir;
+    Some((common_dir, top, primary))
+}
+
+fn directory_reparse_point(entry: &std::fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Directory junctions needn't report symlink file type.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        entry.metadata().map_or(true, |metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        false
+    }
+}
+
+#[test]
+fn repository_scan_groups_the_main_checkout_and_linked_worktrees() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("projects");
+    let primary = root.join("source");
+    let linked = root.join("linked");
+    let nested = root.join("container").join("independent");
+    std::fs::create_dir_all(&primary).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(git::run(&primary, &["init", "-b", "main"]).ok);
+    assert!(git::run(&primary, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+        "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "Initial"]).ok);
+    assert!(git::run(&primary, &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]).ok);
+    assert!(git::run(&nested, &["init", "-b", "main"]).ok);
+    let hidden_repo = primary.join(".git").join("skip-me");
+    std::fs::create_dir_all(&hidden_repo).unwrap();
+    assert!(git::run(&hidden_repo, &["init", "-b", "main"]).ok);
+    let report = scan_repositories(&root, |_| true).unwrap();
+    assert_eq!(report.repositories, [nested.canonicalize().unwrap(), primary.canonicalize().unwrap()]);
+    assert_eq!(report.linked_worktrees, 1);
+    assert!(scan_repositories(&root, |visited| visited < 1).is_err());
+}
 
 pub const GITFLOW_DEFAULTS: [(&str, &str); 6] = [
     ("gitflow.branch.master", "main"),
@@ -109,13 +227,90 @@ fn capital(s: &str) -> String {
 
 /// Finish: a feature merges into develop; a release or hotfix merges into main (tagged with the
 /// version-tag prefix + name), then into develop. The branch is deleted unless `keep`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitflowFinishPlan {
+    pub source: GitflowTip,
+    pub targets: Vec<GitflowTip>,
+    pub tag: Option<String>,
+    pub existing_tag_commit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitflowTip {
+    pub branch: String,
+    pub sha: String,
+}
+
+fn gitflow_finish_prefix<'a>(config: &'a GitflowConfig, kind: &str) -> Result<&'a str, String> {
+    match kind {
+        "feature" => Ok(&config.feature),
+        "release" => Ok(&config.release),
+        "hotfix" => Ok(&config.hotfix),
+        _ => Err("Unknown Gitflow branch type.".into()),
+    }
+}
+
+fn gitflow_checkpoint(dir: &Path) -> std::path::PathBuf {
+    dir.join(git::run(dir, &["rev-parse", "--git-path", "gitcraft-gitflow-finish.json"]).stdout.trim())
+}
+
+fn gitflow_checkpoint_matches(checkpoint: &Path, branch: &str, source: &str, tag: &str, commit: &str) -> bool {
+    let saved: serde_json::Value = std::fs::read_to_string(checkpoint).ok()
+        .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    saved["branch"] == branch && saved["source"] == source && saved["tag"] == tag && saved["commit"] == commit
+}
+
+fn gitflow_tag_commit(dir: &Path, tag: &str) -> Result<Option<String>, String> {
+    let reference = format!("refs/tags/{tag}");
+    if !git::run(dir, &["check-ref-format", &reference]).ok {
+        return Err(format!("The tag {tag} is invalid."));
+    }
+    if !git::run(dir, &["show-ref", "--verify", "--quiet", &reference]).ok {
+        return Ok(None);
+    }
+    let result = git::run(dir, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]);
+    if !result.ok {
+        return Err(format!("Tag {tag} exists and does not point to a commit."));
+    }
+    Ok(Some(result.stdout.trim().to_owned()))
+}
+
+pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<GitflowFinishPlan, String> {
+    let config = gitflow_config(dir);
+    let source_name = format!("{}{name}", gitflow_finish_prefix(&config, kind)?);
+    let tip = |branch: String| -> Result<GitflowTip, String> {
+        let reference = format!("refs/heads/{branch}^{{commit}}");
+        let oid = git::run(dir, &["rev-parse", "--verify", &reference]);
+        if !oid.ok { return Err(format!("The branch {branch} is required to finish this {kind}.")); }
+        Ok(GitflowTip { branch, sha: oid.stdout.trim().to_owned() })
+    };
+    let source = tip(source_name)?;
+    let targets = if kind == "feature" { vec![tip(config.develop)?] }
+        else { vec![tip(config.master)?, tip(config.develop)?] };
+    let root = dir.canonicalize().map_err(|error| error.to_string())?;
+    for worktree in git::try_worktrees(dir)? {
+        if targets.iter().any(|target| worktree.has_branch(&target.branch))
+            && Path::new(&worktree.path).canonicalize().ok().as_ref() != Some(&root)
+        {
+            return Err(format!("The target branch {} is checked out in {}.", worktree.branch, worktree.path));
+        }
+    }
+    let tag = (kind != "feature").then(|| format!("{}{name}", config.versiontag));
+    let existing_tag_commit = tag.as_ref().map(|tag| {
+        let Some(commit) = gitflow_tag_commit(dir, tag)? else { return Ok(None); };
+        if !gitflow_checkpoint_matches(&gitflow_checkpoint(dir), &source.branch, &source.sha, tag, &commit) {
+            return Err(format!("Tag {tag} already exists and does not match this unfinished operation."));
+        }
+        Ok(Some(commit))
+    }).transpose()?.flatten();
+    Ok(GitflowFinishPlan { source, targets, tag, existing_tag_commit })
+}
+
 pub fn gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool, tag_message: &str, run: &dyn Fn(&[&str]) -> GitOut) -> GitOut {
     let cfg = gitflow_config(dir);
-    let prefix = match kind {
-        "feature" => &cfg.feature,
-        "release" => &cfg.release,
-        "hotfix" => &cfg.hotfix,
-        _ => return err("unknown Gitflow branch type"),
+    let prefix = match gitflow_finish_prefix(&cfg, kind) {
+        Ok(prefix) => prefix,
+        Err(error) => return err(error),
     };
     let branch = format!("{prefix}{name}");
     if !exists(dir, &branch) {
@@ -144,13 +339,14 @@ pub fn gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool, tag_messag
             }
         }
         let tag = format!("{}{name}", cfg.versiontag);
-        let checkpoint = git::run(dir, &["rev-parse", "--git-path", "gitcraft-gitflow-finish.json"]).stdout.trim().to_owned();
-        let checkpoint = dir.join(checkpoint);
-        let existing = git::run(dir, &["rev-parse", "--verify", &format!("refs/tags/{tag}^{{commit}}")]);
-        if existing.ok {
-            let saved: serde_json::Value = std::fs::read_to_string(&checkpoint).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let checkpoint = gitflow_checkpoint(dir);
+        let existing = match gitflow_tag_commit(dir, &tag) {
+            Ok(commit) => commit,
+            Err(error) => return err(error),
+        };
+        if let Some(existing) = existing {
             let branch_sha = git::run(dir, &["rev-parse", &branch]).stdout.trim().to_owned();
-            if saved["branch"] != branch || saved["source"] != branch_sha || saved["tag"] != tag || saved["commit"] != existing.stdout.trim() {
+            if !gitflow_checkpoint_matches(&checkpoint, &branch, &branch_sha, &tag, &existing) {
                 return err(format!("Tag {tag} already exists and does not match this unfinished operation."));
             }
         } else {
@@ -216,17 +412,54 @@ pub fn cleanup_list(dir: &Path) -> Vec<CleanupBranch> {
 }
 
 pub fn review_cleanup(dir: &Path, detect_patches: bool) -> Vec<CleanupBranch> {
-    let Some((target, default)) = default_branch(dir) else { return vec![]; };
+    cleanup_review(dir, detect_patches).map(|review| review.candidates).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CleanupReview {
+    pub candidates: Vec<CleanupBranch>,
+    pub excluded: Vec<CleanupExclusion>,
+}
+
+#[derive(Clone, Debug)]
+pub enum CleanupExclusion {
+    DefaultBranch(String),
+    CheckedOut { branch: String, worktree: String },
+}
+
+pub fn cleanup_review(dir: &Path, detect_patches: bool) -> Result<CleanupReview, String> {
+    let (target, default) = default_branch(dir)
+        .ok_or("A default branch could not be determined. Branch cleanup needs a default branch to compare against.")?;
     let merged = git::run(dir, &["for-each-ref", "--merged", &target, "--format=%(refname)", "refs/heads/"]);
+    if !merged.ok { return Err(merged.message()); }
     let merged: std::collections::HashSet<_> = merged.stdout.lines().collect();
-    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)", "refs/heads/"]);
+    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)%00", "refs/heads/"]);
+    if !refs.ok { return Err(refs.message()); }
     let target_patches = if detect_patches {
         read_patch_ids(dir, &["log", "--first-parent", "--no-merges", "-n512", "--format=commit %H", "-p", "--no-ext-diff", "--no-textconv", &target])
     } else { Default::default() };
-    refs.stdout.lines().filter_map(|line| {
-        let [reference, time, remote, remote_ref, worktree, track] = line.split('\0').collect::<Vec<_>>().try_into().ok()?;
-        let name = reference.strip_prefix("refs/heads/")?;
-        if name == default || !worktree.is_empty() { return None; }
+    let mut review = CleanupReview::default();
+    let mut fields = refs.stdout.split('\0');
+    let incomplete = "Git returned an incomplete branch record.";
+    let mut first = true;
+    while let Some(reference) = fields.next() {
+        let reference = if first { reference } else { reference.strip_prefix('\n').ok_or(incomplete)? };
+        first = false;
+        if reference.is_empty() { break; }
+        let time = fields.next().ok_or(incomplete)?;
+        let remote = fields.next().ok_or(incomplete)?;
+        let remote_ref = fields.next().ok_or(incomplete)?;
+        let worktree = fields.next().ok_or(incomplete)?;
+        let track = fields.next().ok_or(incomplete)?;
+        let Some(name) = reference.strip_prefix("refs/heads/") else { continue };
+        if name == default {
+            review.excluded.push(CleanupExclusion::DefaultBranch(name.into()));
+            continue;
+        }
+        if !worktree.is_empty() {
+            review.excluded.push(CleanupExclusion::CheckedOut { branch: name.into(), worktree: worktree.into() });
+            continue;
+        }
         let upstream = match remote_ref.strip_prefix("refs/heads/") {
             Some(branch) if branch != default && !remote.is_empty() && remote != "." => format!("{remote}/{branch}"),
             _ => String::new(),
@@ -234,9 +467,10 @@ pub fn review_cleanup(dir: &Path, detect_patches: bool) -> Vec<CleanupBranch> {
         let merged = merged.contains(reference);
         let patch_equivalent = detect_patches && !merged && crate::read_jobs::check().is_ok()
             && patch_equivalent(dir, &target, reference, &target_patches);
-        Some(CleanupBranch { name: name.into(), time: time.parse().unwrap_or_default(), upstream, merged,
-            patch_equivalent, upstream_gone: track == "[gone]", remote: remote.into(), remote_ref: remote_ref.into() })
-    }).collect()
+        review.candidates.push(CleanupBranch { name: name.into(), time: time.parse().unwrap_or_default(), upstream, merged,
+            patch_equivalent, upstream_gone: track == "[gone]", remote: remote.into(), remote_ref: remote_ref.into() });
+    }
+    Ok(review)
 }
 
 fn read_patch_ids(dir: &Path, args: &[&str]) -> std::collections::HashSet<String> {
@@ -276,6 +510,25 @@ pub fn remotes(dir: &Path) -> Vec<Remote> {
     }).collect()
 }
 
+/// Git fetches from the first URL and pushes to every effective push destination.
+pub struct RemoteDestinations {
+    pub fetch: Result<String, String>,
+    pub push: Result<Vec<String>, String>,
+}
+
+pub fn remote_destinations(dir: &Path, name: &str) -> RemoteDestinations {
+    let fetch = git::run(dir, &["remote", "get-url", "--", name]);
+    let push = git::run(dir, &["remote", "get-url", "--push", "--all", "--", name]);
+    let fetch = if fetch.ok { Ok(fetch.stdout.trim_end_matches(['\r', '\n']).to_owned()) } else { Err(fetch.message()) };
+    let push = if push.ok { Ok(push.stdout.lines().map(str::to_owned).collect()) } else { Err(push.message()) };
+    RemoteDestinations { fetch, push }
+}
+
+pub fn configured_remote_url(dir: &Path, name: &str, push: bool) -> String {
+    let key = if push { "pushurl" } else { "url" };
+    git::run(dir, &["config", "--get-all", &format!("remote.{name}.{key}")]).stdout.lines().next().unwrap_or_default().to_owned()
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Submodule {
     pub path: String,
@@ -285,7 +538,7 @@ pub struct Submodule {
     pub url: String,
 }
 
-pub fn submodules(dir: &Path) -> Vec<Submodule> {
+fn submodule_entries(dir: &Path) -> std::collections::BTreeMap<String, (String, String)> {
     let config = git::run(dir, &["config", "--file", ".gitmodules", "-z", "--get-regexp", "^submodule\\..*\\.(path|url)$"]);
     let mut modules: std::collections::BTreeMap<String, (String, String)> = Default::default();
     for record in config.stdout.split('\0') {
@@ -293,6 +546,11 @@ pub fn submodules(dir: &Path) -> Vec<Submodule> {
         if let Some(name) = key.strip_prefix("submodule.").and_then(|k| k.strip_suffix(".path")) { modules.entry(name.into()).or_default().0 = value.into(); }
         if let Some(name) = key.strip_prefix("submodule.").and_then(|k| k.strip_suffix(".url")) { modules.entry(name.into()).or_default().1 = value.into(); }
     }
+    modules
+}
+
+pub fn submodules(dir: &Path) -> Vec<Submodule> {
+    let modules = submodule_entries(dir);
     let status = git::run(dir, &["-c", "core.quotePath=false", "submodule", "status"]);
     modules.into_values().filter(|(path, _)| !path.is_empty()).map(|(path, url)| {
         let found = status.stdout.lines().find(|line| line.len() > 2 && line[1..].split_once(' ').is_some_and(|(_, rest)| rest == path || rest.strip_prefix(&path).is_some_and(|suffix| suffix.starts_with(" ("))));
@@ -302,6 +560,107 @@ pub fn submodules(dir: &Path) -> Vec<Submodule> {
     }).collect()
 }
 
+pub struct SubmoduleDetails {
+    pub name: String,
+    pub url: String,
+    pub recorded: Option<String>,
+    pub staged: Option<String>,
+    pub checked_out: Option<String>,
+    pub dirty: Option<bool>,
+    pub registered: bool,
+    pub conflicted: bool,
+    pub config_token: String,
+}
+
+fn submodule_config_token(dir: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let path = dir.join(".gitmodules");
+    let metadata = std::fs::symlink_metadata(&path).map_err(|error| format!("Could not inspect .gitmodules: {error}"))?;
+    if !metadata.is_file() {
+        return Err(".gitmodules must be a regular file.".into());
+    }
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("Could not read .gitmodules: {error}"))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(".gitmodules exceeds the 1 MiB review limit.".into());
+    }
+    Ok(crate::files::content_token(Some(&bytes)))
+}
+
+fn submodule_entry(dir: &Path, path: &str) -> Result<(String, String), String> {
+    let mut matches = submodule_entries(dir).into_iter().filter(|(_, (file, _))| file == path);
+    let (name, (_, url)) = matches.next().ok_or("The path is no longer listed in .gitmodules.")?;
+    if matches.next().is_some() {
+        return Err("More than one submodule uses this path in .gitmodules.".into());
+    }
+    Ok((name, url))
+}
+
+pub fn submodule_details(dir: &Path, path: &str) -> Result<SubmoduleDetails, String> {
+    let folder = crate::files::repo_file(dir, path)?;
+    let config_token = submodule_config_token(dir)?;
+    let (name, url) = submodule_entry(dir, path)?;
+
+    let index = git::run(dir, &["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path]);
+    if !index.ok {
+        return Err(index.message());
+    }
+    let mut staged = None;
+    let mut conflicted = false;
+    for record in index.stdout.split_terminator('\0') {
+        let (header, file) = match record.split_once('\t') { Some(parts) => parts, None => continue };
+        if file != path { continue; }
+        let parts: Vec<_> = header.split_whitespace().collect();
+        if let ["160000", sha, stage] = parts.as_slice() {
+            if *stage == "0" {
+                staged = Some((*sha).to_owned());
+            } else {
+                conflicted = true;
+            }
+        }
+    }
+    let tree = git::run(dir, &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path]);
+    let recorded = tree.stdout.split_once('\t').and_then(|(header, _)| header.strip_prefix("160000 commit ")).map(str::to_owned);
+    let config_key = format!("submodule.{name}.url");
+    let registered = git::run(dir, &["config", "--local", "--get", &config_key]).ok;
+    let mut checked_out = None;
+    let mut dirty = None;
+    if folder.join(".git").exists() && folder.canonicalize().ok().zip(dir.canonicalize().ok())
+        .is_some_and(|(folder, root)| folder.starts_with(&root) && folder != root)
+    {
+        let head = git::run(&folder, &["rev-parse", "--verify", "HEAD"]);
+        if head.ok {
+            checked_out = Some(head.stdout.trim().to_owned());
+            let status = git::run_limited(&folder, &["status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none"], 1024 * 1024);
+            dirty = status.ok.then(|| !status.stdout.is_empty());
+        }
+    }
+    Ok(SubmoduleDetails { name, url, recorded, staged, checked_out, dirty, registered, conflicted, config_token })
+}
+
+pub fn validate_submodule_url(url: &str) -> Result<(), String> {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        Err("Enter a remote URL or path without control characters.".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn verify_submodule_url_review(dir: &Path, path: &str, token: &str, new_url: &str) -> Result<(), String> {
+    validate_submodule_url(new_url)?;
+    let root = dir.canonicalize().map_err(|error| format!("Could not resolve repository folder: {error}"))?;
+    let folder = crate::files::repo_file(&root, path)?;
+    if folder.canonicalize().is_ok_and(|actual| actual != folder) {
+        return Err("Resolve the linked submodule folder before updating its URL.".into());
+    }
+    if submodule_config_token(dir)? != token {
+        return Err(".gitmodules changed since this review. Open the submodule details again.".into());
+    }
+    submodule_entry(dir, path)?;
+    Ok(())
+}
 
 /// Git LFS: whether it's installed, the tracked patterns and the current locks.
 #[derive(Serialize, Default, Clone)]
@@ -377,6 +736,74 @@ pub fn lfs_info(dir: &Path) -> LfsInfo {
             .collect()
     } else { Vec::new() };
     LfsInfo { available: true, version: v.stdout.trim().to_string(), enabled, patterns, locks: vec![] }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LfsPrunePreview {
+    pub objects: Vec<String>,
+    pub bytes: u64,
+    pub remote: String,
+    pub supports_verification: bool,
+}
+
+pub(crate) const LFS_VERIFY_PRUNE_ARGS: &[&str] = &[
+    "-c", "lfs.fetchexclude=", "-c", "lfs.basictransfersonly=true", "-c", "lfs.standalonetransferagent=",
+    "lfs", "prune", "--verify-remote", "--verify-unreachable", "--when-unverified=halt",
+];
+
+pub fn preview_lfs_prune(dir: &Path) -> Result<LfsPrunePreview, String> {
+    let env = crate::read_jobs::run_bounded(git::git_command(dir, &["lfs", "env"]), None,
+        std::time::Duration::from_secs(10), "Git LFS configuration check timed out.");
+    if !env.ok { return Err(env.message()); }
+    let media = env.stdout.lines().find_map(|line| line.strip_prefix("LocalMediaDir="))
+        .ok_or("Git LFS did not report its cache location.")?;
+    let common = git::run(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if !common.ok { return Err(common.message()); }
+    let common_path = Path::new(common.stdout.trim());
+    let expected = common_path.canonicalize().map_err(|error| error.to_string())?.join("lfs").join("objects");
+    let media = Path::new(media);
+    let default_storage = match media.canonicalize() {
+        Ok(resolved) => resolved == expected,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => media == common_path.join("lfs").join("objects"),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !default_storage {
+        return Err("Cache cleanup is unavailable for a custom or shared Git LFS storage directory.".into());
+    }
+    let remote = git::run(dir, &["config", "--get", "lfs.pruneremotetocheck"]);
+    let remote = if remote.ok && !remote.stdout.trim().is_empty() { remote.stdout.trim().to_owned() } else { "origin".into() };
+    let named_endpoint = format!("Endpoint ({remote})=");
+    let endpoint = env.stdout.lines().find_map(|line| line.strip_prefix(&named_endpoint))
+        .or_else(|| env.stdout.lines().find_map(|line| line.strip_prefix("Endpoint=")));
+    // Standalone file transfers can report verification success even with an empty remote.
+    // Require a Git LFS batch endpoint and use only its basic transfer when pruning.
+    let supports_verification = git::run(dir, &["remote", "get-url", "--", &remote]).ok &&
+        endpoint.is_some_and(|endpoint| endpoint.starts_with("https://") || endpoint.starts_with("http://"));
+    let mut command = git::git_command(dir, &["-c", "lfs.fetchexclude=", "lfs", "prune", "--dry-run", "--verbose", "--no-verify-remote"]);
+    command.env("LC_ALL", "C");
+    let result = crate::read_jobs::run(command, 8 * 1024 * 1024, None);
+    if !result.ok { return Err(result.message()); }
+    let mut objects = Vec::new();
+    let mut bytes = 0_u64;
+    for line in result.stdout.split(['\r', '\n']).chain(result.stderr.split(['\r', '\n'])) {
+        let Some(details) = line.trim().strip_prefix("* ") else { continue };
+        let Some(oid) = details.split_whitespace().next().filter(|oid| oid.len() == 64 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())) else {
+            return Err("Git LFS returned an unrecognized cache candidate. Update Git LFS and try again.".into());
+        };
+        let object = expected.join(&oid[..2]).join(&oid[2..4]).join(oid);
+        let resolved = object.canonicalize().map_err(|error| error.to_string())?;
+        if resolved != object || !resolved.is_file() {
+            return Err("A Git LFS cache object points outside its expected location.".into());
+        }
+        bytes = bytes.saturating_add(resolved.metadata().map_err(|error| error.to_string())?.len());
+        objects.push(oid.to_owned());
+    }
+    objects.sort_unstable();
+    if objects.windows(2).any(|pair| pair[0] == pair[1]) || (objects.is_empty() &&
+        (result.stdout.contains("would be pruned") || result.stderr.contains("would be pruned"))) {
+        return Err("Git LFS returned incomplete cache details. Update Git LFS and try again.".into());
+    }
+    Ok(LfsPrunePreview { objects, bytes, remote, supports_verification })
 }
 
 pub fn lfs_lockable(dir: &Path, path: &str) -> Result<bool, String> {

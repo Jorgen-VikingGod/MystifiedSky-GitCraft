@@ -54,7 +54,7 @@ pub struct DiffCache {
     pub comparing: Option<(bool, Option<(u64, u64)>, bool)>,
     /// The hunk highlighting being worked out (dark).
     pub highlighting: Option<bool>,
-    pub images: Option<(Option<Vec<u8>>, Option<Vec<u8>>)>,
+    images: Option<[Option<ImageSide>; 2]>,
 }
 
 impl DiffCache {
@@ -67,6 +67,7 @@ impl DiffCache {
 /// What the open diff shows: the view, the edit in progress, picked lines.
 #[derive(Default)]
 pub struct DiffUi {
+    pub(super) format_preview: Option<u64>,
     pub key: String,
     /// The file this view is of, which a save writes to.
     pub target: Option<DiffTarget>,
@@ -78,6 +79,8 @@ pub struct DiffUi {
     pub token: Option<String>,
     /// Picked lines: hunk, line indexes, the line a Shift+click range starts from.
     pub picked: Option<(usize, Vec<usize>, usize)>,
+    /// A line in the unchanged side of a patch, used after rebuilding the hunk list.
+    pub(super) patch_position: Option<usize>,
     pub jump: Option<f32>,
     pub allow_large: bool,
     pub saving: bool,
@@ -190,6 +193,32 @@ pub fn source_label(src: &DiffSource) -> String {
     }
 }
 
+pub(super) fn rename_paths(ui: &mut Ui, previous: &str, current: &str, later: &mut Vec<Later>) {
+    let c = p();
+    egui::Frame::new().fill(c.panel).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (label, path, copy_tip) in [
+            ("Previous path", previous, "Copy previous path"),
+            ("Current path", current, "Copy current path"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.add_sized([85.0, 20.0], egui::Label::new(egui::RichText::new(label).size(11.5).color(c.fg3)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Copy, 13.0, copy_tip).clicked() {
+                        let path = path.to_owned();
+                        later.push(Box::new(move |app| app.copy(&path)));
+                    }
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(0.0), 20.0), Sense::hover());
+                    let path_text = widgets::fit_path(ui, path, FontId::monospace(12.0), c.fg, rect.width());
+                    ui.painter().galley(pos2(rect.left(), rect.center().y - path_text.size().y / 2.0), path_text, c.fg);
+                    response.tip(path);
+                });
+            });
+        }
+    });
+}
+
 pub fn diff_key(t: &DiffTarget, allow_large: bool) -> String {
     format!("{:?}|{}|{}|{:?}|{}", t.source, t.file, t.untracked, t.parent, allow_large)
 }
@@ -198,6 +227,98 @@ fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let (_, data) = url.split_once(";base64,")?;
     base64::engine::general_purpose::STANDARD.decode(data).ok()
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    for (unit, size) in [("GiB", KIB * KIB * KIB), ("MiB", KIB * KIB), ("KiB", KIB)] {
+        if bytes >= size {
+            return format!("{:.1} {unit}", bytes as f64 / size as f64);
+        }
+    }
+    format!("{bytes} {}", if bytes == 1 { "byte" } else { "bytes" })
+}
+
+fn lfs_file_details(ui: &mut Ui, tab: u64, target: &DiffTarget, file: &FileVersions, lfs: &gitcraft_core::files::LfsFilePreview, busy: bool, later: &mut Vec<Later>) {
+    let c = p();
+    let (status, ink) = match lfs.cached {
+        Some(true) => ("Cached locally", GOOD),
+        Some(false) => ("Download required", super::theme::WARN),
+        None => ("Git LFS status unavailable", super::theme::WARN),
+    };
+    ui.add_space(8.0);
+    egui::Frame::new().fill(c.panel).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::same(11))
+        .outer_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Git LFS object").strong().size(13.5));
+                ui.label(egui::RichText::new(format_file_size(lfs.object_size)).size(12.0).color(c.fg2));
+                ui.label(egui::RichText::new(status).size(12.0).color(ink));
+            });
+            let oid = &lfs.oid[..12];
+            let object = lfs.previous_oid.as_ref().map_or_else(|| format!("Object {oid}"), |old| format!("Object {} → {oid}", &old[..12]));
+            ui.add(egui::Label::new(egui::RichText::new(object).monospace().size(11.5).color(c.fg2)).truncate()).tip(&lfs.oid);
+            let message = match (lfs.cached, lfs.matching_worktree_pointer, lfs.restore_eligible) {
+                (None, _, _) => "Install or enable Git LFS to recover the stored object.",
+                (Some(false), true, _) => "The working file contains a pointer. Download the object before restoring it.",
+                (Some(true), true, false) => "GitCraft could not verify this pointer against the staged and committed file. Check those versions and any Git LFS extensions.",
+                (Some(true), true, true) => "Restore the working file to replace its pointer with the cached contents.",
+                (Some(false), false, _) => "Download this revision's object to the local cache.",
+                (Some(true), false, _) => "The object is available in the cache for this revision.",
+            };
+            ui.add(egui::Label::new(egui::RichText::new(message).size(12.0).color(c.fg2)).wrap());
+            if lfs.cached == Some(false) && widgets::button(ui, Kind::Primary, Some(Icon::Download), "Download object", 24.0, !busy).clicked() {
+                let action = Action::LfsFetchObject { file: lfs.source_path.clone(), revision: lfs.source_revision.clone(), oid: lfs.oid.clone() };
+                later.push(Box::new(move |app| app.act(tab, action)));
+            }
+            if lfs.restore_eligible
+                && widgets::button(ui, Kind::Primary, None, "Restore working file", 24.0, !busy).clicked()
+            {
+                let action = Action::LfsCheckoutObject { file: target.file.clone(), oid: lfs.oid.clone() };
+                later.push(Box::new(move |app| app.act(tab, action)));
+            }
+            if file.worktree_copy && !lfs.matching_worktree_pointer
+                && widgets::link(ui, "Reveal working file", 12.5).clicked()
+            {
+                let path = target.file.clone();
+                later.push(Box::new(move |app| app.reveal_file(tab, &path)));
+            }
+        });
+}
+
+fn binary_file_details(ui: &mut Ui, tab: u64, target: &DiffTarget, file: &FileVersions, allow_large: &mut bool, later: &mut Vec<Later>) {
+    let c = p();
+    ui.add_space(8.0);
+    egui::Frame::new().fill(c.panel).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::same(11))
+        .outer_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let title = if file.too_large {
+                format!("File exceeds the {} preview limit", format_file_size(file.preview_limit as u64))
+            } else {
+                "Binary file".into()
+            };
+            ui.add(egui::Label::new(egui::RichText::new(title).strong().size(13.5)).wrap());
+            ui.horizontal_wrapped(|ui| {
+                for (label, size) in [("Before", file.old_size), ("After", file.new_size)] {
+                    if let Some(size) = size {
+                        ui.label(egui::RichText::new(format!("{label}  {}", format_file_size(size))).size(12.0).color(c.fg2))
+                            .tip(format!("{size} bytes"));
+                        ui.add_space(10.0);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if file.too_large && !*allow_large && widgets::link(ui, "Load preview (up to 20 MiB)", 12.5).clicked() {
+                    *allow_large = true;
+                }
+                if file.worktree_copy && !file.lfs.as_ref().is_some_and(|info| info.matching_worktree_pointer)
+                    && widgets::link(ui, "Reveal working file", 12.5).clicked()
+                {
+                    let path = target.file.clone();
+                    later.push(Box::new(move |app| app.reveal_file(tab, &path)));
+                }
+            });
+        });
 }
 
 impl App {
@@ -252,8 +373,11 @@ impl App {
     /// A finished read: it fills the cache entry it was started for, and nothing once that entry
     /// was dropped (the file changed) or replaced by a newer read.
     pub(crate) fn diff_loaded(&mut self, tab: u64, key: String, generation: u64, versions: FileVersions, lines: Option<Vec<DiffLine>>) {
-        let Some(entry) = self.diffs.get_mut(&(tab, key)).filter(|e| e.generation == generation) else { return };
-        let images = (versions.old_image.is_some() || versions.new_image.is_some()).then(|| (versions.old_image.as_deref().and_then(data_url_bytes), versions.new_image.as_deref().and_then(data_url_bytes)));
+        let Some(entry) = self.diffs.get_mut(&(tab, key.clone())).filter(|e| e.generation == generation) else { return };
+        let images = (versions.old_image.is_some() || versions.new_image.is_some()).then(|| [
+            versions.old_image.as_deref().and_then(|url| ImageSide::read(&key, "old", url)),
+            versions.new_image.as_deref().and_then(|url| ImageSide::read(&key, "new", url)),
+        ]);
         entry.images = images;
         entry.versions = Some(Loaded::Ready(versions));
         entry.lines = lines.map(Loaded::Ready);
@@ -290,6 +414,10 @@ impl App {
 
     /// Save the editor's text to the working-folder copy. Returns whether a save was started.
     pub(crate) fn save_draft(&mut self, tab: u64, utf8: bool) -> bool {
+        self.save_draft_format(tab, gitcraft_core::files::SaveFormat { utf8_bom: utf8, line_ending: None }, None)
+    }
+
+    fn save_draft_format(&mut self, tab: u64, format: gitcraft_core::files::SaveFormat, reviewed: Option<String>) -> bool {
         let Some(r) = self.repo_mut(tab) else { return false };
         let (Some(target), Some(draft)) = (r.diff_ui.target.clone(), r.diff_ui.draft.clone()) else { return false };
         if r.diff_ui.saving {
@@ -300,7 +428,14 @@ impl App {
         self.spawn(move || {
             let dir = std::path::Path::new(&path);
             // The token is of the bytes this save wrote, for the next save of edits made meanwhile.
-            let saved = gitcraft_core::files::save_checked_token(dir, &target.file, &draft, token.as_deref(), utf8);
+            let saved = gitcraft_core::files::save_formatted_token(dir, &target.file, &draft, token.as_deref(), format, reviewed.as_deref())
+                .map_err(|error| {
+                    if reviewed.is_some() && (error.contains("ENCODING_UNREPRESENTABLE") || error.contains("ENCODING_DECODE_LOSS")) {
+                        "The file no longer matches the encoding preview. Review the format again before saving.".into()
+                    } else {
+                        error
+                    }
+                });
             let (token, result) = match saved {
                 Ok(token) => (Some(token), Ok(())),
                 Err(error) => (None, Err(error)),
@@ -308,6 +443,76 @@ impl App {
             super::Msg::Saved { tab, file: target.file, editor, edits, token, result }
         });
         true
+    }
+
+    fn choose_file_format(&mut self, tab: u64, text: String, token: String) {
+        use super::dialogs::{Dialog, Field, FieldKind};
+        use gitcraft_core::files::{LineEnding, SaveFormat};
+        let Some(repo) = self.repo_mut(tab) else { return };
+        let Some(target) = &repo.diff_ui.target else { return };
+        let request = super::unique_id();
+        repo.diff_ui.format_preview = Some(request);
+        let (path, file, editor, edits) = (repo.path.clone(), target.file.clone(), repo.diff_ui.editor, repo.diff_ui.edits);
+        let fields = vec![
+            Field::new("encoding", "Encoding", FieldKind::Select(vec![
+                ("current".into(), "Keep current encoding".into()),
+                ("utf8".into(), "UTF-8 with BOM".into()),
+            ])),
+            Field::new("endings", "Line endings", FieldKind::Select(vec![
+                ("current".into(), "Keep normal save behavior".into()),
+                ("lf".into(), "Convert all to LF".into()),
+                ("crlf".into(), "Convert all to CRLF".into()),
+            ])),
+        ];
+        self.dialog = Some(Dialog::form("Review file format", fields, "Preview", move |app, values| {
+            let format = SaveFormat {
+                utf8_bom: values.text("encoding") == "utf8",
+                line_ending: match values.text("endings").as_str() {
+                    "lf" => Some(LineEnding::Lf),
+                    "crlf" => Some(LineEnding::Crlf),
+                    _ => None,
+                },
+            };
+            app.spawn(move || {
+                let preview = gitcraft_core::files::preview_save_format(std::path::Path::new(&path), &file, &text, Some(&token), format);
+                super::Msg::Apply(Box::new(move |app| {
+                    let current_file = file.clone();
+                    let is_current = move |app: &App| app.active == tab && app.repo(tab).is_some_and(|repo| {
+                        let diff = &repo.diff_ui;
+                        diff.editing && !diff.saving && diff.editor == editor && diff.edits == edits
+                            && diff.format_preview == Some(request)
+                            && diff.token.as_deref() == Some(token.as_str())
+                            && repo.ui.diff.as_ref().is_some_and(|target| target.file == current_file)
+                    });
+                    if !is_current(app) || app.dialog.is_some() {
+                        return;
+                    }
+                    let preview = match preview {
+                        Ok(preview) => preview,
+                        Err(error) => {
+                            app.dialog = Some(Dialog::info("File format preview unavailable", &error));
+                            return;
+                        }
+                    };
+                    let editor_endings = if app.editor_prefs(&app.ctx).crlf { "CRLF" } else { "LF" };
+                    let summary = format!(
+                        "{file}\n\nRepository decoder · {}\nNew editor lines · {editor_endings}\n\nOn disk\n{} · {} · {} bytes\n\nAfter saving\n{} · {} · {} bytes",
+                        preview.configured_encoding, preview.original_encoding, preview.original_lines,
+                        preview.original_bytes, preview.output_encoding, preview.output_lines, preview.output_bytes,
+                    );
+                    app.dialog = Some(Dialog::confirm_with("Preview file format", &summary, "Save Reviewed Format", false, move |app, _| {
+                        if !is_current(app) {
+                            app.toast(false, "The editor changed. Review the file format again.");
+                            return;
+                        }
+                        if let Some(repo) = app.repo_mut(tab) {
+                            repo.diff_ui.draft = Some(text);
+                        }
+                        app.save_draft_format(tab, format, Some(preview.output_token));
+                    }));
+                }))
+            });
+        }).text_value("encoding", "current").text_value("endings", "current"));
     }
 
     /// A save finished. It ends editing only if the same editor still shows that file with the
@@ -390,8 +595,19 @@ impl App {
             _ => None,
         };
         let commit_status = match &target.source {
-            DiffSource::Commit(sha) if let Some(Loaded::Ready(files)) = r.commit_files.get(sha) => {
-                files.iter().find(|file| file.change.path == target.file).map(|file| file.change.status)
+            DiffSource::Commit(sha) => {
+                let alternate_key = r.ui.merge_diff_parent.as_ref().filter(|(commit, parent)| commit == sha && target.parent.as_ref() == Some(parent));
+                if let Some((_, parent)) = alternate_key {
+                    match r.range_files.get(&(parent.clone(), sha.clone())) {
+                        Some(Loaded::Ready(files)) => files.iter().find(|file| file.path == target.file).map(|file| file.status),
+                        _ => None,
+                    }
+                } else {
+                    match r.commit_files.get(sha) {
+                        Some(Loaded::Ready(files)) => files.iter().find(|file| file.change.path == target.file).map(|file| file.change.status),
+                        _ => None,
+                    }
+                }
             }
             _ => None,
         };
@@ -435,10 +651,16 @@ impl App {
             widgets::status_mark(ui, path_icon, status);
         }
         let mut right = bar.right() - 8.0;
-        let close = Rect::from_min_size(pos2(right - 24.0, bar.center().y - 12.0), Vec2::splat(24.0));
-        let xr = ui.interact(close, ui.scope_id().with("diff_close"), Sense::click()).tip("Close (Esc)");
-        icons::paint(ui, close, Icon::X, 16.0, if xr.hovered() { c.white(1.0) } else { c.fg2 });
-        if xr.clicked() {
+        let back = Rect::from_min_size(pos2(right - 24.0, bar.center().y - 12.0), Vec2::splat(24.0));
+        let return_label = match target.source {
+            DiffSource::Commit(_) => "Back to commit details (Esc)",
+            DiffSource::Range(..) => "Back to comparison (Esc)",
+            _ => "Back to working changes (Esc)",
+        };
+        let return_button = ui.interact(back, ui.scope_id().with("diff_close"), Sense::click()).tip(return_label);
+        return_button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), return_label));
+        icons::paint(ui, back, Icon::ArrowLeft, 16.0, if return_button.hovered() { c.white(1.0) } else { c.fg2 });
+        if return_button.clicked() {
             r.ui.diff = None;
         }
         right -= 30.0;
@@ -452,7 +674,8 @@ impl App {
             let f = target.file.clone();
             later.push(Box::new(move |app| app.act_quiet(tab, Action::Stage { paths: vec![f] }, true)));
         }
-        if let Some(v) = v {
+        let spare_metadata = w >= 320.0 || !(can_stage || can_unstage);
+        if let Some(v) = v && spare_metadata {
             let encoding = if v.binary { "Binary" } else { v.encoding.as_str() };
             bar_ui.label(egui::RichText::new(encoding).size(11.0).color(c.fg3));
         }
@@ -463,30 +686,97 @@ impl App {
         } else {
             cache.and_then(|c| c.comparison.as_ref()).filter(|(ws, _)| *ws == ignore_ws).map(|(_, cmp)| (cmp.removed, cmp.added))
         };
-        if let Some((removed, added)) = counts.filter(|_| !r.diff_ui.file_view) {
+        if let Some((removed, added)) = counts.filter(|_| !r.diff_ui.file_view && spare_metadata) {
             bar_ui.label(egui::RichText::new(format!("−{removed}")).size(11.5).color(REMOVED));
             bar_ui.label(egui::RichText::new(format!("+{added}")).size(11.5).color(GOOD));
         }
         let rest = bar_ui.available_width();
         let mut job = egui::text::LayoutJob::default();
-        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) {
-            job.append(&format!("{old} → "), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.fg2));
-        }
         job.append(dir, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.fg2));
         job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.white(1.0)));
         job.wrap = egui::text::TextWrapping::truncate_at_width(rest);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(bar.left() + 34.0, bar.center().y - g.size().y / 2.0), g, c.fg);
-        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) && rest > 2.0 {
-            let path_rect = Rect::from_min_size(pos2(bar.left() + 34.0, bar.top()), vec2(rest - 2.0, bar.height()));
-            ui.interact(path_rect, ui.scope_id().with("diff_renamed_path"), Sense::hover()).tip(format!("{old} → {}", target.file));
+        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) {
+            rename_paths(ui, old, &target.file, later);
         }
+        let compact = w < 550.0;
+        let popup_was_open = egui::Popup::is_any_open(ui.ctx());
+        let toggle = |ui: &mut Ui, icon: Icon, tip: &str, on: bool| -> bool {
+            let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tip));
+            if on {
+                ui.painter().rect_filled(rect, CornerRadius::same(3), ACCENT.gamma_multiply(0.3));
+            } else if resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(3), c.white(0.1));
+            }
+            icons::paint(ui, rect, icon, 14.0, if on || resp.hovered() { c.white(1.0) } else { c.fg2 });
+            resp.tip(tip).clicked()
+        };
         let (next, prev) = egui::Frame::new()
             .fill(c.toolbar)
             .inner_margin(egui::Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                let show_diff_controls = !r.diff_ui.file_view;
+                let (next, prev) = ui.horizontal_wrapped(|ui| {
+                    let prev = show_diff_controls && toggle(ui, Icon::ArrowUp, "Previous change", false);
+                    let next = show_diff_controls && toggle(ui, Icon::ArrowDown, "Next change", false);
+                    for (label, file_view) in [("File View", true), ("Diff View", false)] {
+                        if ui.selectable_label(r.diff_ui.file_view == file_view, label).clicked() && r.diff_ui.file_view != file_view {
+                            r.diff_ui.find.source_changed();
+                            r.diff_ui.file_view = file_view;
+                        }
+                    }
+                    let modes = [("hunk", Icon::Rows3, "Hunk View"), ("inline", Icon::TextQuote, "Inline View"), ("split", Icon::Columns2, "Split View")];
+                    if compact {
+                        let display = widgets::button(ui, Kind::Default, Some(Icon::Settings2), "Display", 22.0, true).tip("Diff display settings");
+                        egui::Popup::menu(&display).show(|ui| {
+                            if ui.selectable_label(wrap, "Word Wrap").clicked() {
+                                later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
+                                ui.close();
+                            }
+                            if show_diff_controls {
+                                if ui.selectable_label(ignore_ws, "Ignore Leading/Trailing Whitespace").clicked() {
+                                    later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                for (mode, _, label) in modes {
+                                    if ui.selectable_label(requested_mode == mode, label).clicked() {
+                                        later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                    } else {
+                        if toggle(ui, Icon::WrapText, "Word Wrap", wrap) {
+                            later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
+                        }
+                        if show_diff_controls {
+                            if toggle(ui, Icon::Pilcrow, "Ignore Leading/Trailing Whitespace", ignore_ws) {
+                                later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
+                            }
+                            for (mode, icon, label) in modes {
+                                if toggle(ui, icon, label, requested_mode == mode) {
+                                    later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
+                                }
+                            }
+                        }
+                    }
+                    if !show_diff_controls {
+                        let markdown = is_markdown(&target.file) && v.is_some_and(|v| !v.binary && !v.too_large) && !r.diff_ui.editing;
+                        if markdown && toggle(ui, Icon::FileText, if r.diff_ui.md_preview { "Show the Markdown code" } else { "Preview the Markdown" }, r.diff_ui.md_preview) {
+                            r.diff_ui.md_preview = !r.diff_ui.md_preview;
+                        }
+                        if v.is_some_and(|v| !v.binary && !v.too_large) && toggle(ui, Icon::Search, "Find in file", r.diff_ui.find.open) {
+                            r.diff_ui.find.show();
+                        }
+                    }
+                    (next, prev)
+                }).inner;
                 ui.horizontal_wrapped(|ui| {
                     if lockable {
                         let text = match (&lock, &r.side.locks) {
@@ -531,15 +821,15 @@ impl App {
                                 }));
                             }
                         }
+                        if widgets::small(ui, Kind::Default, "Review Format…").clicked()
+                            && let Some(token) = r.diff_ui.token.clone()
+                            && let Some(text) = r.diff_ui.draft.clone().or_else(|| v.and_then(|v| v.new.clone()))
+                        {
+                            later.push(Box::new(move |app| app.choose_file_format(tab, text, token)));
+                        }
                     }
                     let src = source_label(&target.source);
                     ui.label(egui::RichText::new(src).size(12.0).monospace().color(c.fg2));
-                    for (label, file_view) in [("File View", true), ("Diff View", false)] {
-                        if ui.selectable_label(r.diff_ui.file_view == file_view, label).clicked() && r.diff_ui.file_view != file_view {
-                            r.diff_ui.find.source_changed();
-                            r.diff_ui.file_view = file_view;
-                        }
-                    }
                     ui.add_space(6.0);
                     if !r.diff_ui.editing {
                         let historical = match &target.source {
@@ -553,7 +843,9 @@ impl App {
                                 later.push(Box::new(move |app| app.open_history_at(tab, &file, mode, start)));
                             }
                         }
-                        if historical.is_some() && widgets::small(ui, Kind::Default, "Open Working Copy").tip("Open the current file in your configured editor").clicked() {
+                        if historical.is_some() && v.is_none_or(|versions| versions.lfs.is_none())
+                            && widgets::small(ui, Kind::Default, "Open Working Copy").tip("Open the current file in your configured editor").clicked()
+                        {
                             let file = target.file.clone();
                             later.push(Box::new(move |app| {
                                 if app.repo(tab).is_some_and(|repo| std::path::Path::new(&repo.path).join(&file).is_file()) {
@@ -564,52 +856,12 @@ impl App {
                             }));
                         }
                     }
-                    ui.add_space(6.0);
-                    let toggle = |ui: &mut Ui, icon: Icon, tip: &str, on: bool| -> bool {
-                        let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tip));
-                        if on {
-                            ui.painter().rect_filled(rect, CornerRadius::same(3), ACCENT.gamma_multiply(0.3));
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(3), c.white(0.1));
-                        }
-                        icons::paint(ui, rect, icon, 14.0, if on || resp.hovered() { c.white(1.0) } else { c.fg2 });
-                        resp.tip(tip).clicked()
-                    };
-                    if toggle(ui, Icon::WrapText, "Word Wrap", wrap) {
-                        later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
-                    }
-                    if r.diff_ui.file_view {
-                        let markdown = is_markdown(&target.file) && v.is_some_and(|v| !v.binary && !v.too_large) && !r.diff_ui.editing;
-                        if markdown && toggle(ui, Icon::FileText, if r.diff_ui.md_preview { "Show the Markdown code" } else { "Preview the Markdown" }, r.diff_ui.md_preview) {
-                            r.diff_ui.md_preview = !r.diff_ui.md_preview;
-                        }
-                        if v.is_some_and(|v| !v.binary && !v.too_large)
-                            && toggle(ui, Icon::Search, "Find in file", r.diff_ui.find.open)
-                        {
-                            r.diff_ui.find.show();
-                        }
-                        (false, false)
-                    } else {
-                        if toggle(ui, Icon::Pilcrow, "Ignore Leading/Trailing Whitespace", ignore_ws) {
-                            later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
-                        }
-                        ui.add_space(4.0);
-                        for (m, icon, tip) in [("hunk", Icon::Rows3, "Hunk View"), ("inline", Icon::TextQuote, "Inline View"), ("split", Icon::Columns2, "Split View")] {
-                            if toggle(ui, icon, tip, requested_mode == m) {
-                                later.push(Box::new(move |app| app.settings.set("diffMode", m)));
-                            }
-                        }
-                        ui.add_space(4.0);
-                        let prev = toggle(ui, Icon::ArrowUp, "Previous change", false);
-                        let next = toggle(ui, Icon::ArrowDown, "Next change", false);
-                        (next, prev)
-                    }
-                }).inner
+                });
+                (next, prev)
             }).inner;
         // Keys: Esc closes, S / U stage and unstage, Ctrl+S saves.
         let typing = ui.ctx().egui_wants_keyboard_input();
-        if !super::dialog_open(ui.ctx()) {
+        if !super::dialog_open(ui.ctx()) && !popup_was_open && !egui::Popup::is_any_open(ui.ctx()) {
             let (mut esc, s_key, u_key, save) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::S) && i.modifiers.is_none(), i.key_pressed(egui::Key::U) && i.modifiers.is_none(), i.key_pressed(egui::Key::S) && i.modifiers.command));
             if esc && r.diff_ui.find.open && (r.diff_ui.file_view || mode != "hunk") {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -652,17 +904,11 @@ impl App {
             note(ui, "Loading…", false);
             return;
         };
+        if let Some(lfs) = &v.lfs {
+            lfs_file_details(ui, tab, target, v, lfs, r.running.is_some(), later);
+        }
         if v.too_large {
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(egui::RichText::new(format!("This file exceeds the {} MB preview limit.", (v.preview_limit as f64 / 1048576.0).round())).size(13.0).color(c.fg3));
-                if r.diff_ui.allow_large {
-                    ui.label(egui::RichText::new("Open it in an external editor to inspect it.").size(13.0).color(c.fg3));
-                } else if widgets::link(ui, "Load preview (up to 20 MB)", 13.0).clicked() {
-                    r.diff_ui.allow_large = true;
-                }
-            });
+            binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
             return;
         }
         if !r.diff_ui.file_view
@@ -673,11 +919,17 @@ impl App {
                 return;
             }
         }
-        if let Some((before, after)) = cache.and_then(|c| c.images.as_ref()) {
-            return image_diff(ui, &key, before.as_deref(), after.as_deref());
+        if let Some(images) = cache.and_then(|c| c.images.as_ref()) {
+            if v.lfs.is_none() {
+                binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
+            }
+            return image_diff(ui, tab, &key, images);
         }
         if v.binary {
-            return note(ui, "This is a binary file, so there is no text to compare.", false);
+            if v.lfs.is_none() {
+                binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
+            }
+            return;
         }
         let dark = c.dark;
         let editing = r.diff_ui.editing && can_edit_locked;
@@ -758,6 +1010,7 @@ impl App {
         }
         let Some(lines) = lines else { return note(ui, "Loading diff…", false) };
         if lines.is_empty() {
+            r.diff_ui.patch_position = None;
             return note(ui, "No text changes to show.", false);
         }
         let actions = (can_stage || can_unstage || matches!(target.source, DiffSource::Commit(_))) && !ignore_ws;
@@ -821,6 +1074,10 @@ impl App {
             }
         } else if prev && let Some(t) = tops.iter().rev().find(|t| **t < cur - 8.0) {
             scroll = scroll.vertical_scroll_offset(*t);
+        } else if let Some(position) = r.diff_ui.patch_position.take()
+            && let Some(index) = nearest_patch_hunk(&hunks, &target.source, position)
+        {
+            scroll = scroll.vertical_scroll_offset(tops[index]);
         }
         let mut run: Option<(PatchOp, usize, Option<Vec<usize>>)> = None;
         let mut stash: Option<(usize, Option<Vec<usize>>)> = None;
@@ -992,6 +1249,53 @@ impl App {
             later.push(Box::new(move |app| app.act(tab, action)));
         }
     }
+}
+
+// The worktree stays fixed while staging, and HEAD stays fixed while unstaging.
+fn patch_line(line: &DiffLine, source: &DiffSource) -> Option<usize> {
+    if *source == DiffSource::Staged { line.old_no } else { line.new_no }
+}
+
+pub(super) fn patch_position(source: &DiffSource, expected: &[DiffLine], hunk: usize, picked: Option<&[usize]>) -> Option<usize> {
+    let (_, hunks) = textdiff::split_hunks(expected);
+    let lines = &hunks.get(hunk)?.lines;
+    let position = picked.and_then(|indices| {
+        indices.iter().filter_map(|&i| lines.get(i).and_then(|line| patch_line(line, source))).min()
+    });
+    position.or_else(|| lines.iter().filter(|line| matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed))
+        .find_map(|line| patch_line(line, source)))
+        .or_else(|| lines.iter().find_map(|line| patch_line(line, source)))
+}
+
+fn nearest_patch_hunk(hunks: &[Hunk], source: &DiffSource, position: usize) -> Option<usize> {
+    hunks.iter().enumerate().filter_map(|(index, hunk)| {
+        let distance = hunk.lines.iter()
+            .filter_map(|line| patch_line(line, source))
+            .map(|line| line.abs_diff(position))
+            .min()?;
+        Some((distance, index))
+    }).min().map(|(_, index)| index)
+}
+
+#[cfg(test)]
+#[test]
+fn partial_patch_uses_the_side_whose_lines_did_not_move() {
+    let line = |kind, old_no, new_no| DiffLine { kind, old_no, new_no, text: String::new() };
+    let original = vec![
+        line(DiffLineKind::Hunk, None, None),
+        line(DiffLineKind::Context, Some(200), Some(100)),
+        line(DiffLineKind::Removed, Some(201), None),
+        line(DiffLineKind::Added, None, Some(101)),
+    ];
+    let remaining = [
+        Hunk { header: String::new(), lines: vec![line(DiffLineKind::Context, Some(198), Some(19))] },
+        Hunk { header: String::new(), lines: vec![line(DiffLineKind::Context, Some(520), Some(105))] },
+    ];
+    let staged = patch_position(&DiffSource::Staged, &original, 0, Some(&[1])).unwrap();
+    let unstaged = patch_position(&DiffSource::Unstaged, &original, 0, Some(&[2])).unwrap();
+    assert_eq!((staged, unstaged), (201, 101));
+    assert_eq!(nearest_patch_hunk(&remaining, &DiffSource::Staged, staged), Some(0));
+    assert_eq!(nearest_patch_hunk(&remaining, &DiffSource::Unstaged, unstaged), Some(1));
 }
 
 /// Colours for the hunk view: old and new lines each carry their own state through a hunk.
@@ -1728,58 +2032,162 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
     }
 }
 
-/// Before and after pictures side by side.
-fn image_diff(ui: &mut Ui, key: &str, before: Option<&[u8]>, after: Option<&[u8]>) {
-    let c = p();
-    let w = ui.available_width();
-    let h = ui.available_height();
+struct ImageSide {
+    image: egui::Image<'static>,
+    dimensions: Option<(u32, u32)>,
+}
+
+impl ImageSide {
+    fn read(key: &str, side: &str, url: &str) -> Option<Self> {
+        use std::hash::{Hash, Hasher};
+        let bytes = data_url_bytes(url)?;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hash);
+        let uri = preview_uri(key, side, hash.finish(), &bytes);
+        let dimensions = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format().ok().and_then(|reader| reader.into_dimensions().ok());
+        let image = egui::Image::from_bytes(uri, bytes).fit_to_fraction(Vec2::splat(1.0));
+        Some(Self { image, dimensions })
+    }
+
+    fn dimensions_label(&self) -> Option<String> {
+        self.dimensions.map(|(width, height)| format!("{width} × {height} px"))
+    }
+}
+
+#[derive(Clone)]
+struct ImageCompare {
+    zoom_percent: Option<u16>,
+    pan: Vec2,
+    overlay: bool,
+    opacity: u8,
+}
+
+impl Default for ImageCompare {
+    fn default() -> Self {
+        Self { zoom_percent: None, pan: Vec2::ZERO, overlay: false, opacity: 50 }
+    }
+}
+
+fn image_diff(ui: &mut Ui, tab: u64, key: &str, images: &[Option<ImageSide>; 2]) {
+    let id = ui.scope_id().with(("compare-images", tab, key));
+    let mut view = ui.data_mut(|data| data.get_temp::<ImageCompare>(id)).unwrap_or_default();
+    let both = images.iter().all(Option::is_some);
+    view.overlay &= both;
+    ui.horizontal_wrapped(|ui| {
+        if both {
+            for (label, overlay) in [("Side by side", false), ("Overlay", true)] {
+                let kind = if view.overlay == overlay { Kind::Primary } else { Kind::Default };
+                if widgets::button(ui, kind, None, label, 24.0, true).clicked() {
+                    view.overlay = overlay;
+                }
+            }
+            ui.separator();
+        }
+        let fit_kind = if view.zoom_percent.is_none() { Kind::Primary } else { Kind::Default };
+        if widgets::button(ui, fit_kind, None, "Fit", 24.0, true).clicked() {
+            view.zoom_percent = None;
+            view.pan = Vec2::ZERO;
+        }
+        if widgets::button(ui, Kind::Default, None, "Actual size", 24.0, true).on_hover_text("Show one image pixel per screen pixel").clicked() {
+            view.zoom_percent = Some(100);
+            view.pan = Vec2::ZERO;
+        }
+        let mut zoom = view.zoom_percent.unwrap_or(100);
+        let zoom_slider = egui::Slider::new(&mut zoom, 10..=400).suffix("%").text("Linked zoom").show_value(view.zoom_percent.is_some());
+        if ui.add(zoom_slider).changed() {
+            view.zoom_percent = Some(zoom);
+        }
+        if view.overlay {
+            ui.separator();
+            ui.add(egui::Slider::new(&mut view.opacity, 0..=100).suffix("%").text("After opacity"));
+        }
+    });
+    ui.add_space(8.0);
+
+    // Resolve cached textures at a bounded SVG raster size. Raster image sizes use the file
+    // headers, so fit and 100% are independent of the panel width and desktop scaling.
+    let textures = images.each_ref().map(|side| side.as_ref().map(|side| {
+        side.image.load_for_size(ui.ctx(), Vec2::splat(1024.0 / ui.pixels_per_point()))
+    }));
+    let sizes = std::array::from_fn::<_, 2, _>(|index| {
+        let pixels = images[index].as_ref().and_then(|side| side.dimensions);
+        pixels.map(|(width, height)| vec2(width as f32, height as f32)).or_else(|| {
+            textures[index].as_ref()?.as_ref().ok()?.size()
+        }).unwrap_or(Vec2::ZERO)
+    });
+    let world = sizes[0].max(sizes[1]);
+    let gap = 8.0;
+    let width = ui.available_width();
+    let canvas_width = if view.overlay { width } else { (width - gap) / 2.0 }.max(1.0);
+    let canvas_height = (ui.available_height() - 26.0).max(1.0);
+    let canvas = vec2(canvas_width, canvas_height);
+    let usable = (canvas - Vec2::splat(20.0)).max(Vec2::splat(1.0));
+    let fit = (usable.x / world.x.max(1.0)).min(usable.y / world.y.max(1.0));
+    let scale = view.zoom_percent.map(|zoom| f32::from(zoom) / 100.0 / ui.pixels_per_point()).unwrap_or(fit);
+    let pan_limit = ((world * scale - canvas) * 0.5).max(Vec2::ZERO);
+    let label = |index: usize| {
+        let side = if index == 0 { "Before" } else { "After" };
+        images[index].as_ref().and_then(ImageSide::dimensions_label)
+            .map_or_else(|| side.to_owned(), |dimensions| format!("{side}  ·  {dimensions}"))
+    };
+    let mut rectangles = Vec::with_capacity(2);
     ui.horizontal_top(|ui| {
-        for (label, bytes, color, side) in [("Before", before, REMOVED, "old"), ("After", after, GOOD, "new")] {
-            ui.allocate_ui(vec2(w / 2.0, h), |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(16.0);
-                    ui.label(egui::RichText::new(label).font(super::fonts::semibold(12.0)).color(color));
-                    ui.add_space(8.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(w / 2.0 - 32.0, (h - 60.0).max(120.0)), Sense::hover());
-                    // A checkerboard behind transparent pictures.
-                    let cell = 8.0;
-                    let painter = ui.painter().with_clip_rect(rect);
-                    let (a, b) = (Color32::from_rgb(0x2a, 0x2d, 0x34), Color32::from_rgb(0x22, 0x25, 0x2b));
-                    let mut yy = rect.top();
-                    let mut row = 0;
-                    while yy < rect.bottom() {
-                        let mut xx = rect.left();
-                        let mut col = row;
-                        while xx < rect.right() {
-                            painter.rect_filled(Rect::from_min_size(pos2(xx, yy), Vec2::splat(cell)), CornerRadius::ZERO, if col % 2 == 0 { a } else { b });
-                            xx += cell;
-                            col += 1;
-                        }
-                        yy += cell;
-                        row += 1;
-                    }
-                    ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, c.white(0.1)), StrokeKind::Inside);
-                    match bytes {
-                        Some(bytes) => {
-                            // Named by its content too, so a changed picture isn't shown from egui's cache.
-                            let id = {
-                                use std::hash::{Hash, Hasher};
-                                let mut h = std::collections::hash_map::DefaultHasher::new();
-                                bytes.hash(&mut h);
-                                h.finish()
-                            };
-                            let img = egui::Image::from_bytes(preview_uri(&key, side, id, bytes), bytes.to_vec()).max_size(rect.size()).maintain_aspect_ratio(true);
-                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)));
-                            child.add(img);
-                        }
-                        None => {
-                            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "No image", FontId::proportional(12.0), c.fg3);
-                        }
-                    }
+        ui.spacing_mut().item_spacing.x = gap;
+        let panels = if view.overlay { 1 } else { 2 };
+        for index in 0..panels {
+            ui.vertical(|ui| {
+                ui.allocate_ui_with_layout(vec2(canvas_width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let heading = if view.overlay { format!("{}     /     {}", label(0), label(1)) } else { label(index) };
+                    ui.add(egui::Label::new(egui::RichText::new(&heading).size(12.0).color(p().fg2)).truncate()).on_hover_text(heading);
                 });
+                let (rect, response) = ui.allocate_exact_size(canvas, Sense::drag());
+                if pan_limit != Vec2::ZERO {
+                    view.pan += response.drag_delta();
+                    response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to pan both images");
+                }
+                rectangles.push(rect);
             });
         }
     });
+    view.pan = view.pan.clamp(-pan_limit, pan_limit);
+    for (index, rect) in rectangles.into_iter().enumerate() {
+        let painter = ui.painter().with_clip_rect(rect);
+        paint_image_backdrop(&painter, rect);
+        let origin = rect.center() + view.pan - world * scale * 0.5;
+        let sides: &[usize] = if view.overlay { &[0, 1] } else if index == 0 { &[0] } else { &[1] };
+        for &side in sides {
+            match &textures[side] {
+                Some(Ok(egui::load::TexturePoll::Ready { texture })) => {
+                    let opacity = if view.overlay && side == 1 { f32::from(view.opacity) / 100.0 } else { 1.0 };
+                    painter.image(texture.id, Rect::from_min_size(origin, sizes[side] * scale),
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(opacity));
+                }
+                state => {
+                    let message = match state {
+                        None => "No image",
+                        Some(Ok(_)) => "Loading image…",
+                        Some(Err(_)) => "Could not preview this image",
+                    };
+                    painter.text(rect.center(), Align2::CENTER_CENTER, message, FontId::proportional(12.0), p().fg3);
+                }
+            }
+        }
+        painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, p().white(0.1)), StrokeKind::Inside);
+    }
+    ui.data_mut(|data| data.insert_temp(id, view));
+}
+
+fn paint_image_backdrop(painter: &egui::Painter, rect: Rect) {
+    let cell = 16.0;
+    let (a, b) = (Color32::from_rgb(0x2a, 0x2d, 0x34), Color32::from_rgb(0x22, 0x25, 0x2b));
+    painter.rect_filled(rect, CornerRadius::ZERO, b);
+    for row in 0..(rect.height() / cell).ceil() as usize {
+        for col in (row % 2..(rect.width() / cell).ceil() as usize).step_by(2) {
+            let at = pos2(rect.left() + col as f32 * cell, rect.top() + row as f32 * cell);
+            painter.rect_filled(Rect::from_min_size(at, Vec2::splat(cell)), CornerRadius::ZERO, a);
+        }
+    }
 }
 
 #[cfg(test)]

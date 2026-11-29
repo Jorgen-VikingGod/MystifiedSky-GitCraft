@@ -4,6 +4,7 @@
 use crate::git::{self, run, Commit, DiffSource, FileChange, WORKDIR};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// Runs git and returns raw stdout bytes (file contents may not be UTF-8).
@@ -25,24 +26,63 @@ pub fn contents(dir: &Path, rev: &str, file: &str) -> Option<Vec<u8>> {
 pub const PREVIEW_MAX: usize = 2 * 1024 * 1024;
 pub const LARGE_PREVIEW_MAX: usize = 20 * 1024 * 1024;
 
-fn preview_contents(dir: &Path, rev: &str, file: &str, limit: usize) -> Result<Option<Vec<u8>>, ()> {
+#[derive(Default)]
+enum PreviewBytes {
+    #[default]
+    Missing,
+    Ready(Vec<u8>),
+    TooLarge(u64),
+}
+
+impl PreviewBytes {
+    fn size(&self) -> Option<u64> {
+        match self {
+            Self::Ready(bytes) => Some(bytes.len() as u64),
+            Self::TooLarge(size) => Some(*size),
+            Self::Missing => None,
+        }
+    }
+
+    fn checked(self, missing: &str, too_large: &str) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Ready(bytes) => Ok(bytes),
+            Self::Missing => Err(missing.into()),
+            Self::TooLarge(_) => Err(too_large.into()),
+        }
+    }
+}
+
+fn preview_contents(dir: &Path, rev: &str, file: &str, limit: usize) -> PreviewBytes {
     use std::io::Read;
     if rev == WORKDIR {
-        let Ok(input) = std::fs::File::open(dir.join(file)) else { return Ok(None) };
-        if input.metadata().map(|m| m.len() > limit as u64).unwrap_or(false) { return Err(()) }
+        let Ok(input) = std::fs::File::open(dir.join(file)) else { return PreviewBytes::Missing };
+        let size = input.metadata().map(|m| m.len()).unwrap_or_default();
+        if size > limit as u64 { return PreviewBytes::TooLarge(size); }
         let mut bytes = Vec::new();
-        if input.take(limit as u64 + 1).read_to_end(&mut bytes).is_err() { return Ok(None) }
-        return if bytes.len() > limit { Err(()) } else { Ok(Some(bytes)) };
+        if input.take(limit as u64 + 1).read_to_end(&mut bytes).is_err() { return PreviewBytes::Missing; }
+        return if bytes.len() > limit { PreviewBytes::TooLarge(bytes.len() as u64) } else { PreviewBytes::Ready(bytes) };
     }
     let spec = if rev == ":" { format!(":{file}") } else { format!("{rev}:{file}") };
     let size = run(dir, &["cat-file", "-s", &spec]);
-    if !size.ok { return Ok(None) }
-    if size.stdout.trim().parse::<u64>().map(|n| n > limit as u64).unwrap_or(true) { return Err(()) }
+    let Ok(size) = size.stdout.trim().parse::<u64>() else { return PreviewBytes::Missing };
+    if size > limit as u64 { return PreviewBytes::TooLarge(size); }
     let mut command = git::git_cmd(dir); command.args(["show", &spec]);
     let output = crate::read_jobs::run_bytes(command, limit, None);
-    if output.ok { Ok(Some(output.stdout)) }
-    else if String::from_utf8_lossy(&output.stderr).contains("budget") { Err(()) }
-    else { Ok(None) }
+    if output.ok { PreviewBytes::Ready(output.stdout) }
+    else if String::from_utf8_lossy(&output.stderr).contains("budget") { PreviewBytes::TooLarge(size) }
+    else { PreviewBytes::Missing }
+}
+
+#[derive(Serialize)]
+pub struct LfsFilePreview {
+    pub oid: String,
+    pub previous_oid: Option<String>,
+    pub object_size: u64,
+    pub cached: Option<bool>,
+    pub matching_worktree_pointer: bool,
+    pub restore_eligible: bool,
+    pub source_revision: String,
+    pub source_path: String,
 }
 
 #[derive(Serialize, Default)]
@@ -51,6 +91,10 @@ pub struct FileVersions {
     pub new_token: Option<String>,
     pub too_large: bool,
     pub preview_limit: usize,
+    pub old_size: Option<u64>,
+    pub new_size: Option<u64>,
+    pub lfs: Option<LfsFilePreview>,
+    pub worktree_copy: bool,
     pub old: Option<String>,
     pub new: Option<String>,
     pub binary: bool,
@@ -150,13 +194,55 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     let (old_rev, new_rev) = sides(src, parent);
     let original = if untracked { file.to_owned() } else { git::rename_source(dir, src, file, parent) };
     let original_path = (original != file).then(|| original.clone());
-    let old = if untracked { Ok(None) } else { old_rev.as_deref().map(|r| preview_contents(dir, r, &original, limit)).unwrap_or(Ok(None)) };
+    let old = if untracked { PreviewBytes::Missing } else { old_rev.as_deref().map(|r| preview_contents(dir, r, &original, limit)).unwrap_or_default() };
     let new = preview_contents(dir, &new_rev, file, limit);
     let lockable = new_rev == WORKDIR && crate::manage::lfs_lockable(dir, file).unwrap_or(false);
-    let (Ok(old), Ok(new)) = (old, new) else {
-        return FileVersions { original_path, too_large: true, preview_limit: limit, lockable, ..Default::default() };
+    let mut v = FileVersions {
+        original_path,
+        old_size: old.size(),
+        new_size: new.size(),
+        worktree_copy: if new_rev == WORKDIR { new.size().is_some() } else { repo_file(dir, file).is_ok_and(|path| path.is_file()) },
+        too_large: matches!(old, PreviewBytes::TooLarge(_)) || matches!(new, PreviewBytes::TooLarge(_)),
+        preview_limit: limit,
+        encoding: "UTF-8".into(),
+        editable: new_rev == WORKDIR,
+        lockable,
+        ..Default::default()
     };
-    let mut v = FileVersions { original_path, encoding: "UTF-8".into(), editable: new_rev == WORKDIR, lockable, ..Default::default() };
+    let old = match old { PreviewBytes::Ready(bytes) => Some(bytes), _ => None };
+    let new = match new { PreviewBytes::Ready(bytes) => Some(bytes), _ => None };
+    let old_pointer = old.as_deref().and_then(crate::lfs_preview::parse);
+    let new_pointer = new.as_deref().and_then(crate::lfs_preview::parse);
+    if let Some(pointer) = new_pointer.as_ref().or(old_pointer.as_ref()) {
+        let (source_revision, source_path) = if new_pointer.is_some() {
+            (new_rev.as_str(), file)
+        } else {
+            (old_rev.as_deref().unwrap_or("HEAD"), original.as_str())
+        };
+        let cached = crate::lfs_preview::cached(dir, pointer);
+        let matching_worktree_pointer = crate::lfs_preview::working_pointer(dir, file).as_ref() == Some(pointer);
+        v.lfs = Some(LfsFilePreview {
+            oid: pointer.oid.clone(),
+            previous_oid: old_pointer.as_ref().filter(|old| old.oid != pointer.oid).map(|old| old.oid.clone()),
+            object_size: pointer.size,
+            cached,
+            matching_worktree_pointer,
+            restore_eligible: cached == Some(true) && matching_worktree_pointer
+                && crate::lfs_preview::restore_target(dir, file, &pointer.oid).is_ok(),
+            source_revision: source_revision.into(),
+            source_path: source_path.into(),
+        });
+    }
+    if v.too_large {
+        v.editable = false;
+        return v;
+    }
+    if new_pointer.is_some() || (new.is_none() && old_pointer.is_some()) {
+        v.binary = true;
+        v.editable = false;
+        return v;
+    }
+    let old = old.filter(|_| old_pointer.is_none());
     if new_rev == WORKDIR { v.new_token = Some(content_token(new.as_deref())); }
     if let Some(mime) = mime_of(file) {
         let enc = |b: &Vec<u8>| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
@@ -474,6 +560,108 @@ pub fn save_checked_mode(dir: &Path, file: &str, content: &str, expected: Option
 /// [`save_checked_mode`], returning the content token of the exact bytes it wrote, so a later save can expect them
 /// without reading the file again (which could pick up an edit made meanwhile by another program).
 pub fn save_checked_token(dir: &Path, file: &str, content: &str, expected: Option<&str>, utf8: bool) -> Result<String, String> {
+    save_formatted_token(dir, file, content, expected, SaveFormat { utf8_bom: utf8, line_ending: None }, None)
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct SaveFormat {
+    pub utf8_bom: bool,
+    pub line_ending: Option<LineEnding>,
+}
+
+#[derive(Clone, Copy)]
+pub enum LineEnding {
+    Lf,
+    Crlf,
+}
+
+#[derive(Debug)]
+pub struct FormatPreview {
+    pub configured_encoding: &'static str,
+    pub original_encoding: &'static str,
+    pub output_encoding: &'static str,
+    pub original_lines: String,
+    pub output_lines: String,
+    pub original_bytes: usize,
+    pub output_bytes: usize,
+    pub output_token: String,
+}
+
+pub fn preview_save_format(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat) -> Result<FormatPreview, String> {
+    let (destination, destination_file) = format_destination(dir, file)?;
+    validate_format_paths(dir, file, &destination_file, format)?;
+    let before = match preview_contents(dir, WORKDIR, &destination_file, LARGE_PREVIEW_MAX) {
+        PreviewBytes::Ready(bytes) => Some(bytes),
+        PreviewBytes::Missing => None,
+        PreviewBytes::TooLarge(_) => return Err("The file is too large for format preview.".into()),
+    };
+    check_content_token(before.as_deref(), expected)?;
+    let before = before.unwrap_or_default();
+    let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
+    let prior = encoding_rs::Encoding::for_bom(&before).map_or(configured, |(enc, _)| enc);
+    let (original, _) = crate::prefs::decode_preview(&before, Some(prior));
+    let (text, bytes) = save_bytes(content, &before, configured, format)?;
+    let describe_encoding = |bytes: &[u8], encoding: &'static encoding_rs::Encoding| {
+        if let Some((encoding, _)) = encoding_rs::Encoding::for_bom(bytes) {
+            if encoding == encoding_rs::UTF_8 { "UTF-8 with BOM" } else { encoding.name() }
+        } else {
+            encoding.name()
+        }
+    };
+    Ok(FormatPreview {
+        configured_encoding: configured.name(),
+        original_encoding: describe_encoding(&before, prior),
+        output_encoding: describe_encoding(&bytes, prior),
+        original_lines: describe_line_endings(&original),
+        output_lines: describe_line_endings(&text),
+        original_bytes: before.len(),
+        output_bytes: bytes.len(),
+        output_token: format_review_token(&destination, &bytes),
+    })
+}
+
+fn describe_line_endings(text: &str) -> String {
+    let mut crlf = 0;
+    let mut lf = 0;
+    let mut cr = 0;
+    let mut bytes = text.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\r' if bytes.next_if_eq(&b'\n').is_some() => crlf += 1,
+            b'\r' => cr += 1,
+            b'\n' => lf += 1,
+            _ => {}
+        }
+    }
+    let labels: Vec<_> = [("CRLF", crlf), ("LF", lf), ("CR", cr)].into_iter()
+        .filter(|(_, count)| *count != 0).map(|(label, count)| format!("{count} {label}")).collect();
+    if labels.is_empty() { "No line endings".into() } else { labels.join(" · ") }
+}
+
+fn validate_format(dir: &Path, file: &str, format: SaveFormat) -> Result<(), String> {
+    if !format.utf8_bom {
+        return Ok(());
+    }
+    let attributes = run(dir, &["check-attr", "-z", "working-tree-encoding", "--", file]);
+    if !attributes.ok {
+        return Err("Git could not verify the file’s working-tree-encoding attribute.".into());
+    }
+    let encoding = attributes.stdout.split('\0').nth(2).unwrap_or_default();
+    if matches!(encoding, "unspecified" | "unset") {
+        Ok(())
+    } else {
+        Err("Git specifies a working-tree encoding for this file. Review .gitattributes before converting it to UTF-8.".into())
+    }
+}
+
+fn check_content_token(bytes: Option<&[u8]>, expected: Option<&str>) -> Result<(), String> {
+    if expected.is_some_and(|expected| content_token(bytes) != expected) {
+        return Err("The file changed outside this editor. Your draft was kept; reopen the file and compare before saving.".into());
+    }
+    Ok(())
+}
+
+fn format_destination(dir: &Path, file: &str) -> Result<(std::path::PathBuf, String), String> {
     let root = dir.canonicalize().map_err(|error| error.to_string())?;
     let path = repo_file(&root, file)?;
     let destination = match std::fs::symlink_metadata(&path) {
@@ -496,18 +684,31 @@ pub fn save_checked_token(dir: &Path, file: &str, content: &str, expected: Optio
     if inside_metadata {
         return Err("The file resolves into the repository's Git metadata and cannot be saved here.".into());
     }
-    if let Some(expected) = expected {
-        let current = match std::fs::read(&destination) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
-        if content_token(current.as_deref()) != expected {
-            return Err("The file changed outside this editor. Your draft was kept; reopen the file and compare before saving.".into());
-        }
+    let destination_file = destination.strip_prefix(&root).map_err(|error| error.to_string())?.to_str()
+        .ok_or("The resolved path is not valid UTF-8 and its attributes cannot be verified.")?;
+    let destination_file = if cfg!(windows) { destination_file.replace('\\', "/") } else { destination_file.to_owned() };
+    Ok((destination, destination_file))
+}
+
+fn validate_format_paths(dir: &Path, file: &str, destination_file: &str, format: SaveFormat) -> Result<(), String> {
+    validate_format(dir, file, format)?;
+    if destination_file != file {
+        validate_format(dir, destination_file, format)?;
     }
-    let destination_file = destination.strip_prefix(&root).map_err(|error| error.to_string())?.to_string_lossy();
-    let destination_file = if cfg!(windows) { destination_file.replace('\\', "/") } else { destination_file.into_owned() };
+    Ok(())
+}
+
+fn format_review_token(destination: &Path, bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    let path = destination.as_os_str().as_encoded_bytes();
+    hash.update((path.len() as u64).to_le_bytes());
+    hash.update(path);
+    hash.update(bytes);
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+}
+
+pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat, reviewed: Option<&str>) -> Result<String, String> {
+    let (destination, destination_file) = format_destination(dir, file)?;
     let checked_file = if crate::manage::lfs_lockable(dir, &destination_file)? { Some(destination_file.as_str()) }
         else if destination_file != file && crate::manage::lfs_lockable(dir, file)? { Some(file) } else { None };
     if let Some(file) = checked_file {
@@ -516,27 +717,41 @@ pub fn save_checked_token(dir: &Path, file: &str, content: &str, expected: Optio
             return Err(format!("Lock {file} with Git LFS before editing it."));
         }
     }
-    save_mode(dir, &destination, content, utf8)
+    validate_format_paths(dir, file, &destination_file, format)?;
+    let before = match std::fs::read(&destination) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    check_content_token(before.as_deref(), expected)?;
+    let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
+    let (_, bytes) = save_bytes(content, &before.unwrap_or_default(), configured, format)?;
+    let output = content_token(Some(&bytes));
+    if reviewed.is_some_and(|reviewed| reviewed != format_review_token(&destination, &bytes)) {
+        return Err("The output format or destination changed after preview. Review the file format again before saving.".into());
+    }
+    replace_file_at(&destination, |file| std::io::Write::write_all(file, &bytes)).map_err(|error| error.to_string())?;
+    Ok(output)
 }
 
-fn save_mode(dir: &Path, p: &Path, content: &str, utf8: bool) -> Result<String, String> {
-    // Keep the file's existing line endings.
-    let before = match std::fs::read(p) {
-        Ok(bytes)=>bytes,Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Vec::new(),Err(error)=>return Err(error.to_string()),
+fn save_bytes(content: &str, before: &[u8], configured: &'static encoding_rs::Encoding, format: SaveFormat) -> Result<(String, Vec<u8>), String> {
+    let enc = encoding_rs::Encoding::for_bom(before).map_or(configured, |(encoding, _)| encoding);
+    let (old_text, decoding_loss) = crate::prefs::decode_preview(before, Some(enc));
+    if decoding_loss && !format.utf8_bom {
+        return Err("ENCODING_DECODE_LOSS: Existing bytes cannot be decoded with this encoding. Choose the correct repository encoding or explicitly convert the reviewed text to UTF-8; the original file was kept.".into());
+    }
+    let text = match format.line_ending {
+        Some(LineEnding::Lf) => content.replace("\r\n", "\n").replace('\r', "\n"),
+        Some(LineEnding::Crlf) => content.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n"),
+        None if old_text.contains("\r\n") => content.replace("\r\n", "\n").replace('\n', "\r\n"),
+        None => content.to_owned(),
     };
-    let enc = encoding_rs::Encoding::for_bom(&before).map(|(encoding, _)| encoding).or_else(|| crate::prefs::encoding_for(dir));
-    let (old_text,decoding_loss)=crate::prefs::decode_preview(&before,enc);
-    if decoding_loss && !utf8 {return Err("ENCODING_DECODE_LOSS: Existing bytes cannot be decoded with this encoding. Choose the correct repository encoding or explicitly convert the reviewed text to UTF-8; the original file was kept.".into());}
-    let crlf = old_text.contains("\r\n");
-    let text = if crlf { content.replace("\r\n", "\n").replace('\n', "\r\n") } else { content.to_string() };
-    let bytes = if utf8 || before.starts_with(&[0xEF, 0xBB, 0xBF]) {
+    let bytes = if format.utf8_bom || before.starts_with(&[0xEF, 0xBB, 0xBF]) {
         [vec![0xEF, 0xBB, 0xBF], text.as_bytes().to_vec()].concat()
-    } else { match enc {
-        Some(e) => crate::prefs::encode(&text, e, before.starts_with(&[0xFF, 0xFE]) || before.starts_with(&[0xFE, 0xFF]))?,
-        None => text.into_bytes(),
-    } };
-    replace_file_at(p, |file| std::io::Write::write_all(file, &bytes)).map_err(|e| e.to_string())?;
-    Ok(content_token(Some(&bytes)))
+    } else {
+        crate::prefs::encode(&text, enc, before.starts_with(&[0xFF, 0xFE]) || before.starts_with(&[0xFE, 0xFF]))?
+    };
+    Ok((text, bytes))
 }
 
 /// Follow an existing symlink while keeping the link itself intact. A same-directory
@@ -558,7 +773,7 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     replace_file_at(path, |file| std::io::Write::write_all(file, bytes))
 }
 
-fn replace_file_at(destination: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn replace_file_at(destination: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let parent = destination.parent().ok_or_else(|| std::io::Error::other("File has no parent directory"))?;
     let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     write(pending.as_file_mut())?;
@@ -589,6 +804,8 @@ pub struct HistoryEntry {
     pub commit: Commit,
     /// The file's path in that commit (it may have been renamed since).
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_path: Option<String>,
     pub status: char,
 }
 
@@ -641,7 +858,7 @@ fn read_file_history(dir: &Path, file: &str, tip: &str, max: usize) -> Result<Ve
         if position + 7 > fields.len() { break; }
         let Some(commit) = git::parse_commit_fields(&fields[position..position + 7]) else { break; };
         position += 7;
-        let mut path = file.to_owned(); let mut status = 'M'; let mut found = false;
+        let mut path = file.to_owned(); let mut original_path = None; let mut status = 'M'; let mut found = false;
         while position < fields.len() {
             let token = fields[position].trim_start_matches(['\r', '\n']);
             if token.is_empty() { position += 1; continue; }
@@ -650,12 +867,23 @@ fn read_file_history(dir: &Path, file: &str, tip: &str, max: usize) -> Result<Ve
             position += 1;
             let names = if matches!(kind, 'R' | 'C') { 2 } else { 1 };
             if position + names > fields.len() { break; }
-            if !found { path = fields[position + names - 1].into(); status = kind; found = true; }
+            if !found {
+                path = fields[position + names - 1].into();
+                original_path = (names == 2).then(|| fields[position].to_owned());
+                status = kind;
+                found = true;
+            }
             position += names;
         }
-        entries.push(HistoryEntry { commit, path, status });
+        entries.push(HistoryEntry { commit, path, original_path, status });
     }
     Ok(entries)
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BlameRevision {
+    pub sha: String,
+    pub path: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -666,6 +894,38 @@ pub struct BlameLine {
     pub summary: String,
     pub line: usize,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<BlameRevision>,
+}
+
+fn blame_path(raw: &str) -> Option<String> {
+    let Some(quoted) = raw.strip_prefix('"') else { return Some(raw.to_owned()) };
+    let mut input = quoted.strip_suffix('"')?.bytes();
+    let mut path = Vec::with_capacity(raw.len());
+    while let Some(byte) = input.next() {
+        if byte != b'\\' {
+            path.push(byte);
+            continue;
+        }
+        path.push(match input.next()? {
+            b'\\' => b'\\',
+            b'"' => b'"',
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            b @ b'0'..=b'3' => {
+                let second = input.next()?.checked_sub(b'0').filter(|value| *value < 8)?;
+                let third = input.next()?.checked_sub(b'0').filter(|value| *value < 8)?;
+                (b - b'0') * 64 + second * 8 + third
+            }
+            _ => return None,
+        });
+    }
+    String::from_utf8(path).ok()
 }
 
 /// Who last changed each line (`git blame --porcelain`). `rev` None = working folder.
@@ -673,13 +933,12 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
     // `git blame` does not accept --end-of-options, so a revision must never look like an option.
     if rev.is_some_and(|rev| rev.is_empty() || rev.starts_with('-')) { return Err("Choose a commit to blame.".into()); }
     let bytes = preview_contents(dir, rev.unwrap_or(WORKDIR), file, PREVIEW_MAX)
-        .map_err(|_| "This file exceeds the 2 MB blame limit. Open it in an external editor.".to_string())?
-        .ok_or("Could not read this file for blame")?;
+        .checked("Could not read this file for blame", "This file exceeds the 2 MB blame limit. Open it in an external editor.")?;
     let line_count = bytes.iter().filter(|&&b| b == b'\n').count() + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"));
     if line_count > 100_000 { return Err("This file exceeds the 100,000 line blame limit.".into()); }
     let repository_list = ignore_revs && std::fs::symlink_metadata(dir.join(".git-blame-ignore-revs")).is_ok_and(|file| file.is_file());
     let run_blame = |ignore: Option<&str>| {
-        let mut args = vec!["--literal-pathspecs", "blame", "--porcelain"];
+        let mut args = vec!["--literal-pathspecs", "-c", "core.quotePath=false", "blame", "--porcelain"];
         if let Some(list) = ignore { args.extend(["--ignore-revs-file", list]); }
         if let Some(r) = rev { args.push(r); }
         args.extend(["--", file]);
@@ -695,36 +954,57 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
     if !o.ok {
         return Err(o.message());
     }
-    let mut info: std::collections::HashMap<String, (String, i64, String)> = Default::default();
+    #[derive(Clone, Default)]
+    struct BlameMetadata {
+        author: String,
+        time: i64,
+        summary: String,
+        previous: Option<BlameRevision>,
+    }
+    let valid_sha = |sha: &str| matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut info: std::collections::HashMap<String, BlameMetadata> = Default::default();
     let mut out = Vec::new();
     let mut cur_sha = String::new();
     let mut cur_line = 0usize;
-    let mut author = String::new();
-    let mut time = 0i64;
-    let mut summary = String::new();
+    let mut current = BlameMetadata::default();
+    let mut group_start = false;
+    let mut has_filename = false;
     for l in o.stdout.lines() {
         if let Some(t) = l.strip_prefix('\t') {
-            let (a, tm, s) = info
-                .entry(cur_sha.clone())
-                .or_insert_with(|| (author.clone(), time, summary.clone()))
-                .clone();
-            out.push(BlameLine { sha: cur_sha.clone(), author: a, time: tm, summary: s, line: cur_line, text: t.to_string() });
+            if group_start {
+                // Porcelain omits repeated commit metadata. A fresh filename marks
+                // a distinct origin, whose previous revision must come from its own group.
+                if !has_filename && current.previous.is_none() {
+                    current.previous = info.get(&cur_sha).and_then(|metadata| metadata.previous.clone());
+                }
+                info.entry(cur_sha.clone()).or_insert_with(|| current.clone());
+                group_start = false;
+            }
+            out.push(BlameLine {
+                sha: cur_sha.clone(), author: current.author.clone(), time: current.time,
+                summary: current.summary.clone(), line: cur_line, text: t.to_owned(), previous: current.previous.clone(),
+            });
         } else if let Some(v) = l.strip_prefix("author ") {
-            author = v.to_string();
+            current.author = v.to_owned();
         } else if let Some(v) = l.strip_prefix("author-time ") {
-            time = v.parse().unwrap_or(0);
+            current.time = v.parse().unwrap_or(0);
         } else if let Some(v) = l.strip_prefix("summary ") {
-            summary = v.to_string();
+            current.summary = v.to_owned();
+        } else if l.starts_with("filename ") {
+            has_filename = true;
+        } else if let Some((sha, path)) = l.strip_prefix("previous ").and_then(|value| value.split_once(' ')).filter(|(sha, _)| valid_sha(sha)) {
+            current.previous = blame_path(path).map(|path| BlameRevision { sha: sha.to_owned(), path });
         } else {
             let mut it = l.split_whitespace();
             if let (Some(sha), Some(_orig), Some(fin)) = (it.next(), it.next(), it.next()) {
-                if matches!(sha.len(), 40 | 64) && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                if valid_sha(sha) {
                     cur_sha = sha.to_string();
                     cur_line = fin.parse().unwrap_or(0);
-                    if let Some((a, tm, s)) = info.get(&cur_sha) {
-                        author = a.clone();
-                        time = *tm;
-                        summary = s.clone();
+                    if it.next().is_some() {
+                        current = info.get(sha).cloned().unwrap_or_default();
+                        current.previous = None;
+                        has_filename = false;
+                        group_start = true;
                     }
                 }
             }
@@ -919,8 +1199,7 @@ pub fn file_text(dir: &Path, file: &str, rev: Option<&str>) -> Result<String, St
     repo_file(dir, file)?;
     let source = rev.filter(|rev| !rev.is_empty()).unwrap_or(WORKDIR);
     let bytes = preview_contents(dir, source, file, COPY_CONTENTS_MAX)
-        .map_err(|_| "This file is too large to copy.".to_string())?
-        .ok_or_else(|| "Could not read this file. It may have been moved or removed.".to_string())?;
+        .checked("Could not read this file. It may have been moved or removed.", "This file is too large to copy.")?;
     if is_binary(&bytes) {
         return Err("This is a binary file, so it can't be copied as text.".into());
     }
@@ -987,7 +1266,7 @@ mod preview_tests {
         assert!(preview.too_large);
         assert!(preview.new.is_none());
         assert!(!preview.editable);
-        assert!(preview_contents(dir.path(), WORKDIR, "large.txt", LARGE_PREVIEW_MAX).unwrap().is_some());
+        assert!(matches!(preview_contents(dir.path(), WORKDIR, "large.txt", LARGE_PREVIEW_MAX), PreviewBytes::Ready(_)));
         file.set_len(LARGE_PREVIEW_MAX as u64 + 1).unwrap();
         assert!(versions_with_limit(dir.path(), &src, "large.txt", None, true, true).too_large);
         std::fs::write(&path, "small file").unwrap();
@@ -1002,8 +1281,8 @@ mod preview_tests {
         assert!(run(dir.path(), &["init"]).ok);
         std::fs::write(dir.path().join("large.txt"), vec![b'x'; PREVIEW_MAX + 1]).unwrap();
         assert!(run(dir.path(), &["add", "large.txt"]).ok);
-        assert!(preview_contents(dir.path(), ":", "large.txt", PREVIEW_MAX).is_err());
-        assert_eq!(preview_contents(dir.path(), ":", "large.txt", LARGE_PREVIEW_MAX).unwrap().unwrap().len(), PREVIEW_MAX + 1);
+        assert!(matches!(preview_contents(dir.path(), ":", "large.txt", PREVIEW_MAX), PreviewBytes::TooLarge(size) if size == PREVIEW_MAX as u64 + 1));
+        assert_eq!(preview_contents(dir.path(), ":", "large.txt", LARGE_PREVIEW_MAX).size(), Some(PREVIEW_MAX as u64 + 1));
     }
 }
 

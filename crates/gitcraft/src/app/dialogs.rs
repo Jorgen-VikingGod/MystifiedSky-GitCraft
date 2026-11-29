@@ -5,7 +5,7 @@
 
 use super::icons::{self, Icon};
 use super::theme::{ACCENT, p};
-use super::widgets::{self, Kind, REMOVED};
+use super::widgets::{self, Kind, REMOVED, Tip};
 use super::App;
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
@@ -50,6 +50,7 @@ pub enum FieldKind {
     Select(Vec<(String, String)>),
     /// A folder path with a Browse button.
     Folder,
+    Destination { suggest_from_url: bool },
     /// Text shown as is.
     Note,
 }
@@ -115,6 +116,13 @@ pub enum Body {
     Custom(Box<dyn FnMut(&mut App, &mut Ui) -> bool>),
 }
 
+struct CloneSuggestion {
+    url: String,
+    parent: String,
+    request: u64,
+    folder: Option<Result<String, String>>,
+}
+
 pub struct Dialog {
     /// This dialog among all dialogs shown.
     pub token: u64,
@@ -135,6 +143,7 @@ pub struct Dialog {
     /// Keep the dialog open after a choice (it sets `busy` and closes itself).
     pub stay_open: bool,
     hosted_init: Option<HostedInit>,
+    clone_suggestion: Option<CloneSuggestion>,
     first_frame: bool,
     picked: Option<(std::rc::Rc<dyn Fn(&mut App, usize)>, usize)>,
 }
@@ -145,6 +154,7 @@ struct HostedInit {
     request: u64,
     connecting: bool,
     targets: InitTargets,
+    publish_existing: bool,
 }
 
 #[derive(Default)]
@@ -187,6 +197,7 @@ impl Dialog {
             check: None,
             stay_open: false,
             hosted_init: None,
+            clone_suggestion: None,
             first_frame: true,
             picked: None,
         }
@@ -309,6 +320,8 @@ pub enum Then {
 
 /// What a system file dialog was opened for.
 pub enum Pick {
+    ScanRepositoryFolder,
+    ImportEditorWorkspace,
     /// Fill this field of the open dialog.
     /// A dialog field (the dialog, by its token, and the field).
     Field(u64, String),
@@ -357,6 +370,8 @@ impl App {
 
     fn picked(&mut self, then: Pick, path: String) {
         match then {
+            Pick::ScanRepositoryFolder => self.scan_repository_folder(path),
+            Pick::ImportEditorWorkspace => self.preview_editor_workspace(path),
             // Only into the dialog that asked; one opened since gets nothing.
             Pick::Field(token, key) => {
                 if let Some(d) = self.dialog.as_mut().filter(|d| d.token == token) {
@@ -370,7 +385,7 @@ impl App {
                 Some(root) => super::Msg::Located { tab, path: root.to_string_lossy().into_owned() },
                 None => super::Msg::Toast(false, format!("{path} is not a Git repository")),
             }),
-            Pick::ApplyPatch(tab) => self.act(tab, Action::ApplyPatchFile { file: path }),
+            Pick::ApplyPatch(tab) => self.apply_patch_file(tab, path),
             Pick::SavePatch(tab, shas) => self.save_patch_to(tab, shas, path),
             Pick::SaveFilePatch(tab, file, staged, untracked) => self.save_file_patch_to(tab, file, staged, untracked, path),
             Pick::Pref(target) => {
@@ -407,6 +422,7 @@ impl App {
             Field::new("dir", "Where to clone to", FieldKind::Folder).placeholder(if cfg!(windows) { "C:\\Users\\you\\Projects" } else { "~/Projects" }),
             Field::new("url", "URL", FieldKind::Text).placeholder("https://github.com/owner/project.git"),
             Field::new("folder", "Folder name", FieldKind::Text).placeholder("Suggested from the repository URL"),
+            Field::new("cloneFull", "Destination", FieldKind::Destination { suggest_from_url: true }),
             Field::new("submodules", "Initialize submodules", FieldKind::Check),
             Field::new("shallow", "Shallow Clone", FieldKind::Check),
             Field::new("limit", "Limit history by", FieldKind::Select(vec![("depth".into(), "Commit depth".into()), ("since".into(), "Since date".into())])).when("shallow"),
@@ -414,8 +430,8 @@ impl App {
             Field::new("since", "Since date", FieldKind::Text).placeholder("YYYY-MM-DD").help("Commits older than this date will not be cloned.").when("shallow"),
             Field::new("branch", "Branch to clone", FieldKind::Text).placeholder("default branch").help("The default branch is usually main or master, but you can specify a different one.").when("shallow"),
             Field::new("flags", "Custom flags", FieldKind::Text).help("Any additional flags for git clone, entered exactly as on the command line.").when("shallow"),
+            Field::new("blobless", "Blobless clone", FieldKind::Check).help("Fetch file contents as Git needs them."),
             Field::new("sparse", "Sparse Checkout", FieldKind::Check),
-            Field::new("blobless", "Blobless clone", FieldKind::Check).help("Fetches trees and commits without file contents at first, reducing clone size. Contents are fetched when needed.").when("sparse"),
             Field::new("paths", "Paths to include", FieldKind::Multiline(5)).placeholder("e.g.\nsrc/\ndocs/\nREADME.md").help("One path per line. Only these paths are checked out; with none, only the files in the top folder.").when("sparse"),
         ];
         let mut sources: Vec<(String, String, bool)> = vec![("url".into(), "Clone with URL".into(), true)];
@@ -431,6 +447,10 @@ impl App {
                 if v.text("url").trim().is_empty() || v.text("dir").trim().is_empty() {
                     return Some(String::new());
                 }
+                let folder = v.text("folder");
+                if !folder.trim().is_empty() && !gitcraft_core::session::valid_clone_folder(folder.trim()) {
+                    return Some("Enter a single folder name inside the selected directory.".into());
+                }
                 if v.flag("shallow") && v.text("limit") == "since" {
                     let since = v.text("since");
                     let valid = chrono::NaiveDate::parse_from_str(since.trim(), "%Y-%m-%d").ok();
@@ -440,9 +460,12 @@ impl App {
                         _ => None,
                     };
                 }
+                if v.flag("shallow") && !v.text("depth").trim().parse::<u32>().is_ok_and(|depth| depth > 0) {
+                    return Some("Enter a commit depth of at least 1.".into());
+                }
                 None
             })
-            .retry_choice("Clone the repo!", Kind::Primary, |app, v| app.start_clone(v));
+            .retry_choice("Clone Repository", Kind::Primary, |app, v| app.start_clone(v));
         d.sidebar = Some((sources, "url".into()));
         d.stay_open = true;
         self.dialog = Some(d);
@@ -459,7 +482,7 @@ impl App {
             custom_flags: shallow.then(|| v.text("flags").trim().to_owned()).filter(|b| !b.is_empty()),
             sparse: Some(sparse),
             sparse_paths: sparse.then(|| v.text("paths").lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()),
-            blobless: Some(sparse && v.flag("blobless")),
+            blobless: Some(v.flag("blobless")),
             folder_name: Some(v.text("folder").trim().to_owned()).filter(|f| !f.is_empty()),
             initialize_submodules: Some(v.flag("submodules")),
         };
@@ -515,7 +538,7 @@ impl App {
         let fields = vec![
             Field::new("name", "Name", FieldKind::Text).placeholder("my-project"),
             Field::new("dir", "Initialize in", FieldKind::Folder),
-            Field::new("full", "Full path", FieldKind::Note),
+            Field::new("full", "Full path", FieldKind::Destination { suggest_from_url: false }),
             Field::new("branch", "Default branch name", FieldKind::Text).placeholder("main"),
             Field::new("ignore", ".gitignore Template (optional)", FieldKind::Select(templates)),
             Field::new("license", "License (optional)", FieldKind::Select(vec![(String::new(), "Select...".into()), ("MIT".into(), "MIT".into())])),
@@ -570,9 +593,152 @@ impl App {
         self.dialog = Some(d);
     }
 
+    pub(crate) fn remote_dialog(&mut self, tab: u64) {
+        let Some(view) = self.repo(tab).and_then(|repo| repo.view.as_ref()) else { return };
+        let path = view.path.clone();
+        let name = view.name.clone();
+        let branch = view.data.head_branch.clone();
+        let head = view.data.head_sha.clone();
+        let remotes = view.data.remotes.clone();
+        let default_remote = if remotes.iter().any(|name| name == "origin") { "publish" } else { "origin" };
+        let fields = vec![
+            Field::new("name", "Remote name", FieldKind::Text),
+            Field::new("url", "Remote URL", FieldKind::Text).placeholder("https://service.example/owner/project.git"),
+        ];
+        let mut sources = vec![("local".into(), "Existing URL".into(), true)];
+        sources.extend(SERVICE_SOURCES.iter().map(|(id, label)| (id.to_string(), label.to_string(), true)));
+        let allow_publish = branch.is_some();
+        let mut dialog = Dialog::new("Add a remote", Body::Form { intro: String::new(), fields, grid: true })
+            .width(760.0)
+            .text_value("name", default_remote)
+            .text_value("repository", &name)
+            .checked(move |values| {
+                let remote = values.text("name");
+                if remote.trim().is_empty() {
+                    return Some(String::new());
+                }
+                if remotes.iter().any(|name| name == remote.trim()) {
+                    return Some("Choose a remote name that is unused in this repository.".into());
+                }
+                if values.flag("publishExisting") {
+                    if !allow_publish {
+                        return Some("Check out a local branch before publishing.".into());
+                    }
+                    values.text("repository").trim().is_empty().then(String::new)
+                } else {
+                    values.text("url").trim().is_empty().then(String::new)
+                }
+            })
+            .retry_choice("Attach Remote", Kind::Primary, move |app, values| {
+                let Some(dialog) = app.dialog.as_ref() else { return };
+                if dialog.blocked().is_some() {
+                    return;
+                }
+                let Some((_, source)) = dialog.sidebar.as_ref() else { return };
+                let remote = values.text("name").trim().to_owned();
+                if source == "local" {
+                    app.act_from_ref_dialog(tab, Action::AddRemote { name: remote, url: values.text("url").trim().to_owned() });
+                    return;
+                }
+                let Some(branch) = &branch else { return };
+                let target = values.text("owner");
+                let Some(destination) = dialog.hosted_init.as_ref().and_then(HostedInit::ready)
+                    .and_then(|targets| targets.iter().find(|entry| entry.id == target))
+                else { return };
+                let request = publishing::PublishRequest {
+                    service: source.clone(),
+                    target,
+                    name: values.text("repository").trim().to_owned(),
+                    description: if publishing::supports_description(source) { values.text("description").trim().to_owned() } else { String::new() },
+                    visibility: values.text("visibility"),
+                    remote,
+                    branch: branch.clone(),
+                    head: head.clone(),
+                };
+                app.review_existing_publish(tab, &path, request, destination.label.clone());
+            });
+        dialog.sidebar = Some((sources, "local".into()));
+        dialog.hosted_init = Some(HostedInit { source: "local".into(), publish_existing: true, ..Default::default() });
+        dialog.stay_open = true;
+        self.dialog = Some(dialog);
+    }
+
+    fn review_existing_publish(&mut self, tab: u64, path: &str, request: publishing::PublishRequest, destination: String) {
+        let previous = self.dialog.take();
+        let visibility = publishing::visibility_options(&request.service, &request.target)
+            .iter().find(|(id, _)| *id == request.visibility).map_or(request.visibility.as_str(), |(_, name)| *name);
+        let reference = format!("refs/heads/{}", request.branch);
+        let push = if request.head.is_empty() {
+            format!("Branch  {reference}\nInitial push will be available after the first commit.")
+        } else {
+            format!("Local branch  {reference}\nCommit  {}\nDestination branch  {reference}", request.head)
+        };
+        let provider = hosting::label(&request.service);
+        let summary = format!(
+            "Service  {provider}\nDestination  {destination}\nRepository  {}\nVisibility  {visibility}\nLocal remote name  {}\n\n{push}",
+            request.name, request.remote,
+        );
+        let path = path.to_owned();
+        let label = if request.head.is_empty() { "Create and Attach" } else { "Create and Push" };
+        let mut dialog = Dialog::new("Review hosted publishing", Body::Info(summary)).width(590.0)
+            .choice("Back", Kind::Default, move |app, _| app.dialog = previous)
+            .retry_choice(label, Kind::Primary, move |app, values| {
+                let Some(dialog) = app.dialog.as_mut() else { return };
+                let saved_url = values.text("createdUrl");
+                dialog.error = None;
+                dialog.busy = Some(if saved_url.is_empty() { "Creating repository…" } else { "Connecting remote…" }.into());
+                let token = dialog.token;
+                let engine = app.engine.clone();
+                let request = request.clone();
+                let path = path.clone();
+                app.spawn(move || {
+                    let root = std::path::Path::new(&path);
+                    let result = if saved_url.is_empty() {
+                        publishing::publish(root, &request, &engine.jobs)
+                    } else {
+                        Ok(publishing::resume(root, &request, &saved_url, &engine.jobs))
+                    };
+                    super::Msg::Apply(Box::new(move |app| app.existing_publish_finished(tab, token, result)))
+                });
+            });
+        dialog.stay_open = true;
+        self.dialog = Some(dialog);
+    }
+
+    fn existing_publish_finished(&mut self, tab: u64, token: u64, result: Result<publishing::PublishResult, String>) {
+        if result.is_ok() {
+            self.load_repo(tab);
+        }
+        let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.token == token) else { return };
+        dialog.busy = None;
+        match result {
+            Err(error) => dialog.error = Some(error),
+            Ok(result) if result.error.is_some() => {
+                dialog.error = result.error;
+                dialog.values.0.insert("createdUrl".into(), Value::Text(result.url));
+                dialog.choices.retain(|choice| choice.label != "Back");
+                if let Some(retry) = dialog.choices.first_mut() {
+                    retry.label = "Retry Connection and Push".into();
+                }
+                dialog.cancel = Some("Close".into());
+            }
+            Ok(result) => {
+                self.dialog = None;
+                self.toast(true, if result.pushed { "Repository created and branch pushed" } else { "Repository created and remote attached" });
+            }
+        }
+    }
+
     fn update_init_source(&mut self, dialog: &mut Dialog) {
         let Some(init) = &mut dialog.hosted_init else { return };
         let Some((_, source)) = &dialog.sidebar else { return };
+        if init.publish_existing {
+            let publish = source != "local";
+            dialog.values.0.insert("publishExisting".into(), Value::Flag(publish));
+            if let Some(choice) = dialog.choices.first_mut() {
+                choice.label = if publish { "Review Publishing" } else { "Attach Remote" }.into();
+            }
+        }
         if init.source != *source {
             init.source = source.clone();
             init.reload();
@@ -668,8 +834,18 @@ impl App {
         let mut browse: Option<(String, String)> = None;
         let mut connect = None;
         let mut reload_targets = false;
+        let popup_was_open = egui::Popup::is_any_open(ctx);
+        let shade_id = egui::Id::NULL.with("dialog_shade");
+        let dialog_id = egui::Id::NULL.with("dialog");
+        let shade_layer = egui::LayerId::new(egui::Order::Foreground, shade_id);
+        let dialog_layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
+        if dialog.first_frame {
+            ctx.move_to_top(shade_layer);
+        }
+        // Select menus share the foreground order and must be able to sit above the form.
+        ctx.set_sublayer(shade_layer, dialog_layer);
         // The dimmed window behind; a click on it closes the dialog.
-        egui::Area::new(egui::Id::NULL.with("dialog_shade")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        egui::Area::new(shade_id).order(shade_layer.order).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(128));
             if response.clicked() && dialog.busy.is_none() {
@@ -690,7 +866,7 @@ impl App {
         let max_height = if stacked { available_height } else { (screen.height() * 0.75).max(180.0).min(available_height) };
         let token = dialog.token;
         let blocked = dialog.blocked();
-        egui::Area::new(egui::Id::NULL.with("dialog")).order(egui::Order::Tooltip)
+        egui::Area::new(dialog_id).order(dialog_layer.order)
             .fixed_pos(pos2(left, top)).constrain(resizable_height.is_none()).show(ctx, |ui| {
             let frame = egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.12))).corner_radius(CornerRadius::same(6)).shadow(egui::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(110) });
             frame.show(ui, |ui| {
@@ -871,7 +1047,7 @@ impl App {
                 }
             });
         });
-        if !resuming && dialog.busy.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !resuming && !popup_was_open && dialog.busy.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
         if dialog.first_frame {
@@ -923,7 +1099,38 @@ impl App {
             return;
         }
         self.update_init_source(&mut dialog);
+        self.update_clone_suggestion(&mut dialog);
         self.dialog = Some(dialog);
+    }
+
+    fn update_clone_suggestion(&mut self, dialog: &mut Dialog) {
+        if !matches!(&dialog.body, Body::Form { fields, .. } if fields.iter().any(|field|
+            matches!(field.kind, FieldKind::Destination { suggest_from_url: true })))
+        {
+            return;
+        }
+        let url = dialog.values.text("url").trim().to_owned();
+        let parent = dialog.values.text("dir");
+        if url.is_empty() || parent.trim().is_empty() || !dialog.values.text("folder").trim().is_empty() {
+            dialog.clone_suggestion = None;
+            return;
+        }
+        if dialog.clone_suggestion.as_ref().is_some_and(|current| current.url == url && current.parent == parent) {
+            return;
+        }
+        let token = dialog.token;
+        let request = super::unique_id();
+        dialog.clone_suggestion = Some(CloneSuggestion { url: url.clone(), parent: parent.clone(), request, folder: None });
+        self.spawn(move || {
+            let folder = gitcraft_core::session::suggest_clone_folder(&url, &parent);
+            super::Msg::Apply(Box::new(move |app| {
+                if let Some(suggestion) = app.dialog.as_mut().filter(|dialog| dialog.token == token)
+                    .and_then(|dialog| dialog.clone_suggestion.as_mut()).filter(|suggestion| suggestion.request == request)
+                {
+                    suggestion.folder = Some(folder);
+                }
+            }))
+        });
     }
 }
 
@@ -1037,6 +1244,17 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
             }
             let grid = *grid && ui.available_width() >= 420.0;
             let mut fields = fields.clone();
+            if let Some(init) = dialog.hosted_init.as_ref().filter(|init| init.publish_existing) {
+                let text = if init.source == "local" {
+                    "Attach an existing repository"
+                } else {
+                    fields.retain(|field| field.key != "url");
+                    fields.insert(0, Field::new("repository", "Repository name", FieldKind::Text));
+                    "Create a hosted repository"
+                };
+                ui.label(RichText::new(text).size(15.0).color(c.white(1.0)));
+                ui.add_space(12.0);
+            }
             if let Some(init) = &dialog.hosted_init
                 && let Some(targets) = init.ready()
                 && dialog.sidebar.as_ref().is_some_and(|(_, source)| *source == init.source)
@@ -1069,7 +1287,6 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                 if (f.key == "depth" && dialog.values.text("limit") == "since") || (f.key == "since" && dialog.values.text("limit") != "since") {
                     continue;
                 }
-                let indent = if grid && f.when.is_some() { 142.0 + 12.0 } else { 0.0 };
                 let mut submit = false;
                 let mut row = |ui: &mut Ui, values: &mut Values| {
                     let width = ui.available_width();
@@ -1091,6 +1308,9 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                                     .align(Align2::LEFT_CENTER)
                                     .desired_width(rect.width() - 16.0);
                                 let r = ui.put(rect.shrink2(vec2(8.0, 0.0)), edit);
+                                if matches!(f.kind, FieldKind::Folder) && !text.is_empty() {
+                                    r.clone().tip(&text);
+                                }
                                 if !focus_done {
                                     r.request_focus();
                                     focus_done = true;
@@ -1131,21 +1351,46 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                             }
                             values.0.insert(f.key.clone(), Value::Text(current));
                         }
-                        FieldKind::Note => {
+                        FieldKind::Destination { suggest_from_url } => {
                             let dir = values.text("dir");
-                            let sep = if cfg!(windows) { '\\' } else { '/' };
-                            let text = format!("{}{sep}{}", dir.trim_end_matches(['/', '\\']), values.text("name").trim());
-                            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(c.fg2)).wrap());
+                            let folder = if *suggest_from_url {
+                                let typed = values.text("folder");
+                                if typed.trim().is_empty() {
+                                    let url = values.text("url");
+                                    if url.trim().is_empty() || dir.trim().is_empty() {
+                                        Ok(String::new())
+                                    } else {
+                                        dialog.clone_suggestion.as_ref()
+                                            .filter(|suggestion| suggestion.url == url.trim() && suggestion.parent == dir)
+                                            .and_then(|suggestion| suggestion.folder.clone())
+                                            .unwrap_or_else(|| Err("Checking destination...".into()))
+                                    }
+                                } else {
+                                    Ok(typed.trim().to_owned())
+                                }
+                            } else {
+                                Ok(values.text("name").trim().to_owned())
+                            };
+                            let text = folder.map(|folder| std::path::Path::new(&dir).join(folder).to_string_lossy().into_owned())
+                                .unwrap_or_else(|error| error);
+                            let display = if dir.trim().is_empty() { "Choose a parent folder" } else { &text };
+                            let galley = widgets::fit_path(ui, display, FontId::proportional(12.5), c.fg2, width);
+                            let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+                            ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, c.fg2);
+                            response.tip(display);
                         }
+                        FieldKind::Note => {}
                     }
-                    if !f.help.is_empty() {
+                    if f.key == "depth" && !values.text("depth").trim().parse::<u32>().is_ok_and(|depth| depth > 0) {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("Enter a commit depth of at least 1.").size(11.0).color(REMOVED));
+                    } else if !f.help.is_empty() {
                         ui.add_space(2.0);
                         ui.label(RichText::new(&f.help).size(11.0).color(c.fg3));
                     }
                 };
                 if grid {
                     ui.horizontal_top(|ui| {
-                        ui.add_space(indent);
                         let (label_rect, _) = ui.allocate_exact_size(vec2(130.0, 32.0), Sense::hover());
                         let galley = ui.painter().layout(f.label.clone(), FontId::proportional(12.5), c.fg, 130.0);
                         ui.painter().galley(pos2(label_rect.right() - galley.size().x, label_rect.center().y - galley.size().y / 2.0), galley, c.fg);
@@ -1170,6 +1415,43 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
 }
 
 #[test]
+fn headless_repository_dialog_keeps_select_options_above_the_form() {
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    app.dialog = Some(Dialog::form(
+        "Clone", vec![Field::new("limit", "Limit history by", FieldKind::Select(vec![
+            ("depth".into(), "Commit depth".into()), ("since".into(), "Since date".into()),
+        ]))], "Clone Repository", |_, _| {},
+    ).text_value("limit", "depth"));
+    let render = |app: &mut App, events| {
+        let mut output = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 500.0))), events,
+            ..Default::default()
+        }, |_| app.draw_dialog(&ctx));
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let position = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+        shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("choice is painted")
+    };
+    let mouse = |pos, pressed| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+    };
+    render(&mut app, vec![]);
+    let options = position(&render(&mut app, vec![]), "Commit depth");
+    render(&mut app, vec![egui::Event::PointerMoved(options), mouse(options, true)]);
+    render(&mut app, vec![mouse(options, false)]);
+    let since = position(&render(&mut app, vec![]), "Since date");
+    render(&mut app, vec![egui::Event::PointerMoved(since), mouse(since, true)]);
+    render(&mut app, vec![mouse(since, false)]);
+    assert_eq!(app.dialog.as_ref().unwrap().values.text("limit"), "since");
+}
+
+#[test]
 fn headless_repository_dialogs_keep_the_form_beside_the_sidebar() {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1179,7 +1461,7 @@ fn headless_repository_dialogs_keep_the_form_beside_the_sidebar() {
     for size in [vec2(1920.0, 1033.0), vec2(760.0, 520.0), vec2(390.0, 410.0)] {
         for (init, source, intro, submit) in [
             (true, "Local Only", "Initialize a Repo", "Create Repository"),
-            (false, "Clone with URL", "Clone a Repo", "Clone the repo!"),
+            (false, "Clone with URL", "Clone a Repo", "Clone Repository"),
         ] {
             if init { app.init_dialog(); } else { app.clone_dialog("https://example.invalid/project.git"); }
             if !init {
@@ -1257,6 +1539,61 @@ fn headless_hosted_create_prompts_for_connection_and_requires_a_destination() {
     dialog.values.0.insert("owner".into(), Value::Text("org:team".into()));
     assert_eq!(dialog.values.text("visibility"), "private");
     assert!(dialog.blocked().is_none());
+}
+
+#[test]
+fn hosted_remote_review_pins_the_destination_and_reuses_the_form() {
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx);
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let mut repo = super::repo::RepoTab::new("/fixture");
+    let sha = "a".repeat(40);
+    repo.view = Some(gitcraft_core::session::RepoView {
+        path: "/fixture".into(),
+        name: "sample-project".into(),
+        data: gitcraft_core::git::RepoData {
+            head_branch: Some("feature/demo".into()),
+            head_sha: sha.clone(),
+            remotes: vec!["origin".into()],
+            ..Default::default()
+        },
+        graph: Default::default(),
+        history_cursor: None,
+        undo: Default::default(),
+    });
+    app.repos.insert(1, repo);
+    app.remote_dialog(1);
+    let mut dialog = app.dialog.take().unwrap();
+    assert_eq!(dialog.values.text("name"), "publish");
+    assert!(dialog.blocked().is_some());
+    dialog.sidebar.as_mut().unwrap().1 = "github".into();
+    let hosted = dialog.hosted_init.as_mut().unwrap();
+    hosted.source = "github".into();
+    hosted.request = 1;
+    hosted.targets = InitTargets::Ready(vec![publishing::Target { id: "org:team".into(), label: "Team".into() }]);
+    app.update_init_source(&mut dialog);
+    dialog.values.0.insert("owner".into(), Value::Text("org:team".into()));
+    dialog.values.0.insert("visibility".into(), Value::Text("private".into()));
+    assert!(dialog.blocked().is_none());
+    let submit = dialog.choices[0].again.clone().unwrap();
+    let values = dialog.values.clone();
+    app.dialog = Some(dialog);
+    submit(&mut app, &values);
+
+    let mut review = app.dialog.take().unwrap();
+    let Body::Info(summary) = &review.body else { panic!("expected a read-only publishing review") };
+    assert!(summary.contains("Destination  Team"));
+    assert!(summary.contains("Repository  sample-project"));
+    assert!(summary.contains("Visibility  Private"));
+    assert!(summary.contains("Local branch  refs/heads/feature/demo"));
+    assert!(summary.contains("Destination branch  refs/heads/feature/demo"));
+    assert!(summary.contains(&sha));
+    let back = review.choices.remove(0);
+    (back.then)(&mut app, &Values::default());
+    let dialog = app.dialog.as_ref().unwrap();
+    assert_eq!(dialog.values.text("owner"), "org:team");
+    assert_eq!(dialog.values.text("repository"), "sample-project");
+    assert_eq!(dialog.values.text("name"), "publish");
 }
 
 #[test]

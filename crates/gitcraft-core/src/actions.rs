@@ -203,6 +203,7 @@ pub enum Action {
     PushBranch { branch: String },
     PullBranch { branch: String },
     Stash { message: String },
+    StashTracked { message: String },
     StashKeepIndex { message: String },
     StashUntracked { message: String },
     StashHunk { file: String, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine> },
@@ -217,9 +218,9 @@ pub enum Action {
     Merge { branch: String, #[serde(default)] into: Option<String>, #[serde(default)] changes: CheckoutChanges },
     /// Rebase the checked-out branch, or `branch` after checking it out, onto `onto`.
     Rebase { onto: String, #[serde(default)] branch: Option<String>, #[serde(default)] changes: CheckoutChanges },
-    AbortMerge,
-    Sequencer { operation: String, command: String },
-    AbortRebase,
+    AbortMerge { head: String, merge_head: String },
+    Sequencer { operation: String, command: String, #[serde(default)] expected: Option<git::AbortGuard> },
+    AbortRebase { expected: git::AbortGuard },
     ContinueRebase,
     SkipRebase,
     /// Interactive rebase onto `base` ("--root" for the whole history) with our own todo list.
@@ -253,6 +254,7 @@ pub enum Action {
     WorktreeLock { path: String, message: String },
     WorktreeUnlock { path: String },
     SubmoduleAdd { url: String, path: String },
+    SubmoduleSetUrl { path: String, config_token: String, url: String },
     SubmoduleUpdate { paths: Vec<String> },
     SubmoduleRemove { path: String },
     /// "Clean Up Local Branches": delete local branches and, optionally, their remote branches.
@@ -263,7 +265,7 @@ pub enum Action {
     /// "Compose commits with AI": commit the given groups of files one after another.
     ComposeCommits { commits: Vec<crate::ai::ComposedCommit>, #[serde(default)] source: Option<RecomposeSource> },
     /// Apply a .patch file (mailbox patches become commits).
-    ApplyPatchFile { file: String },
+    ApplyPatchFile { file: String, #[serde(default)] reviewed_digest: Option<[u8; 32]> },
     /// "Stash this file" / "Stash N files": stash only the chosen files.
     StashFiles { paths: Vec<String>, message: String },
     /// "Cherry pick file from stash": copy one file's stashed version into the working folder.
@@ -278,6 +280,9 @@ pub enum Action {
     LfsTrack { pattern: String, #[serde(default)] lockable: bool },
     LfsUntrack { pattern: String },
     LfsPull,
+    LfsFetchObject { file: String, revision: String, oid: String },
+    LfsCheckoutObject { file: String, oid: String },
+    LfsPrune { preview: crate::manage::LfsPrunePreview },
     LfsLock { path: String },
     LfsUnlock { path: String, force: bool },
     /// Add a pattern to .gitignore; `untrack` also removes matching tracked files from the index.
@@ -285,7 +290,11 @@ pub enum Action {
     SparseSet { patterns: Vec<String> },
     SparseDisable,
     GitflowStart { kind: String, name: String },
-    GitflowFinish { kind: String, name: String, keep: bool, tag_message: String },
+    GitflowFinish {
+        kind: String, name: String, keep: bool, tag_message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewed: Option<crate::manage::GitflowFinishPlan>,
+    },
     AddRemote { name: String, url: String },
     /// Stage, unstage or discard one hunk, or some lines of it.
     Patch { file: String, untracked: bool, op: crate::files::PatchOp, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine> },
@@ -325,8 +334,35 @@ pub enum DesktopActionResult {
     /// The worktree is gone even if a subsequent branch deletion failed.
     WorktreeRemoved(ActionResult),
     Performed(ActionResult),
+    StashConflicts { result: ActionResult, recovery: StashRecovery },
+    Rebased { result: ActionResult, review: RebaseReview },
     PushRejected { result: ActionResult, review: PushReview },
     OpenWorktree { path: String, action: Option<Action> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StashRecoveryKind {
+    Pop,
+    Apply,
+    Branch,
+    Pull,
+}
+
+#[derive(Debug)]
+pub struct StashRecovery {
+    pub kind: StashRecoveryKind,
+    pub stash_sha: Option<String>,
+    pub head: String,
+    pub branch: Option<String>,
+    pub paths: Vec<String>,
+    pub stash_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseReview {
+    pub branch: String,
+    pub before: String,
+    pub after: String,
 }
 
 impl Action {
@@ -517,6 +553,34 @@ fn log_output(o: &git::GitOut) -> String {
     }
 }
 
+fn activity_operation(args: &[&str]) -> &'static str {
+    match git::command_args(args).first().copied() {
+        Some("add") => "Stage",
+        Some("am" | "apply") => "Patch",
+        Some("branch") => "Branch",
+        Some("checkout" | "switch") => "Checkout",
+        Some("cherry-pick") => "Cherry-pick",
+        Some("clone" | "init") => "Repository setup",
+        Some("commit") => "Commit",
+        Some("config") => "Configuration",
+        Some("fetch") => "Fetch",
+        Some("lfs") => "Git LFS",
+        Some("merge" | "merge-tree") => "Merge",
+        Some("pull") => "Pull",
+        Some("push") => "Push",
+        Some("rebase") => "Rebase",
+        Some("remote") => "Remote",
+        Some("reset" | "restore" | "clean") => "Working changes",
+        Some("revert") => "Revert",
+        Some("stash") => "Stash",
+        Some("submodule") => "Submodule",
+        Some("tag") => "Tag",
+        Some("worktree") => "Worktree",
+        Some("status" | "rev-parse" | "ls-files" | "for-each-ref" | "log" | "diff" | "show") => "Inspect",
+        _ => "Other",
+    }
+}
+
 impl Engine {
     pub fn log_entries(&self) -> Vec<LogEntry> {
         self.log.lock().unwrap().clone()
@@ -550,10 +614,21 @@ impl Engine {
         }
     }
 
+    fn latest_rewrite(&self, repo: &str) -> Option<RebaseReview> {
+        self.load_undo(repo);
+        let stacks = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
+        match stacks.get(undo_key(repo).as_ref())?.undo.last()? {
+            UndoRec::Rewrite { before, after, branch, .. } => {
+                Some(RebaseReview { branch: branch.clone(), before: before.clone(), after: after.clone() })
+            }
+            _ => None,
+        }
+    }
+
     fn save_undo(&self, repo: &str, snapshot: Stacks) {
         if let Some(store) = &snapshot.store {
             if let Err(error) = store.save(Path::new(repo), &snapshot) {
-                self.record("Save undo history", &git::GitOut::failed(&error));
+                self.record(Some(Path::new(repo)), "Undo", "Save undo history", &git::GitOut::failed(&error));
             }
         }
     }
@@ -580,13 +655,7 @@ impl Engine {
             literal.as_slice()
         } else { args };
         let o = git::run(dir, args);
-        let entry = LogEntry {
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
-            command: format!("git {}", args.join(" ")),
-            ok: o.ok,
-            output: log_output(&o),
-        };
-        self.append_log(entry);
+        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
         o
     }
 
@@ -594,7 +663,7 @@ impl Engine {
     pub fn job(&self, repo: &str, kind: &str, dir: &Path, args: &[&str]) -> git::GitOut {
         let o = self.jobs.run(&format!("{repo}|{kind}"), dir, args);
         let o = if !o.ok && o.stderr.trim().is_empty() { git::GitOut { ok: false, stdout: o.stdout, stderr: "Cancelled".into() } } else { o };
-        self.record(&format!("git {}", args.join(" ")), &o);
+        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
         o
     }
 
@@ -612,8 +681,12 @@ impl Engine {
         self.log_version.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
     }
 
-    fn record(&self, command: &str, o: &git::GitOut) {
-        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: o.ok, output: log_output(o) });
+    fn record(&self, dir: Option<&Path>, operation: &'static str, command: &str, o: &git::GitOut) {
+        self.append_log(LogEntry {
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            command: command.to_owned(), ok: o.ok, output: log_output(o), pull: None,
+            repository: dir.map(|path| path.to_string_lossy().into_owned()), operation,
+        });
     }
 
     fn in_progress(&self, dir: &Path, what: &str) -> bool {
@@ -621,8 +694,8 @@ impl Engine {
         Path::new(&gd).join(what).exists()
     }
 
-    fn log_note(&self, command: &str) {
-        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: true, output: String::new() });
+    fn log_note(&self, dir: Option<&Path>, operation: &'static str, command: &str) {
+        self.record(dir, operation, command, &git::GitOut { ok: true, stdout: String::new(), stderr: String::new() });
     }
 
     fn rev(&self, dir: &Path, r: &str) -> String {
@@ -875,7 +948,7 @@ impl Engine {
 
     /// The desktop can follow a branch to its existing worktree before a checkout can change
     /// or ask about files in the current worktree.
-    pub fn perform_for_desktop(&self, repo: &str, action: Action) -> DesktopActionResult {
+    pub fn perform_for_desktop(&self, repo: &str, mut action: Action) -> DesktopActionResult {
         let dir = Path::new(repo);
         let operation = crate::operation::lock_for(dir);
         let _guard = operation.lock().unwrap_or_else(|e| e.into_inner());
@@ -901,7 +974,52 @@ impl Engine {
         } else {
             None
         };
-        let result = self.perform_locked(repo, action);
+        let rebase = matches!(action, Action::Rebase { .. } | Action::InteractiveRebase { .. } | Action::ContinueRebase | Action::SkipRebase);
+        // A paused rebase has yet to add an undo entry. Only report a rewrite
+        // recorded by this action while we hold the repository operation lock.
+        let previous_rebase = if rebase { self.latest_rewrite(repo) } else { None };
+        let stash_kind = match action {
+            Action::StashPop { .. } => Some(StashRecoveryKind::Pop),
+            Action::StashApply { .. } => Some(StashRecoveryKind::Apply),
+            Action::StashBranch { .. } => Some(StashRecoveryKind::Branch),
+            Action::Pull { .. } => Some(StashRecoveryKind::Pull),
+            _ => None,
+        };
+        let stash_sha = match &mut action {
+            Action::StashPop { index, expected, .. } | Action::StashApply { index, expected, .. }
+            | Action::StashBranch { index, expected, .. } => {
+                if expected.is_none() {
+                    let sha = self.rev(dir, &format!("stash@{{{index}}}"));
+                    if valid_undo_oid(&sha) {
+                        *expected = Some(sha);
+                    }
+                }
+                expected.clone()
+            }
+            _ => None,
+        };
+        let mut autostash = None;
+        let result = self.perform_locked_with_autostash(repo, action, &mut autostash);
+        let conflict = stash_kind.filter(|_| result.needs_stash_resolution()).and_then(|kind| {
+            git::try_status(dir).ok().filter(|status| status.conflicted).map(|status| (kind, status))
+        });
+        if let Some((kind, status)) = conflict {
+            let paths = status.unstaged.into_iter().filter(|file| file.status == 'U').map(|file| file.path).collect();
+            let stash_sha = stash_sha.or(autostash);
+            let stash_paths = stash_sha.as_ref().and_then(|sha| {
+                let shown = self.git(dir, &["stash", "show", "--include-untracked", "--name-only", "-z", sha]);
+                shown.ok.then(|| shown.stdout.split_terminator('\0').map(str::to_owned).collect())
+            }).unwrap_or_default();
+            let branch_ref = self.branch_ref(dir);
+            let branch = branch_ref.strip_prefix("refs/heads/").map(str::to_owned);
+            let recovery = StashRecovery { kind, stash_sha, head: self.rev(dir, "HEAD"), branch, paths, stash_paths };
+            return DesktopActionResult::StashConflicts { result, recovery };
+        }
+        if result.ok && rebase {
+            if let Some(review) = self.latest_rewrite(repo).filter(|review| review.before != review.after && previous_rebase.as_ref() != Some(review)) {
+                return DesktopActionResult::Rebased { result, review };
+            }
+        }
         // A worktree can be added by another process while the checkout is in progress.
         if !result.ok {
             if let Some(review) = push.and_then(|target| rejected_push_review(dir, target, &result.message)) {
@@ -914,7 +1032,7 @@ impl Engine {
         DesktopActionResult::Performed(result)
     }
 
-    fn checkout_worktree(&self, dir: &Path, action: &Action) -> Option<String> {
+    pub fn checkout_worktree(&self, dir: &Path, action: &Action) -> Option<String> {
         let (branch, remote) = match action {
             Action::Checkout { target, branch, .. } => {
                 if !branch && valid_undo_oid(target) { return None; }
@@ -932,7 +1050,7 @@ impl Engine {
         };
         let worktrees = git::try_worktrees(dir).ok()?;
         let target_branch = format!("refs/heads/{branch}");
-        if !worktrees.iter().any(|w| w.branch == branch) || self.branch_ref(dir) == target_branch {
+        if !worktrees.iter().any(|w| !w.prunable && w.has_branch(branch)) || self.branch_ref(dir) == target_branch {
             return None;
         }
         if let Some(remote) = remote {
@@ -946,14 +1064,18 @@ impl Engine {
             out.ok.then(|| Path::new(out.stdout.trim()).canonicalize().ok()).flatten()
         };
         let common = common_dir(dir)?;
-        worktrees.into_iter().filter(|w| w.branch == branch).find_map(|worktree| {
+        worktrees.into_iter().filter(|w| !w.prunable && w.has_branch(branch)).find_map(|worktree| {
             let path = Path::new(&worktree.path);
             (path.join(".git").exists() && common_dir(path).as_ref() == Some(&common)
                 && self.branch_ref(path) == target_branch).then_some(worktree.path)
         })
     }
 
-    fn perform_locked(&self, repo: &str, mut action: Action) -> ActionResult {
+    fn perform_locked(&self, repo: &str, action: Action) -> ActionResult {
+        self.perform_locked_with_autostash(repo, action, &mut None)
+    }
+
+    fn perform_locked_with_autostash(&self, repo: &str, mut action: Action, retained_autostash: &mut Option<String>) -> ActionResult {
         let dir = Path::new(repo);
         let done = |o: git::GitOut, msg: &str| -> ActionResult {
             if o.ok {
@@ -977,7 +1099,6 @@ impl Engine {
             _ => {},
         }
         if matches!(&action, Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. } | Action::CherryPick { .. } | Action::CherryPickMany { .. } | Action::InteractiveRebase { .. }) { crate::prefs::begin_orig_cleanup(dir); }
-        if matches!(&action, Action::AbortMerge | Action::AbortRebase) { crate::prefs::cancel_orig_cleanup(dir); }
         let deleting_tag = matches!(&action, Action::DeleteRemoteTag { .. });
         match action {
             Action::Stage { paths } => {
@@ -1163,7 +1284,8 @@ impl Engine {
                 if let Err(error) = validate_ref_name(dir, "tag", &name) { return done(git::GitOut::failed(&error), ""); }
                 let at = at.unwrap_or_else(|| "HEAD".into());
                 let o = match message.as_deref().filter(|m| !m.trim().is_empty()) {
-                    Some(m) => self.git(dir, &["tag", "-a", "-m", m, "--", &name, &at]),
+                    // A message implies annotation. Explicit -a would override tag.forceSignAnnotated.
+                    Some(m) => self.git(dir, &["tag", "-m", m, "--", &name, &at]),
                     None => self.git(dir, &["tag", "--", &name, &at]),
                 };
                 if o.ok {
@@ -1224,13 +1346,21 @@ impl Engine {
                     std::iter::once("pull").chain(opts).map(str::to_owned).collect()
                 };
                 let out = self.job(repo, "pull", dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
-                if out.ok && !before.is_empty() && self.branch_ref(dir) == branch {
-                    let after = self.rev(dir, "HEAD");
-                    if after != before && !after.is_empty() { self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: "pull (local branch)".into(), protect_index: false }); }
-                }
+                let after = self.rev(dir, "HEAD");
+                let conflicted = self.has_unmerged_files(dir);
                 // Git can exit successfully after integrating the upstream even when restoring
                 // its automatic stash leaves unmerged entries in the worktree.
-                if out.ok && self.has_unmerged_files(dir) {
+                if out.ok && conflicted {
+                    *retained_autostash = self.pull_autostash(dir, &out);
+                }
+                self.record_pull_activity(&out, &before, git::PullLogLink {
+                    repo: repo.into(), branch: branch.trim_start_matches("refs/heads/").into(),
+                    head: after.clone(), conflicted, stash: retained_autostash.clone(),
+                });
+                if out.ok && !before.is_empty() && self.branch_ref(dir) == branch {
+                    if after != before && !after.is_empty() { self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: "pull (local branch)".into(), protect_index: false }); }
+                }
+                if out.ok && conflicted {
                     return ActionResult { ok: false, message: format!("{PULL_STASH_CONFLICTS} {STASH_CONFLICTS}") };
                 }
                 done(out, message)
@@ -1245,7 +1375,7 @@ impl Engine {
                     // Push the reviewed object and URL even if an external process changes HEAD/config
                     // after validation. An explicit remote lease also protects the final network race.
                     let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                    self.record(&format!("git push --force-with-lease {} {}",review.remote,review.remote_ref),&out);
+                    self.record(Some(dir), "Push", &format!("git push --force-with-lease {} {}",review.remote,review.remote_ref), &out);
                     return done(out,"Pushed the reviewed commit");
                 }
                 let branch = git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim().strip_prefix("refs/heads/").unwrap_or_default().to_string();
@@ -1326,12 +1456,13 @@ impl Engine {
                 }
                 self.perform_locked(repo, Action::FastForward { branch, to: upstream.into() })
             }
-            Action::Stash { ref message } | Action::StashKeepIndex { ref message } | Action::StashUntracked { ref message } => {
+            Action::Stash { ref message } | Action::StashTracked { ref message } | Action::StashKeepIndex { ref message } | Action::StashUntracked { ref message } => {
                 if let Err(error) = self.check_stash_allowed(dir) { return done(error, ""); }
                 let branch = git::run(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim().to_string();
                 let msg = stash_message(message, &branch);
                 let o = match action {
                     Action::StashKeepIndex { .. } => self.git(dir, &["stash", "push", "--include-untracked", "--keep-index", "-m", &msg]),
+                    Action::StashTracked { .. } => self.git(dir, &["stash", "push", "-m", &msg]),
                     Action::StashUntracked { .. } => crate::files::stash_untracked(dir, &msg),
                     _ => self.git(dir, &["stash", "push", "--include-untracked", "-m", &msg]),
                 };
@@ -1364,7 +1495,16 @@ impl Engine {
                 }
                 done(out, &format!("Created {name} from stash"))
             }
-            Action::StashDrop { index, .. } => done(self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]), "Deleted stash"),
+            Action::StashDrop { index, .. } => {
+                let unmerged = git::run(dir, &["ls-files", "--unmerged", "-z"]);
+                if !unmerged.ok {
+                    return ActionResult { ok: false, message: unmerged.message() };
+                }
+                if !unmerged.stdout.is_empty() {
+                    return ActionResult { ok: false, message: "Resolve the unmerged files before deleting the stash.".into() };
+                }
+                done(self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]), "Deleted stash")
+            }
             Action::CherryPick { sha, mainline } => self.apply_commit(dir, &sha, mainline, false),
             Action::Revert { sha, mainline } => self.apply_commit(dir, &sha, mainline, true),
             Action::Reset { sha, mode } => {
@@ -1402,18 +1542,42 @@ impl Engine {
                 let result = done(o, &format!("Rebased onto {}", ref_name(&onto)));
                 Self::with_checkout_notice(result, notice)
             }
-            Action::AbortMerge => done(self.git(dir, &["merge", "--abort"]), "Merge aborted"),
-            Action::Sequencer { operation, command } => {
+            Action::AbortMerge { head, merge_head } => {
+                let git_dir = git::run(dir, &["rev-parse", "--git-dir"]);
+                let current = git::run(dir, &["rev-parse", "HEAD"]);
+                if !git_dir.ok || !current.ok || current.stdout.trim() != head
+                    || git::read_merge_head(&dir.join(git_dir.stdout.trim())).as_deref() != Some(merge_head.as_str())
+                {
+                    return ActionResult { ok: false, message: "The Git operation changed. Review the current state before aborting.".into() };
+                }
+                crate::prefs::cancel_orig_cleanup(dir);
+                self.abort_result(dir, self.git(dir, &["merge", "--abort"]), "Merge aborted")
+            }
+            Action::Sequencer { operation, command, expected } => {
                 if !["cherry-pick", "revert", "am"].contains(&operation.as_str()) || !["continue", "skip", "abort"].contains(&command.as_str()) {
                     return done(git::GitOut::failed("Unsupported recovery command."), "");
+                }
+                if command == "abort" {
+                    let state = match operation.as_str() {
+                        "cherry-pick" => "cherry-picking",
+                        "revert" => "reverting",
+                        _ => "applying-mailbox",
+                    };
+                    if !expected.as_ref().is_some_and(|expected| self.matches_abort_guard(dir, state, expected)) {
+                        return done(git::GitOut::failed("The Git operation changed. Review the current state before aborting."), "");
+                    }
                 }
                 let flag = format!("--{command}");
                 done(self.git(dir, &["-c", "core.editor=true", &operation, &flag]), "Git operation updated")
             },
-            Action::AbortRebase => {
+            Action::AbortRebase { expected } => {
+                if !self.matches_abort_guard(dir, "rebasing", &expected) {
+                    return done(git::GitOut::failed("The Git operation changed. Review the current state before aborting."), "");
+                }
+                crate::prefs::cancel_orig_cleanup(dir);
                 let result = self.git(dir, &["rebase", "--abort"]);
                 crate::rewrite::cleanup_replay_files(dir);
-                done(result, "Rebase aborted")
+                self.abort_result(dir, result, "Rebase aborted")
             },
             Action::ContinueRebase | Action::SkipRebase => {
                 let original = crate::rewrite::replay_original(dir);
@@ -1558,19 +1722,25 @@ impl Engine {
                     }
                     name = new_name.trim().to_string();
                 }
-                let o = self.git(dir, &["remote", "set-url", &name, url.trim()]);
-                if !o.ok {
-                    return done(o, "");
+                let url = url.trim();
+                let push_url = push_url.trim();
+                if crate::manage::configured_remote_url(dir, &name, false) != url {
+                    let o = self.git(dir, &["remote", "set-url", "--", &name, url]);
+                    if !o.ok {
+                        return done(o, "");
+                    }
                 }
-                if push_url.trim().is_empty() || push_url.trim() == url.trim() {
+                if crate::manage::configured_remote_url(dir, &name, true) == push_url {
+                    return ActionResult { ok: true, message: "Remote updated".into() };
+                }
+                if push_url.is_empty() {
                     let clear = self.git(dir, &["config", "--local", "--unset-all", &format!("remote.{name}.pushurl")]);
                     // git config exits 5 when the optional key does not exist.
                     if !clear.ok && git::run(dir, &["config", "--get-all", &format!("remote.{name}.pushurl")]).ok {
                         return done(clear, "");
                     }
-                }
-                if !push_url.trim().is_empty() && push_url.trim() != url.trim() {
-                    return done(self.git(dir, &["remote", "set-url", "--push", &name, push_url.trim()]), "Remote updated");
+                } else {
+                    return done(self.git(dir, &["remote", "set-url", "--push", "--", &name, push_url]), "Remote updated");
                 }
                 ActionResult { ok: true, message: "Remote updated".into() }
             }
@@ -1580,7 +1750,9 @@ impl Engine {
                     let start = start.unwrap_or_else(|| "HEAD".into());
                     self.git(dir, &["worktree", "add", "-b", branch.trim(), path.trim(), &start])
                 } else {
-                    self.git(dir, &["worktree", "add", path.trim(), branch.trim()])
+                    let branch = branch.trim();
+                    let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+                    self.git(dir, &["worktree", "add", "--", path.trim(), branch])
                 };
                 done(o, &format!("Worktree created at {}", path.trim()))
             }
@@ -1606,6 +1778,13 @@ impl Engine {
                 let mut a = vec!["submodule", "update", "--init", "--recursive", "--"];
                 a.extend(paths.iter().map(|s| s.as_str()));
                 done(self.git(dir, &a), "Submodules updated")
+            }
+            Action::SubmoduleSetUrl { path, config_token, url } => {
+                let url = url.trim();
+                if let Err(error) = crate::manage::verify_submodule_url_review(dir, &path, &config_token, url) {
+                    return done(git::GitOut::failed(&error), "");
+                }
+                done(self.git(dir, &["submodule", "set-url", "--", &path, url]), "Updated the submodule URL")
             }
             Action::SubmoduleRemove { path } => {
                 let module = dir.join(&path);
@@ -1790,7 +1969,7 @@ impl Engine {
                 if let Err(e) = crate::files::check_hunks_exact(&current, &patch, true) {
                     return ActionResult { ok: false, message: format!("Could not revert the hunk: {e} ({file} has changed since that commit)") };
                 }
-                self.log_note(&format!("git apply --reverse (revert hunk of {file} from {})", &sha[..sha.len().min(7)]));
+                self.log_note(Some(dir), "Patch", &format!("git apply --reverse (revert hunk of {file} from {})", &sha[..sha.len().min(7)]));
                 match crate::files::apply_patch(dir, &patch, false, true) {
                     Ok(()) => {
                         self.push_undo(repo, UndoRec::Patch { patch, cached: false, reverse: true, label: format!("revert hunk in {file}") });
@@ -1800,8 +1979,12 @@ impl Engine {
                 }
             }
             Action::MergeSquash { branch, into, changes } => self.merge_branch(repo, dir, &branch, into.as_deref(), changes, true),
-            Action::ApplyPatchFile { file } => {
-                let o = crate::extras::apply_patch_file(dir, Path::new(&file), &|a: &[&str]| self.git(dir, a));
+            Action::ApplyPatchFile { file, reviewed_digest } => {
+                let run = |a: &[&str]| self.git(dir, a);
+                let o = match reviewed_digest {
+                    Some(digest) => crate::extras::apply_reviewed_patch(dir, Path::new(&file), digest, &run),
+                    None => crate::extras::apply_patch_file(dir, Path::new(&file), &run),
+                };
                 done(o, "Patch applied")
             }
             Action::LfsInstall => done(self.git(dir, &["lfs", "install", "--local"]), "Git LFS enabled for this repository"),
@@ -1813,6 +1996,36 @@ impl Engine {
             }
             Action::LfsUntrack { pattern } => done(self.git(dir, &["lfs", "untrack", pattern.trim()]), &format!("LFS no longer tracks {}", pattern.trim())),
             Action::LfsPull => done(self.git(dir, &["lfs", "pull"]), "LFS files downloaded"),
+            Action::LfsFetchObject { file, revision, oid } => {
+                let result = crate::lfs_preview::fetch(dir, &revision, &file, &oid);
+                let output = match result {
+                    Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
+                    Err(error) => git::GitOut::failed(&error),
+                };
+                self.record(Some(dir), "Git LFS", "Download LFS object", &output);
+                done(output, "LFS object downloaded to the local cache")
+            }
+            Action::LfsCheckoutObject { file, oid } => {
+                let result = crate::lfs_preview::checkout(dir, &file, &oid);
+                let output = match result {
+                    Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
+                    Err(error) => git::GitOut::failed(&error),
+                };
+                self.record(Some(dir), "Git LFS", "Restore LFS file", &output);
+                done(output, "Restored the LFS working file")
+            }
+            Action::LfsPrune { preview } => {
+                match crate::manage::preview_lfs_prune(dir) {
+                    Ok(current) if current == preview && !current.objects.is_empty() => {
+                        if !current.supports_verification {
+                            return ActionResult { ok: false, message: "Cache cleanup requires a remote that supports Git LFS batch verification.".into() };
+                        }
+                    }
+                    Ok(_) => return ActionResult { ok: false, message: "The LFS cache changed. Preview cleanup again before pruning.".into() },
+                    Err(message) => return ActionResult { ok: false, message },
+                }
+                done(self.git(dir, crate::manage::LFS_VERIFY_PRUNE_ARGS), "Git LFS cache cleaned up")
+            }
             Action::LfsLock { path } => done(self.git(dir, &["lfs", "lock", "--", &path]), &format!("Locked {path}")),
             Action::LfsUnlock { path, force } => {
                 let o = if force { self.git(dir, &["lfs", "unlock", "--force", "--", &path]) } else { self.git(dir, &["lfs", "unlock", "--", &path]) };
@@ -1842,7 +2055,16 @@ impl Engine {
             Action::GitflowStart { kind, name } => {
                 done(crate::manage::gitflow_start(dir, &kind, &name, &|a: &[&str]| self.git(dir, a)), &format!("Started {kind}: '{}'", name.trim()))
             }
-            Action::GitflowFinish { kind, name, keep, tag_message } => {
+            Action::GitflowFinish { kind, name, keep, tag_message, reviewed } => {
+                if let Some(expected) = reviewed {
+                    let current = match crate::manage::preview_gitflow_finish(dir, &kind, &name) {
+                        Ok(current) => current,
+                        Err(error) => return done(git::GitOut::failed(&error), ""),
+                    };
+                    if expected != current {
+                        return done(git::GitOut::failed("A branch or tag changed after review. Open the Gitflow finish preview again."), "");
+                    }
+                }
                 done(crate::manage::gitflow_finish(dir, &kind, &name, keep, &tag_message, &|a: &[&str]| self.git(dir, a)), &format!("Finished {kind}: '{name}'"))
             }
             Action::CreateFixup { target } => {
@@ -1868,7 +2090,7 @@ impl Engine {
                 }
                 let before = self.rev(dir, "HEAD");
                 let o = crate::rewrite::interactive_rebase(dir, &expected.base, &items, skip_hooks);
-                self.record(&format!("git rebase -i {base} ({} steps)", items.len()), &o);
+                self.record(Some(dir), "Rebase", &format!("git rebase -i {base} ({} steps)", items.len()), &o);
                 if o.ok && crate::rewrite::edit_stop(dir) {
                     ActionResult { ok: true, message: "Rebase paused. Amend or split the commit, then choose Continue Rebase.".into() }
                 } else if o.ok {
@@ -2017,7 +2239,7 @@ impl Engine {
                         Ok(worktrees) => worktrees,
                         Err(error) => return done(git::GitOut::failed(&error), ""),
                     };
-                    if worktrees.iter().any(|worktree| worktree.branch == branch) {
+                    if worktrees.iter().any(|worktree| worktree.has_branch(&branch)) {
                         return done(git::GitOut::failed(&format!("Open the worktree that has {} checked out before fast-forwarding it.", ref_name(&branch))), "");
                     }
                     if !git::run(dir, &["merge-base", "--is-ancestor", &before, &after]).ok {
@@ -2058,7 +2280,7 @@ impl Engine {
                     crate::files::PatchOp::Unstage => "unstage",
                     crate::files::PatchOp::Discard => "discard",
                 };
-                self.log_note(&format!("git apply ({verb} {what} of {file})"));
+                self.log_note(Some(dir), "Patch", &format!("git apply ({verb} {what} of {file})"));
                 match crate::files::apply_part_checked(dir, &file, untracked, op, hunk, lines.as_deref(), &expected) {
                     Ok((patch, cached, reverse)) => {
                         // Staging is easy to reverse by hand; discards are recorded for Undo.
@@ -2102,7 +2324,7 @@ impl Engine {
         command.env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
         let output = crate::read_jobs::run_bounded(command, None, std::time::Duration::from_secs(30),
             "Auto-fetch timed out. Fetch manually to retry.");
-        self.record(&format!("git {}", args.join(" ")), &output);
+        self.record(Some(dir), "Fetch", &format!("git {}", args.join(" ")), &output);
         // With multiple remotes, a fetch can update refs even if another remote failed.
         let after = read_refs();
         let refs_changed = !before.ok || !after.ok || before.stdout != after.stdout;
@@ -2159,7 +2381,7 @@ impl Engine {
             Err(message) => return (false, ActionResult { ok: false, message }),
         };
         let Some(worktree) = worktrees.iter().skip(1).find(|worktree| {
-            worktree.branch == branch && crate::worktrees::same_path(Path::new(&worktree.path), &dir.join(path))
+            worktree.has_branch(branch) && crate::worktrees::same_path(Path::new(&worktree.path), &dir.join(path))
         }) else {
             let message = "This worktree or its branch changed. Refresh and review the removal again.".into();
             return (false, ActionResult { ok: false, message });
@@ -2193,6 +2415,76 @@ impl Engine {
         unmerged.ok && !unmerged.stdout.is_empty()
     }
 
+    fn matches_abort_guard(&self, dir: &Path, operation: &str, expected: &git::AbortGuard) -> bool {
+        let result = git::run(dir, &["rev-parse", "--git-dir"]);
+        if !result.ok || self.rev(dir, "HEAD") != expected.head {
+            return false;
+        }
+        let git_dir = dir.join(result.stdout.trim());
+        git::state_note(&git_dir).as_deref() == Some(operation)
+            && git::read_abort_token(&git_dir, operation).as_deref() == Some(expected.token.as_str())
+    }
+
+    fn abort_result(&self, dir: &Path, out: git::GitOut, operation: &str) -> ActionResult {
+        if !out.ok {
+            return ActionResult { ok: false, message: out.message() };
+        }
+        let message = match git::try_status(dir) {
+            Ok(status) if status.conflicted => format!("{operation}. Unresolved changes still need attention in Working Changes."),
+            Ok(status) if status.staged.is_empty() && status.unstaged.is_empty() => format!("{operation}. Working tree is clean."),
+            Ok(status) => format!("{operation}. Review Working Changes. {} staged and {} unstaged entries remain.", status.staged.len(), status.unstaged.len()),
+            Err(_) => format!("{operation}. Refresh Working Changes to verify what remains."),
+        };
+        ActionResult { ok: true, message }
+    }
+
+    fn pull_autostash(&self, dir: &Path, out: &git::GitOut) -> Option<String> {
+        let reported = out.stdout.lines().chain(out.stderr.lines())
+            .find_map(|line| line.trim().strip_prefix("Created autostash: "))?;
+        if !(7..=64).contains(&reported.len()) || !reported.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let sha = self.rev(dir, &format!("{reported}^{{commit}}"));
+        let list = self.git(dir, &["stash", "list", "--format=%H"]);
+        (valid_undo_oid(&sha) && list.ok && list.stdout.lines().any(|oid| oid == sha)).then_some(sha)
+    }
+
+    fn record_pull_activity(&self, out: &git::GitOut, before: &str, link: git::PullLogLink) {
+        let lines = || out.stdout.lines().chain(out.stderr.lines()).map(str::trim);
+        let created = lines().any(|line| line.starts_with("Created autostash: "));
+        let applied = lines().any(|line| line.starts_with("Applied autostash."));
+        let mut steps = Vec::new();
+        if created {
+            steps.push("Stash · Git saved the local tracked changes temporarily.");
+        }
+        steps.push(match (out.ok, link.conflicted, before == link.head) {
+            (false, true, _) => "Pull · Integration stopped on conflicts.",
+            (false, false, _) => "Pull · The command stopped. See the Git output below.",
+            (true, _, true) => "Pull · The branch tip stayed the same.",
+            (true, _, false) => "Pull · Updated the checked-out branch.",
+        });
+        if created {
+            steps.push(if link.stash.is_some() {
+                "Reapply · Git hit conflicts and kept a copy in Stashes."
+            } else if out.ok && link.conflicted {
+                "Reapply · Git hit conflicts. Look in Stashes for the retained copy."
+            } else if applied {
+                "Reapply · Git restored the local changes."
+            } else {
+                "Reapply · Git did not report a completed restore."
+            });
+        }
+        self.append_log(LogEntry {
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            command: format!("Pull · {}", link.branch),
+            ok: out.ok && !link.conflicted,
+            output: steps.join("\n"),
+            repository: Some(link.repo.clone()),
+            operation: "Pull",
+            pull: Some(link),
+        });
+    }
+
     fn restore_stash(&self, dir: &Path, action: &str, success: &str, index: usize, without_index: bool) -> ActionResult {
         if self.has_unmerged_files(dir) {
             return ActionResult { ok: false, message: "Resolve the existing conflicts before restoring another stash.".into() };
@@ -2218,6 +2510,11 @@ impl Engine {
             out.message()
         };
         ActionResult { ok: out.ok, message }
+    }
+
+    #[cfg(windows)]
+    pub fn review_discard_locks(&self, repo: &Path) -> Result<(), String> {
+        self.check_discard_locks(repo, None).map_err(|error| error.message())
     }
 
     #[cfg(windows)]
@@ -2589,6 +2886,28 @@ mod tests {
     }
 
     #[test]
+    fn annotated_tag_honors_git_signing_preferences() {
+        let d = temp_repo("tag-signing-preference");
+        let apply = |args: &[&str]| assert!(git::run(&d, args).ok, "{args:?}");
+        apply(&["commit", "--allow-empty", "-qm", "target"]);
+        apply(&["config", "tag.gpgSign", "false"]);
+        apply(&["config", "tag.forceSignAnnotated", "true"]);
+        apply(&["config", "gpg.format", "ssh"]);
+        let missing_key = d.join("missing-fixture-key");
+        apply(&["config", "user.signingkey", missing_key.to_str().unwrap()]);
+        let e = Engine::default();
+        let create = || e.perform(d.to_str().unwrap(), Action::CreateTag {
+            name: "review".into(), at: Some(head(&d)), message: Some("Signed when configured".into()),
+        });
+        assert!(!create().ok);
+        assert!(!git::run(&d, &["show-ref", "--verify", "--quiet", "refs/tags/review"]).ok);
+        apply(&["config", "tag.forceSignAnnotated", "false"]);
+        assert!(create().ok);
+        assert_eq!(git::run(&d, &["cat-file", "-t", "refs/tags/review"]).stdout.trim(), "tag");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn annotated_tag_undo_retains_the_tag_object() {
         let d = temp_repo("tag-audit");
         let repo = d.to_string_lossy().to_string();
@@ -2643,9 +2962,9 @@ mod tests {
     #[test]
     fn every_log_writer_bounds_entries_and_notifies_snapshot_readers() {
         let engine=Engine::default();let output=git::GitOut {ok:false,stdout:String::new(),stderr:"\u{e9}".repeat(50000)};
-        for i in 0..1000 {engine.record(&format!("job {i}"),&output);}
+        for i in 0..1000 {engine.record(None, "Other", &format!("job {i}"), &output);}
         let (version,entries)=engine.log_snapshot(None).unwrap();assert_eq!(entries.len(),500);assert_eq!(entries[0].command,"job 500");assert!(!entries[0].ok);assert!(entries[0].output.len()<=65536+12);assert!(entries[0].output.ends_with("[truncated]"));
-        engine.log_note("hunk operation");let (next,entries)=engine.log_snapshot(Some(version)).unwrap();assert!(next>version);assert_eq!(entries.len(),500);assert_eq!(entries.last().unwrap().command,"hunk operation");
+        engine.log_note(None, "Patch", "hunk operation");let (next,entries)=engine.log_snapshot(Some(version)).unwrap();assert!(next>version);assert_eq!(entries.len(),500);assert_eq!(entries.last().unwrap().command,"hunk operation");
         assert!(engine.log_snapshot(Some(next)).is_none());
         let folder=tempfile::tempdir().unwrap();assert!(engine.git(folder.path(),&["--version"]).ok);assert!(engine.log_snapshot(Some(next)).is_some());assert_eq!(engine.log_entries().len(),500);
     }
@@ -2656,7 +2975,7 @@ mod tests {
         let url="https://audit-user:SYNTHETIC_AUDIT_SECRET@fixture.example/repo.git";
         assert!(engine.git(folder.path(),&["remote","add","origin",url]).ok);
         assert!(engine.job("fixture","config",folder.path(),&["remote","set-url","origin",url]).ok);
-        let error=git::GitOut {ok:false,stdout:String::new(),stderr:format!("failed: {url}")};engine.record(&format!("fetch {url}"),&error);engine.log_note(&format!("note {url}"));
+        let error=git::GitOut {ok:false,stdout:String::new(),stderr:format!("failed: {url}")};engine.record(Some(folder.path()), "Fetch", &format!("fetch {url}"), &error);engine.log_note(None, "Other", &format!("note {url}"));
         for entry in engine.log_entries() {assert!(!entry.command.contains("SYNTHETIC_AUDIT_SECRET"));assert!(!entry.output.contains("SYNTHETIC_AUDIT_SECRET"));}
         assert!(!error.message().contains("SYNTHETIC_AUDIT_SECRET"));
         assert_eq!(git::redact_diagnostic("https://fixture.example/repo.git"),"https://fixture.example/repo.git");
@@ -2692,6 +3011,33 @@ mod tests {
         assert_eq!(git::run(path, &["show", ":mixed.txt"]).stdout.replace("\r\n", "\n"), staged);
         assert_eq!(std::fs::read_to_string(file).unwrap().replace("\r\n", "\n"), worktree);
         assert_eq!(std::fs::read_to_string(path.join("untracked.txt")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn tracked_stash_leaves_untracked_files_and_can_restore_the_index() {
+        let (path, repo, engine) = drop_repo("stash-tracked");
+        let staged = path.join("base.txt");
+        let unstaged = path.join("tracked.txt");
+        fs::write(&unstaged, "original\n").unwrap();
+        assert!(git::run(&path, &["add", "tracked.txt"]).ok);
+        assert!(git::run(&path, &["commit", "-qm", "track another file"]).ok);
+        fs::write(&staged, "staged\n").unwrap();
+        assert!(git::run(&path, &["add", "base.txt"]).ok);
+        fs::write(&unstaged, "unstaged\n").unwrap();
+        fs::write(path.join("new.txt"), "untouched").unwrap();
+
+        let result = engine.perform(&repo, Action::StashTracked { message: "Tracked edits".into() });
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(git::run(&path, &["status", "--porcelain"]).stdout.trim(), "?? new.txt");
+        assert_eq!(fs::read_to_string(path.join("new.txt")).unwrap(), "untouched");
+
+        let result = engine.perform(&repo, Action::StashPop { index: 0, expected: None, without_index: false });
+        assert!(result.ok, "{}", result.message);
+        let status = git::run(&path, &["status", "--porcelain"]).stdout;
+        for entry in ["M  base.txt", " M tracked.txt", "?? new.txt"] {
+            assert!(status.lines().any(|line| line == entry), "{status}");
+        }
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
@@ -3030,10 +3376,16 @@ mod tests {
         g(&["checkout", "-b", "unmerged"]);
         g(&["commit", "--allow-empty", "-m", "feature work"]);
         g(&["checkout", "-b", "current"]);
-        let items = crate::manage::cleanup_list(&dir);
+        use crate::manage::CleanupExclusion;
+        let review = crate::manage::cleanup_review(&dir, false).unwrap();
+        let items = &review.candidates;
         assert!(items.iter().any(|item| item.name == "merged" && item.merged));
         assert!(items.iter().any(|item| item.name == "unmerged" && !item.merged));
         assert!(!items.iter().any(|item| matches!(item.name.as_str(), "main" | "current" | "elsewhere")));
+        assert!(review.excluded.iter().any(|item| matches!(item, CleanupExclusion::DefaultBranch(name) if name == "main")));
+        for name in ["current", "elsewhere"] {
+            assert!(review.excluded.iter().any(|item| matches!(item, CleanupExclusion::CheckedOut { branch, worktree } if branch == name && !worktree.is_empty())));
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -3322,6 +3674,33 @@ mod tests {
 
 
     #[test]
+    fn editing_a_remote_preserves_url_rewrites_and_secondary_push_destinations() {
+        let example = tempfile::tempdir().unwrap();
+        let dir = example.path();
+        let repo = dir.to_str().unwrap();
+        let run = |args: &[&str]| assert!(git::run(dir, args).ok, "{args:?}");
+        run(&["init", "-b", "main"]);
+        run(&["config", "url.https://fetch.example/.insteadOf", "team:"]);
+        run(&["config", "url.ssh://push.example/.pushInsteadOf", "team:"]);
+        run(&["remote", "add", "origin", "team:project"]);
+        let destination = crate::manage::remote_destinations(dir, "origin");
+        assert_eq!(destination.fetch.unwrap(), "https://fetch.example/project");
+        assert_eq!(destination.push.unwrap(), ["ssh://push.example/project"]);
+        let edit = |push: &str| Engine::default().perform(repo, Action::RemoteEdit {
+            name: "origin".into(), new_name: "origin".into(), url: "team:project".into(), push_url: push.into(),
+        });
+        assert!(edit("").ok);
+        assert_eq!(crate::manage::configured_remote_url(dir, "origin", false), "team:project");
+        assert_eq!(crate::manage::remote_destinations(dir, "origin").push.unwrap(), ["ssh://push.example/project"]);
+        assert!(edit("ssh://mirror-one.example/project").ok);
+        run(&["config", "--add", "remote.origin.pushurl", "ssh://mirror-two.example/project"]);
+        assert!(edit("ssh://mirror-one.example/project").ok);
+        assert_eq!(crate::manage::remote_destinations(dir, "origin").push.unwrap(), [
+            "ssh://mirror-one.example/project", "ssh://mirror-two.example/project",
+        ]);
+    }
+
+    #[test]
     fn remotes_worktrees_submodules_cleanup_and_gitflow() {
         let d = temp_repo("manage");
         let repo = d.to_string_lossy().to_string();
@@ -3380,11 +3759,11 @@ mod tests {
         assert!(crate::manage::gitflow_config(&d).initialized);
         assert!(e.perform(&repo, Action::GitflowStart { kind: "feature".into(), name: "login".into() }).ok);
         commit("login.txt", "login");
-        let r = e.perform(&repo, Action::GitflowFinish { kind: "feature".into(), name: "login".into(), keep: false, tag_message: String::new() });
+        let r = e.perform(&repo, Action::GitflowFinish { kind: "feature".into(), name: "login".into(), keep: false, tag_message: String::new(), reviewed: None });
         assert!(r.ok, "{}", r.message);
         assert!(d.join("login.txt").exists());
         assert!(e.perform(&repo, Action::GitflowStart { kind: "release".into(), name: "1.0".into() }).ok);
-        let r = e.perform(&repo, Action::GitflowFinish { kind: "release".into(), name: "1.0".into(), keep: false, tag_message: "Release 1.0".into() });
+        let r = e.perform(&repo, Action::GitflowFinish { kind: "release".into(), name: "1.0".into(), keep: false, tag_message: "Release 1.0".into(), reviewed: None });
         assert!(r.ok, "{}", r.message);
         assert!(git::run(&d, &["rev-parse", "--verify", "-q", "refs/tags/1.0"]).ok);
         assert!(git::run(&d, &["merge-base", "--is-ancestor", "refs/tags/1.0", "main"]).ok);

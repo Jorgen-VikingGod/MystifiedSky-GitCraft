@@ -28,6 +28,9 @@ pub struct AiConfig {
     pub instructions: String,
     pub models: std::collections::HashMap<String, String>,
     pub feature_instructions: std::collections::HashMap<String, String>,
+    pub instruction_presets: std::collections::HashMap<String, std::collections::BTreeMap<String, String>>,
+    pub active_instruction_presets: std::collections::HashMap<String, String>,
+    pub review_commit_message: bool,
 }
 
 impl Default for AiConfig {
@@ -37,6 +40,8 @@ impl Default for AiConfig {
             cli_path: String::new(), cli_config_dir: String::new(),
             default_model: String::new(), response_format: "auto".into(),
             instructions: String::new(), models: Default::default(), feature_instructions: Default::default(),
+            instruction_presets: Default::default(), active_instruction_presets: Default::default(),
+            review_commit_message: false,
         }
     }
 }
@@ -182,7 +187,10 @@ fn system_with_instructions(c: &AiConfig, feature: &str, system: &str) -> String
     let mut system = system.to_string();
     // A connection check shouldn't send saved repository-specific instructions to the provider.
     if feature != "test" {
-        for extra in [c.instructions.trim(), c.feature_instructions.get(feature).map(|s| s.trim()).unwrap_or("")] {
+        let preset = c.active_instruction_presets.get(feature)
+            .and_then(|name| c.instruction_presets.get(feature)?.get(name))
+            .map(|text| text.trim()).unwrap_or_default();
+        for extra in [c.instructions.trim(), c.feature_instructions.get(feature).map(|s| s.trim()).unwrap_or(""), preset] {
             if !extra.is_empty() {
                 system.push_str("\n\nFollow these instructions from the user as well:\n");
                 system.push_str(extra);
@@ -409,7 +417,42 @@ fn commit_context(dir: &Path, sha: Option<&str>, untracked: &str) -> Result<Comm
 #[cfg(test)]
 fn commit_prompt(dir: &Path, sha: Option<&str>, untracked: &str) -> Result<String, String> {
     let context = commit_context(dir, sha, untracked)?;
-    Ok(format!("{}\n\nDiff to describe:\n{}", context.history, context.detail))
+    Ok(detailed_commit_prompt(&context))
+}
+
+fn detailed_commit_prompt(context: &CommitContext) -> String {
+    format!("{}\n\nDiff to describe:\n{}", context.history, context.detail)
+}
+
+fn commit_overview(dir: &Path, context: &CommitContext, untracked: &crate::ai_context::Untracked) -> Result<(usize, String), String> {
+    let args: Vec<_> = context.changes.iter().map(String::as_str).collect();
+    let approved = if context.include_untracked { untracked.files.as_slice() } else { &[] };
+    crate::ai_context::summarize_changes(dir, &args, approved)
+}
+
+fn sampled_commit_prompt(context: &CommitContext, overview: &str) -> String {
+    let mut prompt = format!("Summarize the main themes of this change set. This is a partial view of the changes. Do not infer omitted implementation details.\n\n{overview}\nSelected patch excerpt:\n");
+    crate::ai_context::append_limited(&mut prompt, &context.detail, 8 * 1024);
+    prompt
+}
+
+pub fn preview_commit_request(dir: &Path, untracked: &crate::ai_context::Untracked, config: &AiConfig) -> Result<String, String> {
+    let context = commit_context(dir, None, &untracked.text)?;
+    let prompt = if context.large {
+        let (_, overview) = commit_overview(dir, &context, untracked)?;
+        sampled_commit_prompt(&context, &overview)
+    } else {
+        detailed_commit_prompt(&context)
+    };
+    let model = if ai_cli::Agent::from_provider(&config.provider).is_some() {
+        model_override(config, "commit").unwrap_or("Provider default").to_owned()
+    } else {
+        selected_model(config, "commit")?
+    };
+    Ok(format!(
+        "Provider · {}\nModel · {model}\n\nInstructions\n{}\n\nFirst request\n{}",
+        provider_label(&config.provider), system_with_instructions(config, "commit", COMMIT_SYSTEM), crate::ai_context::redact(&prompt),
+    ))
 }
 
 #[derive(Debug)]
@@ -440,24 +483,23 @@ pub fn commit_message(dir: &Path, sha: Option<&str>, untracked: &crate::ai_conte
         })
     };
     if !context.large {
-        match generate(format!("{}\n\nDiff to describe:\n{}", context.history, context.detail)) {
+        match generate(detailed_commit_prompt(&context)) {
             Err(error) if size_limited(&error) => {}
             result => return result,
         }
     }
-    let args: Vec<_> = context.changes.iter().map(String::as_str).collect();
-    let approved = if context.include_untracked { untracked.files.as_slice() } else { &[] };
-    let (count, overview) = crate::ai_context::summarize_changes(dir, &args, approved)?;
-    let mut prompt = format!("Summarize the main themes of this change set. This is a partial view of the changes. Do not infer omitted implementation details.\n\n{overview}");
+    let (count, overview) = commit_overview(dir, &context, untracked)?;
     if context.large {
-        prompt.push_str("\nSelected patch excerpt:\n");
-        crate::ai_context::append_limited(&mut prompt, &context.detail, 8 * 1024);
-        match generate(prompt) {
+        match generate(sampled_commit_prompt(&context, &overview)) {
             Err(error) if size_limited(&error) => {}
             result => return result,
         }
-        prompt = format!("Write a short commit message based on this file summary. Avoid implementation details.\n\n{overview}");
     }
+    let prompt = if context.large {
+        format!("Write a short commit message based on this file summary. Avoid implementation details.\n\n{overview}")
+    } else {
+        format!("Summarize the main themes of this change set. This is a partial view of the changes. Do not infer omitted implementation details.\n\n{overview}")
+    };
     match generate(prompt) {
         Err(error) if size_limited(&error) && count > 0 => {
             let files = if count == 1 { "file" } else { "files" };
@@ -704,6 +746,14 @@ mod tests {
         assert!(prompt.contains("+160000/-0 lines"));
         assert!(!prompt.contains("+bulk-source"));
         assert!(!prompt.contains("unstaged private note"));
+        let mut preferences = AiConfig::default();
+        preferences.instruction_presets.insert("commit".into(), [("short".into(), "Use a short title.".into())].into());
+        preferences.active_instruction_presets.insert("commit".into(), "short".into());
+        let review = preview_commit_request(dir, &crate::ai_context::Untracked::default(), &preferences).unwrap();
+        assert!(review.contains("Use a short title."));
+        assert!(review.contains("app.txt"));
+        assert!(review.contains("staged security fix"));
+        assert!(!review.contains("unstaged private note"));
         run(&["-c", "commit.gpgsign=false", "commit", "-qm", "Import dependency with security fix"]);
         let saved = run(&["rev-parse", "HEAD"]);
         let renamed = commit_prompt(dir, Some(saved.trim()), "").unwrap();

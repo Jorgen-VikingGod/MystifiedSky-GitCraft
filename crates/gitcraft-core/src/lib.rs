@@ -20,6 +20,7 @@ pub mod graph;
 pub mod hosting_api;
 pub mod hosting;
 pub mod jobs;
+pub mod lfs_preview;
 pub mod manage;
 pub mod metrics;
 pub mod operation;
@@ -37,7 +38,8 @@ pub mod terminal;
 pub mod updates;
 pub mod watch_plan;
 pub mod watch;
-mod worktrees;
+pub mod workspace_import;
+pub mod worktrees;
 #[cfg(test)]
 mod regressions;
 
