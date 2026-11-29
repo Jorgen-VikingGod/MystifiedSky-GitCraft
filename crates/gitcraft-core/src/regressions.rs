@@ -2195,8 +2195,13 @@ fn stash_restore_retries_index_refusal_and_keeps_conflicting_stash() {
         let expected = Some(saved.clone());
         let action = if pop { Action::StashPop { index: 0, expected, without_index: false } }
             else { Action::StashApply { index: 0, expected, without_index: false } };
-        let result = engine.perform(path, action);
+        let result = engine.perform_for_desktop(path, action);
+        let crate::actions::DesktopActionResult::StashConflicts { result, recovery } = result else { panic!("Expected desktop recovery context") };
         assert!(result.needs_stash_resolution(), "{}", result.message);
+        assert_eq!(recovery.kind, if pop { crate::actions::StashRecoveryKind::Pop } else { crate::actions::StashRecoveryKind::Apply });
+        assert_eq!(recovery.stash_sha.as_deref(), Some(saved.as_str()));
+        assert_eq!(recovery.paths, ["file.txt"]);
+        assert_eq!(recovery.stash_paths, ["file.txt"]);
         let info = crate::rewrite::conflict_info(dir, "file.txt");
         assert_eq!(info.ours.as_deref(), Some("from main\n"));
         assert_eq!(info.theirs.as_deref(), Some("from stash\n"));
@@ -2230,10 +2235,35 @@ fn pull_autostash_conflict_advances_head_and_preserves_local_edits() {
         let blocked = engine.perform(path, Action::Pull { mode: mode.into(), autostash: Some(false) });
         assert!(!blocked.ok && !blocked.needs_stash_resolution(), "{}", blocked.message);
         assert_eq!(head(dir), old_head);
-        let result = engine.perform(path, Action::Pull { mode: mode.into(), autostash: Some(true) });
+        let result = engine.perform_for_desktop(path, Action::Pull { mode: mode.into(), autostash: Some(true) });
+        let crate::actions::DesktopActionResult::StashConflicts { result, recovery } = result else { panic!("Expected pull recovery for {mode}") };
         assert!(result.needs_stash_resolution(), "{mode}: {}", result.message);
         assert_eq!(head(dir), head(remote.path()));
         assert!(git::status(dir).conflicted);
+        assert_eq!(recovery.kind, crate::actions::StashRecoveryKind::Pull);
+        let stash = git::run(dir, &["rev-parse", "refs/stash"]).stdout;
+        assert_eq!(recovery.stash_sha.as_deref(), Some(stash.trim()), "{mode}");
+        assert_eq!(recovery.paths, ["file.txt"]);
         assert_eq!(git::run(dir, &["show", "stash@{0}:file.txt"]).stdout.trim(), "local edit");
     }
+}
+
+#[test]
+fn abort_merge_reports_what_remains_in_working_changes() {
+    let repo = fixture("gitcraft-abort-status-");
+    let dir = repo.path();
+    let run = |args: &[&str]| assert!(git::run(dir, args).ok);
+    run(&["switch", "-qc", "feature"]);
+    std::fs::write(dir.join("file.txt"), "feature\n").unwrap();
+    run(&["commit", "-qam", "feature"]);
+    run(&["switch", "main"]);
+    std::fs::write(dir.join("file.txt"), "main\n").unwrap();
+    run(&["commit", "-qam", "main"]);
+    std::fs::write(dir.join("keep.txt"), "untracked\n").unwrap();
+    assert!(!git::run(dir, &["merge", "--no-edit", "feature"]).ok);
+    let result = Engine::default().perform(dir.to_str().unwrap(), Action::AbortMerge);
+    assert!(result.ok, "{}", result.message);
+    assert!(result.message.contains("0 staged and 1 unstaged entries remain"), "{}", result.message);
+    assert_eq!(std::fs::read_to_string(dir.join("keep.txt")).unwrap(), "untracked\n");
+    assert!(!git::status(dir).conflicted);
 }

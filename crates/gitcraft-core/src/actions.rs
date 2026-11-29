@@ -325,8 +325,27 @@ pub enum DesktopActionResult {
     /// The worktree is gone even if a subsequent branch deletion failed.
     WorktreeRemoved(ActionResult),
     Performed(ActionResult),
+    StashConflicts { result: ActionResult, recovery: StashRecovery },
     PushRejected { result: ActionResult, review: PushReview },
     OpenWorktree { path: String, action: Option<Action> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StashRecoveryKind {
+    Pop,
+    Apply,
+    Branch,
+    Pull,
+}
+
+#[derive(Debug)]
+pub struct StashRecovery {
+    pub kind: StashRecoveryKind,
+    pub stash_sha: Option<String>,
+    pub head: String,
+    pub branch: Option<String>,
+    pub paths: Vec<String>,
+    pub stash_paths: Vec<String>,
 }
 
 impl Action {
@@ -875,7 +894,7 @@ impl Engine {
 
     /// The desktop can follow a branch to its existing worktree before a checkout can change
     /// or ask about files in the current worktree.
-    pub fn perform_for_desktop(&self, repo: &str, action: Action) -> DesktopActionResult {
+    pub fn perform_for_desktop(&self, repo: &str, mut action: Action) -> DesktopActionResult {
         let dir = Path::new(repo);
         let operation = crate::operation::lock_for(dir);
         let _guard = operation.lock().unwrap_or_else(|e| e.into_inner());
@@ -901,7 +920,43 @@ impl Engine {
         } else {
             None
         };
-        let result = self.perform_locked(repo, action);
+        let stash_kind = match action {
+            Action::StashPop { .. } => Some(StashRecoveryKind::Pop),
+            Action::StashApply { .. } => Some(StashRecoveryKind::Apply),
+            Action::StashBranch { .. } => Some(StashRecoveryKind::Branch),
+            Action::Pull { .. } => Some(StashRecoveryKind::Pull),
+            _ => None,
+        };
+        let stash_sha = match &mut action {
+            Action::StashPop { index, expected, .. } | Action::StashApply { index, expected, .. }
+            | Action::StashBranch { index, expected, .. } => {
+                if expected.is_none() {
+                    let sha = self.rev(dir, &format!("stash@{{{index}}}"));
+                    if valid_undo_oid(&sha) {
+                        *expected = Some(sha);
+                    }
+                }
+                expected.clone()
+            }
+            _ => None,
+        };
+        let mut autostash = None;
+        let result = self.perform_locked_with_autostash(repo, action, &mut autostash);
+        let conflict = stash_kind.filter(|_| result.needs_stash_resolution()).and_then(|kind| {
+            git::try_status(dir).ok().filter(|status| status.conflicted).map(|status| (kind, status))
+        });
+        if let Some((kind, status)) = conflict {
+            let paths = status.unstaged.into_iter().filter(|file| file.status == 'U').map(|file| file.path).collect();
+            let stash_sha = stash_sha.or(autostash);
+            let stash_paths = stash_sha.as_ref().and_then(|sha| {
+                let shown = self.git(dir, &["stash", "show", "--include-untracked", "--name-only", "-z", sha]);
+                shown.ok.then(|| shown.stdout.split_terminator('\0').map(str::to_owned).collect())
+            }).unwrap_or_default();
+            let branch_ref = self.branch_ref(dir);
+            let branch = branch_ref.strip_prefix("refs/heads/").map(str::to_owned);
+            let recovery = StashRecovery { kind, stash_sha, head: self.rev(dir, "HEAD"), branch, paths, stash_paths };
+            return DesktopActionResult::StashConflicts { result, recovery };
+        }
         // A worktree can be added by another process while the checkout is in progress.
         if !result.ok {
             if let Some(review) = push.and_then(|target| rejected_push_review(dir, target, &result.message)) {
@@ -953,7 +1008,11 @@ impl Engine {
         })
     }
 
-    fn perform_locked(&self, repo: &str, mut action: Action) -> ActionResult {
+    fn perform_locked(&self, repo: &str, action: Action) -> ActionResult {
+        self.perform_locked_with_autostash(repo, action, &mut None)
+    }
+
+    fn perform_locked_with_autostash(&self, repo: &str, mut action: Action, retained_autostash: &mut Option<String>) -> ActionResult {
         let dir = Path::new(repo);
         let done = |o: git::GitOut, msg: &str| -> ActionResult {
             if o.ok {
@@ -1231,6 +1290,7 @@ impl Engine {
                 // Git can exit successfully after integrating the upstream even when restoring
                 // its automatic stash leaves unmerged entries in the worktree.
                 if out.ok && self.has_unmerged_files(dir) {
+                    *retained_autostash = self.pull_autostash(dir, &out);
                     return ActionResult { ok: false, message: format!("{PULL_STASH_CONFLICTS} {STASH_CONFLICTS}") };
                 }
                 done(out, message)
@@ -1402,7 +1462,7 @@ impl Engine {
                 let result = done(o, &format!("Rebased onto {}", ref_name(&onto)));
                 Self::with_checkout_notice(result, notice)
             }
-            Action::AbortMerge => done(self.git(dir, &["merge", "--abort"]), "Merge aborted"),
+            Action::AbortMerge => self.abort_result(dir, self.git(dir, &["merge", "--abort"]), "Merge aborted"),
             Action::Sequencer { operation, command } => {
                 if !["cherry-pick", "revert", "am"].contains(&operation.as_str()) || !["continue", "skip", "abort"].contains(&command.as_str()) {
                     return done(git::GitOut::failed("Unsupported recovery command."), "");
@@ -1413,7 +1473,7 @@ impl Engine {
             Action::AbortRebase => {
                 let result = self.git(dir, &["rebase", "--abort"]);
                 crate::rewrite::cleanup_replay_files(dir);
-                done(result, "Rebase aborted")
+                self.abort_result(dir, result, "Rebase aborted")
             },
             Action::ContinueRebase | Action::SkipRebase => {
                 let original = crate::rewrite::replay_original(dir);
@@ -2191,6 +2251,30 @@ impl Engine {
     fn has_unmerged_files(&self, dir: &Path) -> bool {
         let unmerged = git::run(dir, &["ls-files", "--unmerged", "-z"]);
         unmerged.ok && !unmerged.stdout.is_empty()
+    }
+
+    fn abort_result(&self, dir: &Path, out: git::GitOut, operation: &str) -> ActionResult {
+        if !out.ok {
+            return ActionResult { ok: false, message: out.message() };
+        }
+        let message = match git::try_status(dir) {
+            Ok(status) if status.conflicted => format!("{operation}. Unresolved changes still need attention in Working Changes."),
+            Ok(status) if status.staged.is_empty() && status.unstaged.is_empty() => format!("{operation}. Working tree is clean."),
+            Ok(status) => format!("{operation}. Review Working Changes. {} staged and {} unstaged entries remain.", status.staged.len(), status.unstaged.len()),
+            Err(_) => format!("{operation}. Refresh Working Changes to verify what remains."),
+        };
+        ActionResult { ok: true, message }
+    }
+
+    fn pull_autostash(&self, dir: &Path, out: &git::GitOut) -> Option<String> {
+        let reported = out.stdout.lines().chain(out.stderr.lines())
+            .find_map(|line| line.trim().strip_prefix("Created autostash: "))?;
+        if !(7..=64).contains(&reported.len()) || !reported.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let sha = self.rev(dir, &format!("{reported}^{{commit}}"));
+        let list = self.git(dir, &["stash", "list", "--format=%H"]);
+        (valid_undo_oid(&sha) && list.ok && list.stdout.lines().any(|oid| oid == sha)).then_some(sha)
     }
 
     fn restore_stash(&self, dir: &Path, action: &str, success: &str, index: usize, without_index: bool) -> ActionResult {
