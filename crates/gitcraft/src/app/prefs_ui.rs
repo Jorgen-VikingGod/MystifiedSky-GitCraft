@@ -31,6 +31,7 @@ pub enum Target {
 #[derive(Default)]
 pub struct PrefsUi {
     pub section: String,
+    search: String,
     /// What text fields hold while they are being edited.
     pub buffers: HashMap<String, String>,
     /// Fields edited but not saved yet (by buffer id): saved when the section changes or
@@ -64,6 +65,47 @@ pub struct PrefsData {
 pub enum Pending {
     Text,
     Number(f64, f64),
+}
+
+struct PrefSection {
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    tasks: &'static str,
+}
+
+const GENERAL_SECTIONS: [PrefSection; 14] = [
+    PrefSection { id: "general", label: "General", icon: Icon::Cog, tasks: "Auto-fetch interval, prune deleted branches, default clone folder and branch, submodules, long paths and line-ending defaults, updates, language, dates" },
+    PrefSection { id: "profiles", label: "Profiles", icon: Icon::Users, tasks: "Profile preferences, Git author name and email, global .gitconfig sync, accounts" },
+    PrefSection { id: "ssh", label: "SSH", icon: Icon::ShieldCheck, tasks: "SSH agent, SSH keys, authentication, private and public keys" },
+    PrefSection { id: "integrations", label: "Integrations", icon: Icon::Plug, tasks: "Connect a hosting account, GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo, Codeberg, Jira, Trello" },
+    PrefSection { id: "gpg", label: "Commit Signing", icon: Icon::FileSignature, tasks: "Sign commits, GPG keys, SSH signing key, verified signatures" },
+    PrefSection { id: "ui", label: "UI Customization", icon: Icon::Paintbrush, tasks: "Theme, zoom, title bar menus, graph columns, toolbar labels, avatars, worktree tabs" },
+    PrefSection { id: "notifications", label: "Notifications", icon: Icon::Bell, tasks: "Desktop notifications, success toasts, notification location" },
+    PrefSection { id: "editor", label: "Editor", icon: Icon::Code, tasks: "Fonts, line numbers, syntax highlighting, whitespace, word wrap, tabs, line endings, spelling" },
+    PrefSection { id: "cli", label: "In-App Terminal", icon: Icon::SquareTerminal, tasks: "Shell, terminal font, line height, cursor, dim inactive sessions" },
+    PrefSection { id: "tools", label: "External Tools", icon: Icon::Wrench, tasks: "Open in editor, diff tool, merge tool, external terminal, coding agent" },
+    PrefSection { id: "ai", label: "AI", icon: Icon::Sparkles, tasks: "Commit message generation, model, provider, GitHub Copilot, explain changes, conflict resolution" },
+    PrefSection { id: "agents", label: "Agents", icon: Icon::Bot, tasks: "Agent sidebar, worktree activity, background sessions" },
+    PrefSection { id: "commit", label: "Commit", icon: Icon::GitCommitHorizontal, tasks: "Commit template, summary, description, hooks, signing preferences" },
+    PrefSection { id: "experimental", label: "Experimental", icon: Icon::FlaskConical, tasks: "Preview features, experimental settings" },
+];
+
+const REPO_SECTIONS: [PrefSection; 9] = [
+    PrefSection { id: "gitflow", label: "Gitflow", icon: Icon::ArrowLeftRight, tasks: "Production and development branches, feature prefixes, release branches" },
+    PrefSection { id: "githooks", label: "Git Hooks", icon: Icon::Brackets, tasks: "Hook folder, hook paths, Git scripts, pre-commit" },
+    PrefSection { id: "lfs", label: "LFS", icon: Icon::FileText, tasks: "Large File Storage, track large files, locks, fetch LFS files" },
+    PrefSection { id: "encoding", label: "Encoding", icon: Icon::Type, tasks: "Character encoding, UTF-8, Unicode, file encodings" },
+    PrefSection { id: "conflict", label: "Conflict Prevention", icon: Icon::GitMerge, tasks: "Detect conflicts before merging, conflict base branches" },
+    PrefSection { id: "issues", label: "Issue Tracker", icon: Icon::ListTodo, tasks: "Issue tracker, repository project, Jira, Trello" },
+    PrefSection { id: "sparse", label: "Sparse Checkout", icon: Icon::FolderTree, tasks: "Select folders and paths in the working copy, sparse patterns" },
+    PrefSection { id: "pull", label: "Pull and Checkout", icon: Icon::GitMerge, tasks: "Default pull strategy, fast-forward, rebase autostash, checkout with local changes" },
+    PrefSection { id: "submodules", label: "Submodules", icon: Icon::Layers, tasks: "Initialize and update dependencies after pull or checkout, recursion" },
+];
+
+fn preference_matches(section: &PrefSection, scope: &str, query: &str) -> bool {
+    let text = format!("{} {} {}", section.label, section.tasks, scope).to_lowercase().replace(['-', '.'], " ");
+    query.to_lowercase().replace(['-', '.'], " ").split_whitespace().all(|term| text.contains(term))
 }
 
 const EDITORS: [(&str, &str); 11] = super::external_tools::EDITORS;
@@ -410,6 +452,7 @@ impl App {
         let tab_path = self.active_tab().and_then(|t| t.path().map(str::to_owned));
         let tab_title = self.active_tab().map(|t| t.title.clone()).unwrap_or_default();
         let mut close = false;
+        let mut jump = None;
         let section_before = pui.section.clone();
         // Not constrained to the screen: egui would move an area that ends up taller than the room
         // below the menu bar up over the menus.
@@ -422,6 +465,7 @@ impl App {
             ui.painter().rect_filled(nav, CornerRadius { sw: corners.sw, ..CornerRadius::ZERO }, c.panel);
             ui.painter().line_segment([nav.right_top(), nav.right_bottom()], Stroke::new(1.0, c.black(0.3)));
             let mut nui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(egui::Layout::top_down(egui::Align::Min)));
+            let mut enter = false;
             egui::ScrollArea::vertical().id_salt("prefs_nav").auto_shrink([false, false]).show(&mut nui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let (exit, resp) = ui.allocate_exact_size(vec2(250.0, 40.0), Sense::click());
@@ -433,6 +477,19 @@ impl App {
                 if resp.tip("Exit Preferences (Esc)").clicked() {
                     close = true;
                 }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    let search = widgets::field(ui, &mut pui.search, "Search preferences", 224.0, 30.0, 13.0);
+                    if search.has_focus() || search.lost_focus() {
+                        enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+                        if !pui.search.is_empty() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                            pui.search.clear();
+                            search.request_focus();
+                        }
+                    }
+                });
+                ui.add_space(8.0);
                 let heading = |ui: &mut Ui, t: &str, top: f32| {
                     ui.add_space(top);
                     ui.horizontal(|ui| {
@@ -447,33 +504,6 @@ impl App {
                 icons::paint(ui, Rect::from_min_size(pos2(prow.left() + 16.0, prow.center().y - 7.5), Vec2::splat(15.0)), Icon::Users, 15.0, c.white(0.7));
                 ui.painter().text(pos2(prow.left() + 42.0, prow.center().y), Align2::LEFT_CENTER, self.settings.active_profile().0, FontId::proportional(13.0), c.white(1.0));
                 heading(ui, "Preferences", 16.0);
-                let general: [(&str, &str, Icon); 14] = [
-                    ("general", "General", Icon::Cog),
-                    ("profiles", "Profiles", Icon::Users),
-                    ("ssh", "SSH", Icon::ShieldCheck),
-                    ("integrations", "Integrations", Icon::Plug),
-                    ("gpg", "Commit Signing", Icon::FileSignature),
-                    ("ui", "UI Customization", Icon::Paintbrush),
-                    ("notifications", "Notifications", Icon::Bell),
-                    ("editor", "Editor", Icon::Code),
-                    ("cli", "In-App Terminal", Icon::SquareTerminal),
-                    ("tools", "External Tools", Icon::Wrench),
-                    ("ai", "AI", Icon::Sparkles),
-                    ("agents", "Agents", Icon::Bot),
-                    ("commit", "Commit", Icon::GitCommitHorizontal),
-                    ("experimental", "Experimental", Icon::FlaskConical),
-                ];
-                let repo: [(&str, &str, Icon); 9] = [
-                    ("gitflow", "Gitflow", Icon::ArrowLeftRight),
-                    ("githooks", "Git Hooks", Icon::Brackets),
-                    ("lfs", "LFS", Icon::FileText),
-                    ("encoding", "Encoding", Icon::Type),
-                    ("conflict", "Conflict Prevention", Icon::GitMerge),
-                    ("issues", "Issue Tracker", Icon::ListTodo),
-                    ("sparse", "Sparse Checkout", Icon::FolderTree),
-                    ("pull", "Pull and Checkout", Icon::GitMerge),
-                    ("submodules", "Submodules", Icon::Layers),
-                ];
                 let item = |ui: &mut Ui, id: &str, label: &str, icon: Icon, pui: &mut PrefsUi| {
                     let (r, resp) = ui.allocate_exact_size(vec2(250.0, 32.0), Sense::click());
                     let on = pui.section == id;
@@ -486,9 +516,10 @@ impl App {
                     ui.painter().text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), if on { c.white(1.0) } else { c.fg });
                     if resp.clicked() {
                         pui.section = id.to_owned();
+                        pui.search.clear();
                     }
                 };
-                for (id, label, icon) in general {
+                for PrefSection { id, label, icon, .. } in GENERAL_SECTIONS {
                     item(ui, id, label, icon, &mut pui);
                 }
                 if tab_path.is_some() {
@@ -500,7 +531,7 @@ impl App {
                         ui.label(egui::RichText::new(format!("Repo: {tab_title}")).size(12.0).color(c.fg2));
                     });
                     ui.add_space(4.0);
-                    for (id, label, icon) in repo {
+                    for PrefSection { id, label, icon, .. } in REPO_SECTIONS {
                         item(ui, id, label, icon, &mut pui);
                     }
                 }
@@ -517,8 +548,44 @@ impl App {
                 egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 24, bottom: 32 }).show(ui, |ui| {
                     ui.set_max_width(1000.0_f32.min(body.width() - 64.0));
                     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                    if !pui.search.trim().is_empty() {
+                        let mut results: Vec<_> = GENERAL_SECTIONS.iter().map(|section| {
+                            let scope = match section.id {
+                                "general" => "Application and global Git",
+                                "gpg" => "Global Git",
+                                "profiles" => "Profile and global Git",
+                                _ => "Application",
+                            };
+                            (section, scope)
+                        }).chain(REPO_SECTIONS.iter().filter(|_| tab_path.is_some()).map(|section| (section, "Repository")))
+                            .filter(|(section, scope)| preference_matches(section, scope, &pui.search))
+                            .collect();
+                        results.sort_by_key(|(section, _)| !section.label.eq_ignore_ascii_case(pui.search.trim()));
+                        h(ui, "Search preferences");
+                        if results.is_empty() {
+                            ui.label(egui::RichText::new("No matching preferences.").color(c.fg3));
+                        }
+                        for (index, (section, scope)) in results.into_iter().enumerate() {
+                            if enter && index == 0 {
+                                jump = Some(section.id);
+                            }
+                            egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.line))
+                                .corner_radius(5.0).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if widgets::link(ui, section.label, 14.0).clicked() {
+                                            jump = Some(section.id);
+                                        }
+                                        ui.label(egui::RichText::new(scope).size(11.5).color(c.fg3));
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.add(egui::Label::new(egui::RichText::new(section.tasks).size(12.5).color(c.fg2)).wrap());
+                                });
+                            ui.add_space(8.0);
+                        }
+                        return;
+                    }
                     let section = pui.section.clone();
-                    let is_repo = ["gitflow", "githooks", "lfs", "encoding", "conflict", "issues", "sparse", "pull", "submodules"].contains(&section.as_str());
+                    let is_repo = REPO_SECTIONS.iter().any(|entry| entry.id == section);
                     match (is_repo, &tab_path) {
                         (true, Some(path)) => self.repo_section(ui, &mut pui, &section, path),
                         _ => self.general_section(ui, &mut pui, &section),
@@ -526,6 +593,11 @@ impl App {
                 });
             });
         });
+        if let Some(section) = jump {
+            self.save_pending(&mut pui);
+            pui.search.clear();
+            pui.section = section.into();
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && self.dialog.as_ref().is_none_or(|dialog| dialog.suspended_for_connection())
             && !ctx.egui_wants_keyboard_input()
@@ -2001,6 +2073,39 @@ use chrono::TimeZone;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_preference_search_opens_the_section_and_saves_pending_edits() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        app.open_prefs(Some("editor"));
+        let prefs = app.prefs.as_mut().unwrap();
+        prefs.search = "auto fetch".into();
+        prefs.buffers.insert("sample".into(), "19".into());
+        prefs.pending.insert("sample".into(), (Target::Setting("editorFontSize".into()), Pending::Number(6.0, 48.0)));
+        let render = |app: &mut App, events| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), events,
+                ..Default::default()
+            }, |_| app.draw_prefs(&ctx));
+            output.textures_delta.clear();
+            output.shapes
+        };
+        render(&mut app, vec![]);
+        let shapes = render(&mut app, vec![]);
+        let pos = shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "General" && text.pos.x > 250.0 => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("the auto-fetch result links to General");
+        let click = |pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        render(&mut app, vec![egui::Event::PointerMoved(pos), click(true)]);
+        render(&mut app, vec![click(false)]);
+        assert_eq!(app.prefs.as_ref().unwrap().section, "general");
+        assert_eq!(app.settings.num("editorFontSize", 12.0), 19.0);
+    }
 
     #[test]
     fn headless_copilot_preferences_show_sign_in_and_models() {
