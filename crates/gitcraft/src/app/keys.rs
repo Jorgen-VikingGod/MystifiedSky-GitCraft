@@ -604,9 +604,9 @@ impl App {
             for reference in view.data.refs.iter().filter(|r| r.name.to_lowercase().contains(&query)) {
                 use gitcraft_core::git::RefKind;
                 let (group, action, priority) = match reference.kind {
-                    RefKind::Tag => ("Tags", PaletteAction::Reveal(reference.sha.clone()), 4_000),
-                    RefKind::Local => ("Local branches", PaletteAction::Checkout(reference.name.clone(), false), 6_000),
-                    RefKind::Remote => ("Remote branches", PaletteAction::Checkout(reference.name.clone(), true), 6_000),
+                    RefKind::Tag => ("", PaletteAction::Reveal(reference.sha.clone()), 4_000),
+                    RefKind::Local => ("Local", PaletteAction::Checkout(reference.name.clone(), false), 6_000),
+                    RefKind::Remote => ("Remote", PaletteAction::Checkout(reference.name.clone(), true), 6_000),
                 };
                 scored.push((priority + fuzzy(&q, &reference.name), items.len()));
                 items.push((reference.full.clone(), reference.name.clone(), group.into(), String::new(), action));
@@ -619,12 +619,24 @@ impl App {
             for file in self.palette_files.iter().flatten().filter(|file| file.to_lowercase().contains(&query)) {
                 let name = file.rsplit('/').next().unwrap_or(file).to_owned();
                 scored.push((2_000 + fuzzy(&q, file), items.len()));
-                items.push((file.clone(), name, format!("File history · {file}"), String::new(), PaletteAction::History(file.clone(), false)));
+                let location = if name == *file { String::new() } else { file.clone() };
+                items.push((file.clone(), name, location, String::new(), PaletteAction::History(file.clone(), false)));
             }
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         scored.truncate(200);
         let shown: Vec<usize> = scored.into_iter().map(|(_, i)| i).collect();
+        let group = |i: usize| match &items[i].4 {
+            PaletteAction::Checkout(..) => "Branches",
+            PaletteAction::Reveal(..) => "Tags",
+            PaletteAction::History(..) => "Files",
+            _ => "",
+        };
+        let headings = if fallback && !shown.is_empty() {
+            1 + shown.windows(2).filter(|pair| group(pair[0]) != group(pair[1])).count()
+        } else {
+            0
+        };
         pal.selected = pal.selected.min(shown.len().saturating_sub(1));
         let placeholder = match pal.mode {
             Picker::Root => "Search for commands and actions (e.g., Open Repo)",
@@ -686,7 +698,7 @@ impl App {
                 // The Area starts each frame at its last measured height. Give the scroll area
                 // room for this query even when the previous result list was short.
                 let cap = (screen.height() - 110.0).clamp(30.0, 360.0);
-                let height = (shown.len().max(1) as f32 * 30.0 + 8.0).min(cap);
+                let height = (shown.len().max(1) as f32 * 30.0 + headings as f32 * 22.0 + 8.0).min(cap);
                 let mut results = egui::ScrollArea::vertical().id_salt(("palette_results", pal.request))
                     .max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
                 if resp.changed() {
@@ -707,6 +719,11 @@ impl App {
                     }
                     for (row, &i) in shown.iter().enumerate() {
                         let it = &items[i];
+                        if fallback && (row == 0 || group(i) != group(shown[row - 1])) {
+                            let (heading, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+                            ui.painter().text(pos2(heading.left() + 12.0, heading.center().y), Align2::LEFT_CENTER,
+                                group(i), FontId::proportional(11.5), c.fg3);
+                        }
                         let (rect, r) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
                         // Only a moving pointer picks a row, so the arrow keys work under a still one.
                         if r.hovered() && ui.input(|i| i.pointer.is_moving()) {
@@ -725,7 +742,7 @@ impl App {
                         let g = widgets::fit(ui, &it.1, FontId::proportional(13.0), ink, width - 24.0 - sc_w);
                         let gw = g.size().x;
                         ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, ink);
-                        if pal.mode != Picker::Root && !it.2.is_empty() {
+                        if (pal.mode != Picker::Root || fallback) && !it.2.is_empty() {
                             let h = widgets::fit(ui, &it.2, FontId::proportional(11.5), sub, width - 36.0 - gw - sc_w);
                             ui.painter().galley(pos2(rect.left() + 20.0 + gw, rect.center().y - h.size().y / 2.0), h, sub);
                         }

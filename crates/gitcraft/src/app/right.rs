@@ -33,7 +33,7 @@ pub struct WorkUi {
     /// Folders closed in the tree view.
     pub closed: std::collections::HashSet<String>,
     pub template_applied: bool,
-    pub merge_draft: Option<Draft>,
+    pub abort_merge_prefill: Option<Draft>,
     pub commit_ai_error: Option<String>,
     summary_spelling: spelling::State,
     description_spelling: spelling::State,
@@ -410,14 +410,9 @@ impl App {
         let branch = v.data.head_branch.clone().unwrap_or_else(|| v.data.head_sha.chars().take(6).collect());
         let wu = &mut r.work;
         // Prefill: the merge message, or the commit template.
-        if merging && draft.summary.is_empty() && draft.description.is_empty()
-            && let Some(msg) = &v.data.merge_msg
-        {
-            let (first, rest) = msg.split_once('\n').unwrap_or((msg, ""));
-            draft.summary = first.to_owned();
-            draft.description = rest.trim().to_owned();
-            wu.merge_draft = Some(draft.clone());
-            draft_changed = true;
+        if merging {
+            // Git owns the generated message. Only user edits become a stored draft.
+            draft.prefill_merge(v.data.merge_msg.as_deref());
         }
         if !wu.template_applied && self.settings.flag("useCommitTemplate", true) && !merging && !draft.amend && draft.summary.is_empty() && draft.description.is_empty() {
             wu.template_applied = true;
@@ -886,10 +881,14 @@ impl App {
         if v.data.status.conflicted || v.data.status.unstaged.iter().any(|f| f.status == 'U') {
             return self.toast(false, "Resolve and stage every conflicted file before committing.");
         }
-        let draft = self.draft(&path);
+        let stored = self.draft(&path);
+        let mut draft = stored.clone();
         // With nothing staged there is nothing to commit, except during a merge: the merge
         // commit itself records the merge.
         let merging = v.data.state_note.as_deref() == Some("merging");
+        if merging {
+            draft.prefill_merge(v.data.merge_msg.as_deref());
+        }
         if !all && v.data.status.staged.is_empty() && !draft.amend && !merging {
             return;
         }
@@ -912,7 +911,7 @@ impl App {
         let sign_off = wu.sign_off;
         // The draft and co-authors stay until the commit succeeds; a push after the commit
         // runs only then.
-        let submitted = Submitted { draft: draft.clone(), coauthors: wu.coauthors.clone(), push: self.settings.flag("pushAfterCommit", false) };
+        let submitted = Submitted { draft: stored, coauthors: wu.coauthors.clone(), push: self.settings.flag("pushAfterCommit", false) };
         self.act(tab, Action::Commit { summary: draft.summary.clone(), description, amend: draft.amend, stage_all: all, skip_hooks: skip, strip_comments: false, sign_off });
         if let Some(r) = self.repo_mut(tab) {
             r.work.submitted = Some(submitted);
@@ -1356,6 +1355,35 @@ fn m_counter() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_merge_prefill_is_used_without_saving_it_as_a_draft() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        let path = "merge-prefill-fixture";
+        let data = gitcraft_core::git::RepoData {
+            state_note: Some("merging".into()), merge_msg: Some("Merge incoming\n\nDetails".into()),
+            ..Default::default()
+        };
+        let mut repo = RepoTab::new(path);
+        repo.view = Some(gitcraft_core::session::RepoView {
+            path: path.into(), name: "Fixture".into(), data, graph: Default::default(), history_cursor: None, undo: Default::default(),
+        });
+        let mut later = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 700.0))),
+            ..Default::default()
+        }, |ui| app.right_panel(ui, 1, &mut repo, &mut later));
+        output.textures_delta.clear();
+        for run in later {
+            run(&mut app);
+        }
+        assert!(app.draft(path) == Draft::default(), "rendering a stale merge view must not save Git's prefill");
+        let mut typed = Draft { summary: "My own draft".into(), ..Default::default() };
+        typed.prefill_merge(Some("Merge incoming"));
+        assert_eq!(typed.summary, "My own draft");
+    }
 
     #[test]
     fn short_work_panel_leaves_room_for_the_form() {
