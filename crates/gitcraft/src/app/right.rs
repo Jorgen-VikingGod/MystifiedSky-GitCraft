@@ -1236,7 +1236,7 @@ impl App {
         });
     }
 
-    fn commit_tree_panel(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, commit: &gitcraft_core::git::Commit, later: &mut Vec<Later>) {
+    fn commit_tree_panel(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, commit: &gitcraft_core::git::Commit, parent: Option<&str>, later: &mut Vec<Later>) {
         let tree = &mut r.commit_tree;
         let c = p();
         egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
@@ -1321,7 +1321,7 @@ impl App {
                 }
             }
             Some((false, file)) => {
-                let target = DiffTarget { source: DiffSource::Commit(commit.sha.clone()), file, untracked: false, parent: commit.parents.first().cloned() };
+                let target = DiffTarget { source: DiffSource::Commit(commit.sha.clone()), file, untracked: false, parent: parent.map(str::to_owned) };
                 r.ui.commit_tree_preview = Some(target.clone());
                 r.ui.history = None;
                 r.ui.diff = Some(target);
@@ -1447,13 +1447,59 @@ impl App {
                 }
             });
         }
+        let mut alternate = r.ui.merge_diff_parent.as_ref()
+            .filter(|(owner, parent)| owner == sha && stash.is_none() && commit.parents.get(1..).is_some_and(|parents| parents.contains(parent)))
+            .map(|(_, parent)| parent.clone());
+        if stash.is_none() && commit.parents.len() > 1 {
+            let first = &commit.parents[0];
+            let chosen = alternate.as_ref().unwrap_or(first);
+            let index = commit.parents.iter().position(|parent| parent == chosen).unwrap_or(0);
+            let short: String = chosen.chars().take(7).collect();
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("Compare with").size(11.5).color(c.fg3));
+                egui::ComboBox::from_id_salt(("merge_diff_parent", tab))
+                    .selected_text(format!("Parent {} · {short}", index + 1))
+                    .width(132.0)
+                    .show_ui(ui, |ui| {
+                        for (i, parent) in commit.parents.iter().enumerate() {
+                            let short: String = parent.chars().take(7).collect();
+                            let label = format!("Parent {} · {short}", i + 1);
+                            if ui.selectable_label(i == index, label).tip(parent).clicked() && i != index {
+                                alternate = (i > 0).then(|| parent.clone());
+                                r.ui.set_merge_diff_parent(sha, alternate.clone(), first);
+                            }
+                        }
+                    });
+            });
+        }
+        let alternate_key = alternate.as_ref().map(|parent| (parent.clone(), sha.to_owned()));
+        if let Some(key) = &alternate_key && !r.range_files.contains_key(key) {
+            let (parent, sha) = key.clone();
+            later.push(Box::new(move |app| app.want_range_files(tab, &parent, &sha)));
+        }
+        let parent = alternate.as_deref().or_else(|| commit.parents.first().map(String::as_str));
         ui.add_space(6.0);
         ui.separator();
-        let files = match r.commit_files.get(sha) {
-            Some(Loaded::Ready(f)) => Some(f.iter().map(|f| f.change.clone()).collect::<Vec<FileChange>>()),
-            _ => None,
+        let standard_files = r.commit_files.get(sha);
+        let alternate_files = alternate_key.as_ref().and_then(|key| r.range_files.get(key));
+        let files = if alternate_key.is_some() {
+            match alternate_files {
+                Some(Loaded::Ready(files)) => Some(files.clone()),
+                _ => None,
+            }
+        } else {
+            match standard_files {
+                Some(Loaded::Ready(files)) => Some(files.iter().map(|file| file.change.clone()).collect::<Vec<FileChange>>()),
+                _ => None,
+            }
         };
-        let storage: std::collections::HashMap<String, String> = match r.commit_files.get(sha) {
+        let failure = if alternate_key.is_some() {
+            match alternate_files { Some(Loaded::Failed(error)) => Some(error), _ => None }
+        } else {
+            match standard_files { Some(Loaded::Failed(error)) => Some(error), _ => None }
+        };
+        let storage: std::collections::HashMap<String, String> = match standard_files {
             Some(Loaded::Ready(f)) => f.iter().filter_map(|f| f.storage.clone().map(|s| (f.change.path.clone(), s))).collect(),
             _ => Default::default(),
         };
@@ -1501,7 +1547,7 @@ impl App {
                 });
             });
             if r.commit_tree.browsing {
-                self.commit_tree_panel(ui, tab, r, &commit, later);
+                self.commit_tree_panel(ui, tab, r, &commit, parent, later);
                 return;
             }
         }
@@ -1510,8 +1556,8 @@ impl App {
         let mut open: Option<FileChange> = None;
         egui::ScrollArea::vertical().id_salt(("commit_files", tab, sha)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            match (&files, r.commit_files.get(sha)) {
-                (None, Some(Loaded::Failed(e))) => {
+            match (&files, failure) {
+                (None, Some(e)) => {
                     ui.label(egui::RichText::new(e).size(12.0).color(REMOVED));
                 }
                 (None, _) => {
@@ -1527,10 +1573,9 @@ impl App {
                     });
                 }
                 (Some(f), _) => {
-                    let parent0 = commit.parents.first().cloned();
                     let menu = |fc: &FileChange| {
-                        let rev = if fc.status == 'D' { parent0.clone() } else { Some(commit.sha.clone()) };
-                        self.file_menu(tab, v, &fc.path, false, true, rev.as_deref(), storage.get(&fc.path).map(String::as_str))
+                        let rev = if fc.status == 'D' { parent } else { Some(commit.sha.as_str()) };
+                        self.file_menu(tab, v, &fc.path, false, true, rev, storage.get(&fc.path).map(String::as_str))
                     };
                     if let Some(FileEvent::Open(fc)) = self.file_list(ui, ui.scope_id().with("commit_files"), FileRows { files: f, active: active.as_deref(), button: None, partially_staged: None }, &mut r.work.closed, &menu, later) {
                         open = Some(fc);
@@ -1545,7 +1590,7 @@ impl App {
                 source: DiffSource::Commit(store.clone().unwrap_or_else(|| commit.sha.clone())),
                 file: fc.path,
                 untracked: false,
-                parent: if store.is_some() { None } else { commit.parents.first().cloned() },
+                parent: if store.is_some() { None } else { parent.map(str::to_owned) },
             });
         }
     }

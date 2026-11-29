@@ -131,6 +131,8 @@ pub struct TabUi {
     pub multi: Vec<String>,
     pub diff: Option<DiffTarget>,
     pub(super) commit_tree_preview: Option<DiffTarget>,
+    /// A merge's alternate parent, scoped to the commit it belongs to.
+    pub(super) merge_diff_parent: Option<(String, String)>,
     pub search: String,
     pub search_open: bool,
     pub focus_search: bool,
@@ -152,6 +154,16 @@ pub struct TabUi {
 impl TabUi {
     pub fn selection(&self) -> Selection {
         self.selection.clone().unwrap_or(Selection::Wip)
+    }
+
+    pub(super) fn set_merge_diff_parent(&mut self, sha: &str, alternate: Option<String>, first: &str) {
+        let parent = alternate.as_deref().unwrap_or(first);
+        for target in [&mut self.diff, &mut self.commit_tree_preview].into_iter().flatten() {
+            if matches!(&target.source, DiffSource::Commit(commit) if commit == sha) {
+                target.parent = Some(parent.to_owned());
+            }
+        }
+        self.merge_diff_parent = alternate.map(|parent| (sha.to_owned(), parent));
     }
 
     /// Show a commit (or the working changes) in the right panel, closing whatever the centre showed.
@@ -349,6 +361,26 @@ impl Draft {
             self.description = description.trim().to_owned();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn merge_parent_switch_preserves_the_open_file() {
+    let target = DiffTarget {
+        source: DiffSource::Commit("merge".into()),
+        file: "shared.txt".into(), untracked: false, parent: Some("first".into()),
+    };
+    let mut ui = TabUi { diff: Some(target.clone()), commit_tree_preview: Some(target), ..Default::default() };
+    ui.set_merge_diff_parent("merge", Some("second".into()), "first");
+    assert_eq!(ui.merge_diff_parent, Some(("merge".into(), "second".into())));
+    assert_eq!(ui.diff, ui.commit_tree_preview);
+    let diff = ui.diff.as_ref().unwrap();
+    assert_eq!(diff.file, "shared.txt");
+    assert_eq!(diff.parent.as_deref(), Some("second"));
+    ui.set_merge_diff_parent("unrelated", None, "another");
+    assert_eq!(ui.diff.as_ref().unwrap().parent.as_deref(), Some("second"));
+    ui.set_merge_diff_parent("merge", None, "first");
+    assert_eq!(ui.diff.as_ref().unwrap().parent.as_deref(), Some("first"));
 }
 
 pub struct RepoTab {

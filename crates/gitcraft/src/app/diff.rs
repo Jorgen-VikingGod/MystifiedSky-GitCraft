@@ -392,8 +392,19 @@ impl App {
             _ => None,
         };
         let commit_status = match &target.source {
-            DiffSource::Commit(sha) if let Some(Loaded::Ready(files)) = r.commit_files.get(sha) => {
-                files.iter().find(|file| file.change.path == target.file).map(|file| file.change.status)
+            DiffSource::Commit(sha) => {
+                let alternate_key = r.ui.merge_diff_parent.as_ref().filter(|(commit, parent)| commit == sha && target.parent.as_ref() == Some(parent));
+                if let Some((_, parent)) = alternate_key {
+                    match r.range_files.get(&(parent.clone(), sha.clone())) {
+                        Some(Loaded::Ready(files)) => files.iter().find(|file| file.path == target.file).map(|file| file.status),
+                        _ => None,
+                    }
+                } else {
+                    match r.commit_files.get(sha) {
+                        Some(Loaded::Ready(files)) => files.iter().find(|file| file.change.path == target.file).map(|file| file.change.status),
+                        _ => None,
+                    }
+                }
             }
             _ => None,
         };
