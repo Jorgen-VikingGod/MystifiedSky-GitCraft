@@ -187,6 +187,7 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 ### General checks
 
 - In **External Tools**, set the editor to a missing executable and check that Preferences reports it. Set a valid editor and use **Open sample**. Verify it opens the temporary file and that the same custom arguments, including quoting for a path with spaces, are used.
+- In UI Customization, pick Dark, Light and both High Contrast themes in the preview. Verify that the sample colors switch independently of the main window's Theme setting. Narrow the window and verify the selected row and warning wrap without clipping.
 
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 

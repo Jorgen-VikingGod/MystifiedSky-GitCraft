@@ -47,6 +47,7 @@ pub struct PrefsUi {
     pub lfs: Option<gitcraft_core::manage::LfsInfo>,
     pub sparse: Option<gitcraft_core::manage::SparseInfo>,
     pub submodules: Option<Vec<gitcraft_core::manage::Submodule>>,
+    theme_preview: Option<super::theme::Theme>,
 }
 
 /// What Preferences read and run, kept on the app rather than in [`PrefsUi`], which is taken out
@@ -991,6 +992,7 @@ impl App {
                 h(ui, "UI Customization");
                 let themes: Vec<(&str, &str)> = super::theme::Theme::ALL.iter().map(|t| (t.id(), t.label())).collect();
                 row(ui, "Theme", "", None, None, false, |ui| self.select(ui, s("theme"), &themes));
+                theme_preview(ui, &mut pui.theme_preview);
                 row(ui, "Notification Location", "", None, None, false, |ui| self.select(ui, s("notificationLocation"), &[("top-left", "Top Left"), ("top-right", "Top Right"), ("bottom-left", "Bottom Left"), ("bottom-right", "Bottom Right")]));
                 let es = self.settings.string("language", "en") == "es";
                 row(ui, "Language", if es { "Las pantallas traducidas se muestran en español." } else { "Spanish is available for the main navigation and start screen." }, None, None, false, |ui| self.select(ui, s("language"), &[("en", "English"), ("es", "Español")]));
@@ -2102,6 +2104,46 @@ impl App {
             self.load_repo(t);
         }
     }
+}
+
+fn theme_preview(ui: &mut Ui, preview: &mut Option<super::theme::Theme>) {
+    use super::theme::{Palette, Theme};
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Theme preview").strong());
+        egui::ComboBox::from_id_salt("theme-preview").selected_text(preview.map_or("Current theme", Theme::label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(preview, None, "Current theme");
+                for theme in [Theme::Dark, Theme::Light, Theme::DarkHc, Theme::LightHc] {
+                    ui.selectable_value(preview, Some(theme), theme.label());
+                }
+            });
+    });
+    let c = preview.map_or_else(p, Palette::of);
+    egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.line2))
+        .corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::Frame::new().fill(c.selrow).corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new("Selected commit").color(c.link).size(11.5).strong());
+                        ui.label(egui::RichText::new("Fix keyboard navigation").color(c.white(0.95)).size(13.0));
+                    });
+                });
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                let (warning, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                icons::paint(ui, warning, Icon::AlertTriangle, 15.0, WARN);
+                ui.label(egui::RichText::new("Conflicts need attention").color(c.fg).size(12.0));
+                egui::Frame::new().stroke(Stroke::new(1.0, REMOVED)).corner_radius(CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                        ui.label(egui::RichText::new("Discard changes").color(c.fg).size(12.0));
+                    });
+            });
+        });
+    ui.add_space(8.0);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
