@@ -136,6 +136,12 @@ fn reset_menu(tab: u64, repo: &RepoView, sha: &str) -> Entry {
 }
 
 /// Actions offered when `source` is dropped on `target`; `head` is the checked-out branch.
+/// Whether a dropped branch is one of `v`'s refs as it is now. A drag only carries the ref, so a drag started in
+/// another repository tab (or on a ref that moved meanwhile) must not be read as this repository's branch.
+fn dropped_ref_belongs(v: &RepoView, source: &GitRef) -> bool {
+    v.data.refs.iter().any(|r| r.full == source.full && r.sha == source.sha)
+}
+
 fn dropped_actions(v: &RepoView, source: &GitRef, target: &GitRef, head: Option<&str>) -> Vec<(String, Action)> {
     let is_head = |r: &GitRef| r.kind == RefKind::Local && head == Some(r.name.as_str());
     let (s, t) = (&source.name, &target.name);
@@ -219,6 +225,9 @@ impl App {
     /// A branch label was dropped on another in the graph: offer what can be done with the two.
     pub(crate) fn ref_dropped(&mut self, tab: u64, source: GitRef, target: GitRef) {
         let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
+        if !dropped_ref_belongs(v, &source) {
+            return self.toast(false, format!("{} isn't a branch of this repository as it is now. Drag it again from this repository's tab.", source.name));
+        }
         let (s, t) = (source.name.clone(), target.name.clone());
         let choices = dropped_actions(v, &source, &target, v.data.head_branch.as_deref());
         let pull_request = source.kind == RefKind::Local && target.kind != RefKind::Tag;
@@ -875,5 +884,10 @@ mod tests {
         assert!(choices.iter().any(|(_, action)| matches!(action, Action::FastForward { branch, to } if branch == "ff" && to == "refs/heads/dev")));
         assert!(choices.iter().any(|(_, action)| matches!(action, Action::Merge { branch, into: Some(into), .. } if branch == "refs/heads/ff" && into == "dev")));
         assert!(choices.iter().any(|(_, action)| matches!(action, Action::Rebase { onto, branch: Some(branch), .. } if branch == "ff" && onto == "refs/heads/dev")));
+        // A drop only acts on this repository's refs: not a same-named branch of another tab's repository
+        // (another commit), nor a branch this repository doesn't have.
+        assert!(dropped_ref_belongs(&v, &refs[0]));
+        assert!(!dropped_ref_belongs(&v, &branch("ff", "elsewhere")));
+        assert!(!dropped_ref_belongs(&v, &branch("other", "a")));
     }
 }
