@@ -1005,7 +1005,9 @@ pub fn file_diff(dir: &Path, src: &DiffSource, path: &str, untracked: bool, pare
 
 /// Resolve the source path before a rename without losing it at the UI boundary.
 pub fn rename_source(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>) -> String {
-    let mut args = vec!["diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv"];
+    // Auto-refresh can touch index.lock and make the file watcher invalidate this preview.
+    let mut args = vec!["--no-optional-locks", "-c", "diff.autoRefreshIndex=false",
+        "diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv"];
     match src {
         DiffSource::Unstaged => {},
         DiffSource::Staged => args.push("--cached"),
@@ -1045,7 +1047,8 @@ fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>
     // Diff options: 3 context lines, hunks never merged.
     let ctx = format!("-U{}", crate::metrics::DIFF_CONTEXT_LINES);
     let inter = format!("--inter-hunk-context={}", crate::metrics::DIFF_INTERHUNK_LINES);
-    let mut args: Vec<&str> = vec!["--literal-pathspecs", "-c", "diff.noprefix=false", "diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", ctx.as_str(), inter.as_str()];
+    let mut args: Vec<&str> = vec!["--no-optional-locks", "--literal-pathspecs",
+        "-c", "diff.autoRefreshIndex=false", "-c", "diff.noprefix=false", "diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", ctx.as_str(), inter.as_str()];
     if ignore_ws {
         // Ignore all whitespace (git -w).
         args.push("--ignore-all-space");

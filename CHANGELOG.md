@@ -187,7 +187,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
-- Protect working files and saved stashes when recovering conflicts or restoring Git LFS content. Keep open dialogs and drafts intact when a review completes in the background. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Protect working files and saved stashes when recovering conflicts or restoring Git LFS content. Keep open dialogs and drafts intact when a review completes in the background. Working-file previews avoid Git index refreshes that could repeatedly restart loading. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Closing a commit comparison restores the previously selected commit or file. Press Escape from the graph or use Close comparison in the details pane. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Launchpad explains when accounts, permissions, or filters leave its list empty. Retry one provider while results from other services stay visible. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 
