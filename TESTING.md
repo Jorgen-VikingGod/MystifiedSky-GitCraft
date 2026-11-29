@@ -123,6 +123,7 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 - In Launchpad, verify the signed-out state. Load results from two test providers and make one return a permission error. Confirm the successful rows remain visible, the error names the affected provider, and **Retry** reloads that provider. Apply a search for an absent title to verify the filtered empty state.
 - Load pull requests with passing, pending, failing, and unavailable checks. Confirm the check labels remain visible in a narrow window. Click a label with a check details URL and verify it opens the check. Click the title and verify it opens the pull request.
+- Open the Launchpad row actions with the ellipsis or a right-click. Verify **Copy Link** copies the pull request URL, **Check Out** names the destination repository, and Cancel preserves the current branch. Change the destination remote while confirming and verify checkout stops. Use the pull request review view to review the target before merging.
 
 - In Launchpad, set a search, choose repository grouping and compact density, and save the view. Change the controls, reopen the saved view after restarting GitCraft, and check that all controls are restored. Rename it and verify another profile has its own saved views. Delete it and confirm other views remain.
 

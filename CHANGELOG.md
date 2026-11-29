@@ -28,6 +28,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Inspect binary file sizes and Git LFS object status in file previews. Download one LFS object to the cache, then restore its matching working file separately.
 - Inspect a submodule's recorded, staged and checked-out revisions and local changes. Review a URL change before Git updates .gitmodules and synchronizes the registered submodule.
 - Attach a remote by URL or create a hosted repository from an existing local repository. Review its destination, visibility and exact branch tip before creating it and pushing.
+- Open, copy, or check out a pull request from its Launchpad row. The checkout confirmation names the local repository and explains detached HEAD.
 - See CI status next to each Launchpad pull request and open check details when the service supplies a link.
 - Save named Launchpad views in each profile, including search, filters, grouping, and row density. Rename and delete views from the same menu. Reloading account data retains the current view.
 
