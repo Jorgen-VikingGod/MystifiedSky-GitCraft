@@ -519,6 +519,7 @@ impl App {
                 && let Some(repo) = self.repo_mut(tab)
             {
                 repo.last_fetch = Some(finished);
+                repo.fetch_history.record(None, result.error.is_none());
                 if result.refs_changed {
                     if !found_worktrees && let Some(view) = &repo.view {
                         refresh.extend(view.data.worktrees.iter().map(|worktree| worktree.path.clone()));
@@ -1107,8 +1108,18 @@ impl App {
                     // Newer text typed while the stash ran is kept.
                     r.work.stash_message.clear();
                 }
-                if result.ok && matches!(*action, Action::Fetch) && let Some(repo) = self.repo_mut(tab) {
-                    repo.last_fetch = Some(std::time::Instant::now());
+                if let Some(repo) = self.repo_mut(tab) {
+                    match &*action {
+                        Action::Fetch | Action::AutoFetch { .. } => {
+                            repo.fetch_history.record(None, result.ok);
+                            if result.ok && matches!(*action, Action::Fetch) {
+                                repo.last_fetch = Some(std::time::Instant::now());
+                            }
+                        }
+                        Action::FetchRemote { remote } => repo.fetch_history.record(Some(remote), result.ok),
+                        Action::Pull { mode, .. } if mode == "fetch" => repo.fetch_history.record(None, result.ok),
+                        _ => {}
+                    }
                 }
                 if let Action::MergeSquash { branch, into, .. } = &*action
                     && result.ok
