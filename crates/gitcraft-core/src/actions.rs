@@ -2305,6 +2305,11 @@ impl Engine {
     }
 
     #[cfg(windows)]
+    pub fn review_discard_locks(&self, repo: &Path) -> Result<(), String> {
+        self.check_discard_locks(repo, None).map_err(|error| error.message())
+    }
+
+    #[cfg(windows)]
     fn check_discard_locks(&self, dir: &Path, paths: Option<&[&str]>) -> Result<(), git::GitOut> {
         use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE};
