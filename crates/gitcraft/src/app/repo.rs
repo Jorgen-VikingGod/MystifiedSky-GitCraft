@@ -920,9 +920,8 @@ impl App {
     /// Returns whether it showed something instead of the plain message.
     fn after_action(&mut self, tab: u64, action: &Action, result: &ActionResult, quiet: bool) -> bool {
         use super::dialogs::Dialog;
-        // A fetch or push can open or close pull requests' branches: read the open ones again for the branch marks.
-        if network(action) && let Some(h) = self.hosted.get_mut(&tab) {
-            h.open = None;
+        if result.ok && (network(action) || matches!(action, Action::AddRemote { .. } | Action::RemoteEdit { .. } | Action::RemoteRemove { .. } | Action::DeleteRemoteBranch { .. })) {
+            self.invalidate_open_prs(tab);
         }
         if self.offer_force_worktree_removal(tab, action, result) {
             return true;

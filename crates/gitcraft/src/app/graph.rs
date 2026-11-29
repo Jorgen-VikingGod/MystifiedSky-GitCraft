@@ -382,6 +382,10 @@ impl App {
 
     fn graph_inner(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, later: &mut Vec<Later>) {
         let c = p();
+        let open_prs = (!v.data.remotes.is_empty()).then(|| self.graph_open_prs(tab, ui, later)).flatten();
+        let open_pr = |reference: &GitRef, paired: Option<&GitRef>| {
+            open_prs.and_then(|prs| prs.for_ref(v, reference).or_else(|| paired.and_then(|r| prs.for_ref(v, r))))
+        };
         let path = v.path.clone();
         let cols: Columns = self.settings.get("columns").unwrap_or_default();
         let show_worktree_wip = self.settings.flag("worktreeWipInGraph", true) && v.data.worktrees.len() > 1;
@@ -916,7 +920,7 @@ impl App {
                         // Branch labels can be dragged onto another branch label: merge, rebase, fast-forward, push or
                         // start a pull request (see `ref_dropped`).
                         let draggable = first.kind != RefKind::Tag;
-                        let first_pr = self.branch_open_pr(tab, pr_source(first), later);
+                        let first_pr = open_pr(first, remote);
                         let (label_rect, lresp) = ref_label(ui, &painter, pos2(end_x, rect.center().y), max_w, first, remote, first_pr, v, fill, fade, ui.scope_id().with(("ref", tab, &first.full)), if draggable { Sense::click_and_drag() } else { Sense::click() });
                         if draggable && lresp.drag_started() {
                             lresp.dnd_set_drag_payload(first.clone());
@@ -996,7 +1000,7 @@ impl App {
                         }
                         if more > 0 && stack.is_some_and(|(row, _)| row == i) {
                             let shown = groups.len().min(m::REF_ZONE_MAX_REFS as usize);
-                            let widest = groups.iter().take(shown).map(|(g, rem)| ref_width(ui, g, *rem, v, self.branch_open_pr(tab, pr_source(g), later))).fold(0.0_f32, f32::max);
+                            let widest = groups.iter().take(shown).map(|(g, rem)| ref_width(ui, g, *rem, v, open_pr(g, *rem))).fold(0.0_f32, f32::max);
                             let screen = ui.ctx().content_rect();
                             let w = (widest + 16.0).max(end_x - label_rect.left()).min(320.0).min(screen.width() - 16.0);
                             let desired = shown as f32 * INNER;
@@ -1034,7 +1038,7 @@ impl App {
                                         }
                                         let chevron = if k == 0 { 14.0 } else { 0.0 };
                                         let painter = ui.painter().clone();
-                                        let g_pr = self.branch_open_pr(tab, pr_source(g), later);
+                                        let g_pr = open_pr(g, *rem);
                                         let (lr, _) = ref_label(ui, &painter, pos2(row.left(), row.center().y), w - chevron, g, *rem, g_pr, v, Color32::TRANSPARENT, 1.0, ui.scope_id().with(("stack_label", &g.full)), Sense::hover());
                                         if k == 0 {
                                             icons::paint(ui, Rect::from_min_size(pos2(lr.right(), row.center().y - 5.5), Vec2::splat(11.0)), Icon::ChevronDown, 11.0, c.fg.gamma_multiply(0.6));
@@ -1459,16 +1463,6 @@ impl App {
     }
 }
 
-/// The branch name a pull request would name as its source: a local branch's name, or a remote branch's name
-/// without its remote. Tags are never a source.
-fn pr_source(r: &GitRef) -> &str {
-    match r.kind {
-        RefKind::Local => &r.name,
-        RefKind::Remote => r.name.split_once('/').map_or("", |(_, branch)| branch),
-        RefKind::Tag => "",
-    }
-}
-
 /// The tooltip's mention of a branch's open pull request.
 fn pr_note(pr: Option<u64>) -> String {
     pr.map(|number| format!("; Pull request #{number}")).unwrap_or_default()
@@ -1699,16 +1693,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn pull_request_sources_drop_the_remote_and_skip_tags() {
-        let named = |name: &str, kind: RefKind| GitRef { name: name.into(), full: String::new(), sha: String::new(), kind, upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0 };
-        assert_eq!(pr_source(&named("feature/login", RefKind::Local)), "feature/login");
-        assert_eq!(pr_source(&named("origin/feature/login", RefKind::Remote)), "feature/login");
-        assert_eq!(pr_source(&named("v1.0", RefKind::Tag)), "");
-        assert_eq!(pr_note(Some(578)), "; Pull request #578");
-        assert_eq!(pr_note(None), "");
-    }
 
     #[test]
     fn columns_give_way_to_the_message_in_narrow_panes() {
