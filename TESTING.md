@@ -156,6 +156,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 - Run `cargo test -p gitcraft workspace_label`. Open a workspace with one member and an unrelated tab already open, then verify existing tabs keep their positions and the remaining member opens. Narrow the window and check the workspace icon still opens Workspaces. Close all member tabs and verify the label disappears.
 
 - In **Workspaces**, use **Import Workspace File** with a .code-workspace file containing comments, two different repos, a duplicate subfolder, and a missing path. Verify the preview, remove one selection, and import. Open the saved workspace and confirm its repositories open in file order. Run `cargo test -p gitcraft-core editor_workspace` for the parsing and resolution regression.
+- Open Local and Remote in a repository with enough branches to scroll. Use the focus button on the Local header and scroll its branch list. Keep the other section headers in view, switch focus to Remote, and exit focus to confirm the original expanded sections and scroll position return.
+
 - Create two local branches with different committed edits to the same line. Set the other branch as a base in the repository conflict-prevention preferences. Open **Teams**, check the merge target and time, and select the predicted conflict. Confirm the preview compares the two committed versions while the checked-out branch, index, and working file stay unchanged.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.

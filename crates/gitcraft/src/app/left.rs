@@ -38,6 +38,31 @@ struct SideRequest {
 
 const SECTIONS: [&str; 12] = ["local", "remote", "worktrees", "gitflow", "lfs", "stashes", "patches", "prs", "issues", "teams", "tags", "submodules"];
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum FocusSection {
+    Local,
+    Remote,
+    Worktrees,
+}
+
+impl FocusSection {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+            Self::Worktrees => "worktrees",
+        }
+    }
+}
+
+fn section_contents(ui: &mut Ui, scope: FocusSection, focus: Option<FocusSection>, height: f32, add: impl FnOnce(&mut Ui)) {
+    if focus == Some(scope) {
+        egui::ScrollArea::vertical().id_salt(("focused-sidebar", scope)).max_height(height).auto_shrink([false, true]).show(ui, add);
+    } else {
+        add(ui);
+    }
+}
+
 impl App {
     /// Read the side sections' data again after the repository changed.
     pub(crate) fn want_side(&mut self, tab: u64) {
@@ -188,8 +213,13 @@ impl App {
         let f = filter.trim().to_lowercase();
         let matches = |n: &str| f.is_empty() || n.to_lowercase().contains(&f);
         let open_id = ui.scope_id().with(("left_open", tab));
+        let focus_id = ui.scope_id().with(("left_focus", tab));
+        let focus: Option<FocusSection> = ui.data(|d| d.get_temp(focus_id));
+        let mut next_focus = focus;
         let mut open: std::collections::HashMap<String, bool> = ui.data(|d| d.get_temp(open_id)).unwrap_or_default();
-        let is_open = |k: &str, open: &std::collections::HashMap<String, bool>| !f.is_empty() || open.get(k).copied().unwrap_or(false);
+        let is_open = |k: &str, open: &std::collections::HashMap<String, bool>| {
+            focus.map_or_else(|| !f.is_empty() || open.get(k).copied().unwrap_or(false), |section| section.key() == k)
+        };
         let mut toggled: Option<String> = None;
         let locals: Vec<&GitRef> = v.data.refs.iter().filter(|r| r.kind == RefKind::Local && matches(&r.name)).collect();
         let remotes: Vec<&GitRef> = v.data.refs.iter().filter(|r| r.kind == RefKind::Remote && matches(&r.name)).collect();
@@ -213,34 +243,49 @@ impl App {
             }
         }
         let mut select_sha: Option<String> = None;
-        egui::ScrollArea::vertical().id_salt(("left", tab)).auto_shrink([false, false]).show(ui, |ui| {
+        let header_count = 7
+            + usize::from(r.side.gitflow.as_ref().is_some_and(|g| g.initialized))
+            + usize::from(r.side.lfs.as_ref().is_some_and(|l| l.available && (l.enabled || !l.patterns.is_empty())))
+            + usize::from(!v.data.stashes.is_empty())
+            + usize::from(!tags.is_empty())
+            + usize::from(!v.data.submodules.is_empty());
+        let focus_height = (ui.available_height() - header_count as f32 * 30.0 - 20.0).max(64.0);
+        egui::ScrollArea::vertical().id_salt(("left", tab, focus)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             // LOCAL
             let head = v.data.head_branch.clone();
             let local_full: Vec<GitRef> = locals.iter().map(|r| (*r).clone()).collect();
-            let resp = section(ui, "LOCAL", Icon::Laptop, Some(locals.len()), is_open("local", &open), Some((Icon::Brush, "Clean up local branches")), &mut |_| later.push(Box::new(move |app| app.cleanup_dialog(tab))));
+            let resp = section_inner(ui, "LOCAL", Icon::Laptop, Some(locals.len()), is_open("local", &open), Some((Icon::Brush, "Clean up local branches")), &mut |_| later.push(Box::new(move |app| app.cleanup_dialog(tab))), Some(focus == Some(FocusSection::Local)));
+            if resp.2 {
+                next_focus = (focus != Some(FocusSection::Local)).then_some(FocusSection::Local);
+            }
             if resp.0 {
                 toggled = Some("local".into());
             }
             self.hide_all_menu(&resp.1, tab, v, &local_full, "local branches", later);
             if is_open("local", &open) {
                 let tree = BranchFolder::from_refs(locals.iter().map(|r| (r.name.as_str(), *r)));
-                ui.push_id("local_branches", |ui| {
-                    tree.draw(ui, 1, !f.is_empty(), &mut |ui, depth, label, branch| {
-                        self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
+                section_contents(ui, FocusSection::Local, focus, focus_height, |ui| {
+                    ui.push_id("local_branches", |ui| {
+                        tree.draw(ui, 1, !f.is_empty(), &mut |ui, depth, label, branch| {
+                            self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
+                        });
                     });
                 });
                 ui.add_space(4.0);
             }
             // REMOTE
             let remote_full: Vec<GitRef> = by_remote.iter().flat_map(|(_, l)| l.iter().map(|r| (*r).clone())).collect();
-            let resp = section(ui, "REMOTE", Icon::Cloud, Some(remotes.len()), is_open("remote", &open), Some((Icon::Plus, "Add a remote")), &mut |_| later.push(Box::new(move |app| app.add_remote(tab))));
+            let resp = section_inner(ui, "REMOTE", Icon::Cloud, Some(remotes.len()), is_open("remote", &open), Some((Icon::Plus, "Add a remote")), &mut |_| later.push(Box::new(move |app| app.add_remote(tab))), Some(focus == Some(FocusSection::Remote)));
+            if resp.2 {
+                next_focus = (focus != Some(FocusSection::Remote)).then_some(FocusSection::Remote);
+            }
             if resp.0 {
                 toggled = Some("remote".into());
             }
             self.hide_all_menu(&resp.1, tab, v, &remote_full, "remotes", later);
             if is_open("remote", &open) {
-                for (rem, refs) in &by_remote {
+                section_contents(ui, FocusSection::Remote, focus, focus_height, |ui| for (rem, refs) in &by_remote {
                     let rr = row(ui, 1, Icon::Cloud, rem, None, true, None);
                     let (rem2, refs2): (String, Vec<GitRef>) = (rem.clone(), refs.iter().map(|r| (*r).clone()).collect());
                     ctxmenu::attach(&rr, later, || {
@@ -269,17 +314,20 @@ impl App {
                             self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
                         });
                     });
-                }
+                });
                 ui.add_space(4.0);
             }
             // WORKTREES
-            let resp = section(ui, "WORKTREES", Icon::Network, Some(worktrees.len()), is_open("worktrees", &open), Some((Icon::Plus, "Add a new worktree")), &mut |_| later.push(Box::new(move |app| app.add_worktree(tab, None))));
+            let resp = section_inner(ui, "WORKTREES", Icon::Network, Some(worktrees.len()), is_open("worktrees", &open), Some((Icon::Plus, "Add a new worktree")), &mut |_| later.push(Box::new(move |app| app.add_worktree(tab, None))), Some(focus == Some(FocusSection::Worktrees)));
+            if resp.2 {
+                next_focus = (focus != Some(FocusSection::Worktrees)).then_some(FocusSection::Worktrees);
+            }
             if resp.0 {
                 toggled = Some("worktrees".into());
             }
             if is_open("worktrees", &open) {
                 let main = v.data.worktrees.first().map(|w| w.path.clone());
-                for w in &worktrees {
+                section_contents(ui, FocusSection::Worktrees, focus, focus_height, |ui| for w in &worktrees {
                     let is_main = Some(&w.path) == main.as_ref();
                     let label = if w.branch.is_empty() { w.path.clone() } else { w.branch.clone() };
                     let note = if is_main { "main worktree".to_owned() } else { w.path.clone() };
@@ -305,7 +353,7 @@ impl App {
                         }
                         items
                     });
-                }
+                });
                 ui.add_space(4.0);
             }
             // GITFLOW
@@ -421,14 +469,26 @@ impl App {
                 ui.add_space(4.0);
             }
             // PULL REQUESTS and ISSUES
-            self.hosted_sections(ui, tab, &*r, &mut open, &f, later);
+            if focus.is_some() {
+                let mut headers = std::collections::HashMap::new();
+                self.hosted_sections(ui, tab, &*r, &mut headers, "", later);
+                if let Some((section, _)) = headers.into_iter().find(|(_, is_open)| *is_open) {
+                    toggled = Some(section);
+                }
+            } else {
+                self.hosted_sections(ui, tab, &*r, &mut open, &f, later);
+            }
             // TEAMS: files that would conflict with the target branch.
             let conflicts = r.side.conflicts.as_ref();
             let n = conflicts.map_or(0, |(check, _)| check.files.len());
-            let teams_open = is_open("teams", &open) || (n > 0 && !open.contains_key("teams"));
+            let teams_open = focus.is_none() && (is_open("teams", &open) || (n > 0 && !open.contains_key("teams")));
             let resp = section(ui, "TEAMS", Icon::Users, (n > 0).then_some(n), teams_open, None, &mut |_| {});
             if resp.0 {
-                open.insert("teams".into(), !teams_open);
+                if focus.is_some() {
+                    toggled = Some("teams".into());
+                } else {
+                    open.insert("teams".into(), !teams_open);
+                }
             }
             if teams_open {
                 match conflicts {
@@ -530,10 +590,24 @@ impl App {
             ui.add_space(16.0);
         });
         if let Some(k) = toggled {
-            let now = open.get(&k).copied().unwrap_or(false);
-            open.insert(k, !now);
+            if let Some(section) = focus {
+                next_focus = None;
+                if section.key() != k {
+                    open.insert(k, true);
+                }
+            } else {
+                let now = open.get(&k).copied().unwrap_or(false);
+                open.insert(k, !now);
+            }
         }
-        ui.data_mut(|d| d.insert_temp(open_id, open));
+        ui.data_mut(|d| {
+            d.insert_temp(open_id, open);
+            if let Some(next) = next_focus {
+                d.insert_temp(focus_id, next);
+            } else {
+                d.remove::<FocusSection>(focus_id);
+            }
+        });
         if let Some(sha) = select_sha {
             r.ui.select(Selection::Commit(sha.clone()));
             r.ui.reveal_more = r.ui.history_filter.is_none() && solo.is_empty()
@@ -815,6 +889,12 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// A section header (30 px): chevron, icon, title, an action shown under the pointer, a count.
 /// Returns whether the title was clicked, and the header's response (for its menu).
 fn section(ui: &mut Ui, title: &str, icon: Icon, count: Option<usize>, open: bool, action: Option<(Icon, &str)>, on_action: &mut dyn FnMut(&mut Ui)) -> (bool, egui::Response) {
+    let (clicked, response, _) = section_inner(ui, title, icon, count, open, action, on_action, None);
+    (clicked, response)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn section_inner(ui: &mut Ui, title: &str, icon: Icon, count: Option<usize>, open: bool, action: Option<(Icon, &str)>, on_action: &mut dyn FnMut(&mut Ui), focus: Option<bool>) -> (bool, egui::Response, bool) {
     let c = p();
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
@@ -853,8 +933,25 @@ fn section(ui: &mut Ui, title: &str, icon: Icon, count: Option<usize>, open: boo
             action_clicked = true;
             on_action(ui);
         }
+        right -= 24.0;
     }
-    (resp.clicked() && !action_clicked, resp)
+    let focus_clicked = focus.is_some_and(|focused| {
+        let rect = Rect::from_min_size(pos2(right - 18.0, rect.center().y - 9.0), Vec2::splat(18.0));
+        let button = ui.interact(rect, ui.scope_id().with(("section-focus", title)), Sense::click());
+        let label = if focused { "Restore sidebar sections".into() } else { format!("Focus {} section", title.to_lowercase()) };
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if focused || hovered || button.has_focus() {
+            if button.hovered() || focused {
+                ui.painter().rect_filled(rect, CornerRadius::same(3), if focused { ACCENT.gamma_multiply(0.22) } else { c.white(0.1) });
+            }
+            if button.has_focus() {
+                ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            }
+            icons::paint(ui, rect, if focused { Icon::X } else { Icon::ScanLine }, 13.0, if focused { c.white(1.0) } else { c.white(0.7) });
+        }
+        button.tip(label).clicked()
+    });
+    (resp.clicked() && !action_clicked && !focus_clicked, resp, focus_clicked)
 }
 
 /// A 24 px row in a section.
