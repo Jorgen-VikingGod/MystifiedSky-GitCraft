@@ -118,6 +118,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - The tag dialog shows the exact target commit and Git's tag signing settings, with room for a multiline annotation. Annotated tags honor Git's signing preference, and when Git rejects a tag, your name and annotation stay in the dialog.
 
 - Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
+- The tab strip shows the name of the workspace you opened, with an icon on narrow windows. Select it to manage workspaces.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
