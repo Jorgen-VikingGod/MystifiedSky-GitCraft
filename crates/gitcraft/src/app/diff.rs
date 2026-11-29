@@ -448,10 +448,16 @@ impl App {
             widgets::status_mark(ui, path_icon, status);
         }
         let mut right = bar.right() - 8.0;
-        let close = Rect::from_min_size(pos2(right - 24.0, bar.center().y - 12.0), Vec2::splat(24.0));
-        let xr = ui.interact(close, ui.scope_id().with("diff_close"), Sense::click()).tip("Close (Esc)");
-        icons::paint(ui, close, Icon::X, 16.0, if xr.hovered() { c.white(1.0) } else { c.fg2 });
-        if xr.clicked() {
+        let back = Rect::from_min_size(pos2(right - 24.0, bar.center().y - 12.0), Vec2::splat(24.0));
+        let return_label = match target.source {
+            DiffSource::Commit(_) => "Back to commit details (Esc)",
+            DiffSource::Range(..) => "Back to comparison (Esc)",
+            _ => "Back to working changes (Esc)",
+        };
+        let return_button = ui.interact(back, ui.scope_id().with("diff_close"), Sense::click()).tip(return_label);
+        return_button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), return_label));
+        icons::paint(ui, back, Icon::ArrowLeft, 16.0, if return_button.hovered() { c.white(1.0) } else { c.fg2 });
+        if return_button.clicked() {
             r.ui.diff = None;
         }
         right -= 30.0;
@@ -465,7 +471,8 @@ impl App {
             let f = target.file.clone();
             later.push(Box::new(move |app| app.act_quiet(tab, Action::Stage { paths: vec![f] }, true)));
         }
-        if let Some(v) = v {
+        let spare_metadata = w >= 320.0 || !(can_stage || can_unstage);
+        if let Some(v) = v && spare_metadata {
             let encoding = if v.binary { "Binary" } else { v.encoding.as_str() };
             bar_ui.label(egui::RichText::new(encoding).size(11.0).color(c.fg3));
         }
@@ -476,7 +483,7 @@ impl App {
         } else {
             cache.and_then(|c| c.comparison.as_ref()).filter(|(ws, _)| *ws == ignore_ws).map(|(_, cmp)| (cmp.removed, cmp.added))
         };
-        if let Some((removed, added)) = counts.filter(|_| !r.diff_ui.file_view) {
+        if let Some((removed, added)) = counts.filter(|_| !r.diff_ui.file_view && spare_metadata) {
             bar_ui.label(egui::RichText::new(format!("−{removed}")).size(11.5).color(REMOVED));
             bar_ui.label(egui::RichText::new(format!("+{added}")).size(11.5).color(GOOD));
         }
@@ -494,12 +501,83 @@ impl App {
             let path_rect = Rect::from_min_size(pos2(bar.left() + 34.0, bar.top()), vec2(rest - 2.0, bar.height()));
             ui.interact(path_rect, ui.scope_id().with("diff_renamed_path"), Sense::hover()).tip(format!("{old} → {}", target.file));
         }
+        let compact = w < 550.0;
+        let popup_was_open = egui::Popup::is_any_open(ui.ctx());
+        let toggle = |ui: &mut Ui, icon: Icon, tip: &str, on: bool| -> bool {
+            let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tip));
+            if on {
+                ui.painter().rect_filled(rect, CornerRadius::same(3), ACCENT.gamma_multiply(0.3));
+            } else if resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(3), c.white(0.1));
+            }
+            icons::paint(ui, rect, icon, 14.0, if on || resp.hovered() { c.white(1.0) } else { c.fg2 });
+            resp.tip(tip).clicked()
+        };
         let (next, prev) = egui::Frame::new()
             .fill(c.toolbar)
             .inner_margin(egui::Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                let show_diff_controls = !r.diff_ui.file_view;
+                let (next, prev) = ui.horizontal_wrapped(|ui| {
+                    let prev = show_diff_controls && toggle(ui, Icon::ArrowUp, "Previous change", false);
+                    let next = show_diff_controls && toggle(ui, Icon::ArrowDown, "Next change", false);
+                    for (label, file_view) in [("File View", true), ("Diff View", false)] {
+                        if ui.selectable_label(r.diff_ui.file_view == file_view, label).clicked() && r.diff_ui.file_view != file_view {
+                            r.diff_ui.find.source_changed();
+                            r.diff_ui.file_view = file_view;
+                        }
+                    }
+                    let modes = [("hunk", Icon::Rows3, "Hunk View"), ("inline", Icon::TextQuote, "Inline View"), ("split", Icon::Columns2, "Split View")];
+                    if compact {
+                        let display = widgets::button(ui, Kind::Default, Some(Icon::Settings2), "Display", 22.0, true).tip("Diff display settings");
+                        egui::Popup::menu(&display).show(|ui| {
+                            if ui.selectable_label(wrap, "Word Wrap").clicked() {
+                                later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
+                                ui.close();
+                            }
+                            if show_diff_controls {
+                                if ui.selectable_label(ignore_ws, "Ignore Leading/Trailing Whitespace").clicked() {
+                                    later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                for (mode, _, label) in modes {
+                                    if ui.selectable_label(requested_mode == mode, label).clicked() {
+                                        later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                    } else {
+                        if toggle(ui, Icon::WrapText, "Word Wrap", wrap) {
+                            later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
+                        }
+                        if show_diff_controls {
+                            if toggle(ui, Icon::Pilcrow, "Ignore Leading/Trailing Whitespace", ignore_ws) {
+                                later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
+                            }
+                            for (mode, icon, label) in modes {
+                                if toggle(ui, icon, label, requested_mode == mode) {
+                                    later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
+                                }
+                            }
+                        }
+                    }
+                    if !show_diff_controls {
+                        let markdown = is_markdown(&target.file) && v.is_some_and(|v| !v.binary && !v.too_large) && !r.diff_ui.editing;
+                        if markdown && toggle(ui, Icon::FileText, if r.diff_ui.md_preview { "Show the Markdown code" } else { "Preview the Markdown" }, r.diff_ui.md_preview) {
+                            r.diff_ui.md_preview = !r.diff_ui.md_preview;
+                        }
+                        if v.is_some_and(|v| !v.binary && !v.too_large) && toggle(ui, Icon::Search, "Find in file", r.diff_ui.find.open) {
+                            r.diff_ui.find.show();
+                        }
+                    }
+                    (next, prev)
+                }).inner;
                 ui.horizontal_wrapped(|ui| {
                     if lockable {
                         let text = match (&lock, &r.side.locks) {
@@ -547,12 +625,6 @@ impl App {
                     }
                     let src = source_label(&target.source);
                     ui.label(egui::RichText::new(src).size(12.0).monospace().color(c.fg2));
-                    for (label, file_view) in [("File View", true), ("Diff View", false)] {
-                        if ui.selectable_label(r.diff_ui.file_view == file_view, label).clicked() && r.diff_ui.file_view != file_view {
-                            r.diff_ui.find.source_changed();
-                            r.diff_ui.file_view = file_view;
-                        }
-                    }
                     ui.add_space(6.0);
                     if !r.diff_ui.editing {
                         let historical = match &target.source {
@@ -577,52 +649,12 @@ impl App {
                             }));
                         }
                     }
-                    ui.add_space(6.0);
-                    let toggle = |ui: &mut Ui, icon: Icon, tip: &str, on: bool| -> bool {
-                        let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), Sense::click());
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tip));
-                        if on {
-                            ui.painter().rect_filled(rect, CornerRadius::same(3), ACCENT.gamma_multiply(0.3));
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(3), c.white(0.1));
-                        }
-                        icons::paint(ui, rect, icon, 14.0, if on || resp.hovered() { c.white(1.0) } else { c.fg2 });
-                        resp.tip(tip).clicked()
-                    };
-                    if toggle(ui, Icon::WrapText, "Word Wrap", wrap) {
-                        later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
-                    }
-                    if r.diff_ui.file_view {
-                        let markdown = is_markdown(&target.file) && v.is_some_and(|v| !v.binary && !v.too_large) && !r.diff_ui.editing;
-                        if markdown && toggle(ui, Icon::FileText, if r.diff_ui.md_preview { "Show the Markdown code" } else { "Preview the Markdown" }, r.diff_ui.md_preview) {
-                            r.diff_ui.md_preview = !r.diff_ui.md_preview;
-                        }
-                        if v.is_some_and(|v| !v.binary && !v.too_large)
-                            && toggle(ui, Icon::Search, "Find in file", r.diff_ui.find.open)
-                        {
-                            r.diff_ui.find.show();
-                        }
-                        (false, false)
-                    } else {
-                        if toggle(ui, Icon::Pilcrow, "Ignore Leading/Trailing Whitespace", ignore_ws) {
-                            later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
-                        }
-                        ui.add_space(4.0);
-                        for (m, icon, tip) in [("hunk", Icon::Rows3, "Hunk View"), ("inline", Icon::TextQuote, "Inline View"), ("split", Icon::Columns2, "Split View")] {
-                            if toggle(ui, icon, tip, requested_mode == m) {
-                                later.push(Box::new(move |app| app.settings.set("diffMode", m)));
-                            }
-                        }
-                        ui.add_space(4.0);
-                        let prev = toggle(ui, Icon::ArrowUp, "Previous change", false);
-                        let next = toggle(ui, Icon::ArrowDown, "Next change", false);
-                        (next, prev)
-                    }
-                }).inner
+                });
+                (next, prev)
             }).inner;
         // Keys: Esc closes, S / U stage and unstage, Ctrl+S saves.
         let typing = ui.ctx().egui_wants_keyboard_input();
-        if !super::dialog_open(ui.ctx()) {
+        if !super::dialog_open(ui.ctx()) && !popup_was_open && !egui::Popup::is_any_open(ui.ctx()) {
             let (mut esc, s_key, u_key, save) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::S) && i.modifiers.is_none(), i.key_pressed(egui::Key::U) && i.modifiers.is_none(), i.key_pressed(egui::Key::S) && i.modifiers.command));
             if esc && r.diff_ui.find.open && (r.diff_ui.file_view || mode != "hunk") {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));

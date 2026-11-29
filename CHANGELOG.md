@@ -103,6 +103,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Repository Management shows when each working copy was checked, displays repository operations in progress, and explains why an unavailable repository could not be read. Refresh status rereads local state without fetching.
 - The commit graph looks beyond the first page of open pull requests. Worktrees of the same hosted repository share the request, and badges remain visible while a refresh is running.
 - Commit search shows your position among matches, looks through older history as you advance, and returns to the original graph viewport when closed.
+- File diffs keep previous and next change above file actions. Narrow panes move view modes, word wrap, and whitespace options into a Display menu and keep a back button on the file header.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
