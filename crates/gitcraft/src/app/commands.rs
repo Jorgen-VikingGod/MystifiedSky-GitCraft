@@ -22,6 +22,35 @@ struct WorktreeForm {
     start: Option<String>,
 }
 
+fn tag_context(path: &str, target: &str) -> Result<(String, String), String> {
+    let dir = Path::new(path);
+    let revision = gitcraft_core::git::run(dir, &["rev-parse", "--verify", "--end-of-options", &format!("{target}^{{commit}}")]);
+    if !revision.ok {
+        return Err("Select a commit before creating a tag.".into());
+    }
+    let commit = gitcraft_core::session::commit_details(path, revision.stdout.trim())?;
+    let keys = ["tag.gpgsign", "tag.forcesignannotated", "gpg.format", "user.signingkey"].map(str::to_owned);
+    let config = gitcraft_core::prefs::config_get(Some(dir), "", &keys);
+    let on = |key: &str| config.get(key).is_some_and(|value| value == "true");
+    let configured = |key: &str| config.get(key).map(String::as_str).filter(|value| !value.is_empty());
+    let signing = if on("tag.gpgsign") {
+        "Git signs all tags"
+    } else if on("tag.forcesignannotated") {
+        "Git signs annotated tags"
+    } else {
+        "Git tag signing is off"
+    };
+    let signing = if on("tag.gpgsign") || on("tag.forcesignannotated") {
+        let format = configured("gpg.format").unwrap_or("openpgp");
+        let key = configured("user.signingkey").unwrap_or("Git's default key");
+        format!("{signing} · {format} · {key}")
+    } else {
+        signing.to_owned()
+    };
+    let note = format!("Commit {}\n{}\n\nSigning on open · {signing}", commit.sha, commit.summary);
+    Ok((commit.sha, note))
+}
+
 impl App {
     pub(crate) fn confirm_act(&mut self, tab: u64, title: &str, text: &str, confirm: &str, action: Action) {
         self.dialog = Some(Dialog::confirm_with(title, text, confirm, true, move |app, _| app.act(tab, action)));
@@ -53,7 +82,7 @@ impl App {
         }).unwrap_or_default();
         let mut fields = vec![Field::new("value", label, FieldKind::Text)];
         if let Some(extra) = extra {
-            fields.push(Field::new("extra", extra, FieldKind::Text));
+            fields.push(Field::new("extra", extra, FieldKind::Multiline(5)));
         }
         let cache: std::cell::RefCell<HashMap<String, Option<String>>> = Default::default();
         let mut d = Dialog::new(title, Body::Form { intro: String::new(), fields, grid: false })
@@ -82,18 +111,51 @@ impl App {
     }
 
     pub(crate) fn prompt_tag(&mut self, tab: u64, at: Option<String>, annotated: bool, name: String) {
-        let title = if annotated { "Create annotated tag here" } else { "Create tag here" };
-        let extra = if annotated { "Annotation message" } else { "Annotation message (optional, makes an annotated tag)" };
-        self.ref_prompt(tab, title, "Tag name", &name, "Create Tag", "tag", Some(extra), move |app, v| {
-            let msg = v.text("extra");
-            if annotated && msg.trim().is_empty() {
-                if let Some(dialog) = app.dialog.as_mut() {
-                    dialog.error = Some("Enter an annotation message to create an annotated tag.".into());
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let title = if annotated { "Create annotated tag" } else { "Create tag" };
+        let dialog = Dialog::new(title, Body::Text("Reading the target commit and tag signing settings…".into()));
+        let token = dialog.token;
+        self.show_dialog(dialog);
+        self.spawn(move || {
+            let context = tag_context(&path, at.as_deref().unwrap_or("HEAD"));
+            super::Msg::Apply(Box::new(move |app| {
+                if app.dialog.as_ref().is_none_or(|dialog| dialog.token != token) {
+                    return;
                 }
-                return;
-            }
-            app.act_from_ref_dialog(tab, Action::CreateTag { name: s(v, "value"), at: at.clone(), message: Some(msg).filter(|m| !m.is_empty()) });
+                let (sha, intro) = match context {
+                    Ok(context) => context,
+                    Err(error) => {
+                        app.show_dialog(Dialog::new(title, Body::Info(error)).cancel_label("Close"));
+                        return;
+                    }
+                };
+                app.show_tag_form(tab, title, annotated, &name, sha, intro);
+            }))
         });
+    }
+
+    pub(super) fn show_tag_form(&mut self, tab: u64, title: &str, annotated: bool, name: &str, sha: String, intro: String) {
+        let extra = if annotated { "Annotation message" } else { "Annotation message (optional)" };
+        self.ref_prompt(tab, title, "Tag name", name, "Create Tag", "tag", Some(extra), move |app, v| {
+            let message = v.text("extra");
+            app.act_from_ref_dialog(tab, Action::CreateTag {
+                name: s(v, "value"), at: Some(sha.clone()), message: (!message.trim().is_empty()).then_some(message),
+            });
+        });
+        if let Some(dialog) = &mut self.dialog {
+            dialog.width = dialog.width.max(550.0);
+            if let Body::Form { intro: text, .. } = &mut dialog.body {
+                *text = intro;
+            }
+            if annotated {
+                let valid_name = dialog.check.take();
+                dialog.check = Some(Box::new(move |values| {
+                    valid_name.as_ref().and_then(|check| check(values)).or_else(|| {
+                        values.text("extra").trim().is_empty().then(|| "Enter an annotation message.".into())
+                    })
+                }));
+            }
+        }
     }
 
     pub(crate) fn prompt_rename_branch(&mut self, tab: u64, old: &str) {

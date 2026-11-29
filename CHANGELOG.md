@@ -111,6 +111,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Renamed files show separate previous and current paths in comparisons and file history. You can copy either path.
 
 - File diffs keep previous and next change above file actions. Narrow panes move view modes, word wrap, and whitespace options into a Display menu and keep a back button on the file header.
+- The tag dialog shows the exact target commit and Git's tag signing settings, with room for a multiline annotation. Annotated tags honor Git's signing preference, and when Git rejects a tag, your name and annotation stay in the dialog.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

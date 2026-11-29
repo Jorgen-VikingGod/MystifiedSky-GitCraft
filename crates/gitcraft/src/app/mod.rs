@@ -1371,7 +1371,7 @@ mod tests {
         use gitcraft_core::git::{GitRef, RefKind, RepoData};
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
-        let path = std::env::temp_dir().join("gitcraft-tag-dialog-fixture");
+        let path = std::env::temp_dir();
         let path = path.to_string_lossy().into_owned();
         let tab = app.repo_tab_id(&path);
         let tag = GitRef { name: "v1".into(), full: "refs/tags/v1".into(), sha: String::new(), kind: RefKind::Tag,
@@ -1380,10 +1380,11 @@ mod tests {
         app.repo_mut(tab).unwrap().view = Some(gitcraft_core::session::RepoView {
             path, name: String::new(), data, graph: Default::default(), history_cursor: None, undo: Default::default(),
         });
-        app.prompt_tag(tab, None, true, "v1".into());
+        app.show_tag_form(tab, "Create annotated tag", true, "v1", "abc".into(), "Commit abc\nGit tag signing is off".into());
         let dialog = app.dialog.as_mut().unwrap();
         assert_eq!(dialog.check.as_ref().unwrap()(&dialog.values).as_deref(), Some("The tag v1 already exists."));
         dialog.values.0.insert("value".into(), dialogs::Value::Text("v2".into()));
+        assert_eq!(dialog.check.as_ref().unwrap()(&dialog.values).as_deref(), Some("Enter an annotation message."));
         dialog.values.0.insert("extra".into(), dialogs::Value::Text("Release notes".into()));
         dialog.busy = Some("Working".into());
         let token = dialog.token;
@@ -1395,6 +1396,8 @@ mod tests {
         assert_eq!(dialog.values.text("value"), "v2");
         assert_eq!(dialog.values.text("extra"), "Release notes");
         assert_eq!(dialog.error.as_deref(), Some("tag 'v2' already exists"));
+        assert!(matches!(&dialog.body, dialogs::Body::Form { intro, fields, .. }
+            if intro.contains("Commit abc") && matches!(fields[1].kind, dialogs::FieldKind::Multiline(5))));
     }
 
     #[test]

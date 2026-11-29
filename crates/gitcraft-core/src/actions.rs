@@ -1223,7 +1223,8 @@ impl Engine {
                 if let Err(error) = validate_ref_name(dir, "tag", &name) { return done(git::GitOut::failed(&error), ""); }
                 let at = at.unwrap_or_else(|| "HEAD".into());
                 let o = match message.as_deref().filter(|m| !m.trim().is_empty()) {
-                    Some(m) => self.git(dir, &["tag", "-a", "-m", m, "--", &name, &at]),
+                    // A message implies annotation. Explicit -a would override tag.forceSignAnnotated.
+                    Some(m) => self.git(dir, &["tag", "-m", m, "--", &name, &at]),
                     None => self.git(dir, &["tag", "--", &name, &at]),
                 };
                 if o.ok {
@@ -2726,6 +2727,28 @@ mod tests {
         fs::remove_file(d.join("new.txt")).unwrap();
         assert!(e.perform(&repo, Action::Redo).ok);
         assert_eq!(head(&d), first);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn annotated_tag_honors_git_signing_preferences() {
+        let d = temp_repo("tag-signing-preference");
+        let apply = |args: &[&str]| assert!(git::run(&d, args).ok, "{args:?}");
+        apply(&["commit", "--allow-empty", "-qm", "target"]);
+        apply(&["config", "tag.gpgSign", "false"]);
+        apply(&["config", "tag.forceSignAnnotated", "true"]);
+        apply(&["config", "gpg.format", "ssh"]);
+        let missing_key = d.join("missing-fixture-key");
+        apply(&["config", "user.signingkey", missing_key.to_str().unwrap()]);
+        let e = Engine::default();
+        let create = || e.perform(d.to_str().unwrap(), Action::CreateTag {
+            name: "review".into(), at: Some(head(&d)), message: Some("Signed when configured".into()),
+        });
+        assert!(!create().ok);
+        assert!(!git::run(&d, &["show-ref", "--verify", "--quiet", "refs/tags/review"]).ok);
+        apply(&["config", "tag.forceSignAnnotated", "false"]);
+        assert!(create().ok);
+        assert_eq!(git::run(&d, &["cat-file", "-t", "refs/tags/review"]).stdout.trim(), "tag");
         let _ = fs::remove_dir_all(&d);
     }
 
