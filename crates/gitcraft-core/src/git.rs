@@ -193,6 +193,10 @@ pub struct LogEntry {
     pub ok: bool,
     pub output: String,
     #[serde(skip)]
+    pub repository: Option<String>,
+    #[serde(skip)]
+    pub operation: &'static str,
+    #[serde(skip)]
     pub pull: Option<PullLogLink>,
 }
 
@@ -347,7 +351,7 @@ pub(crate) fn english_diagnostics(command: &mut Command) {
     command.env("LC_MESSAGES", "C").env("LANGUAGE", "C");
 }
 
-fn command_args<'a>(mut args: &'a [&'a str]) -> &'a [&'a str] {
+pub(crate) fn command_args<'a>(mut args: &'a [&'a str]) -> &'a [&'a str] {
     while let Some((first, rest)) = args.split_first() {
         if !first.starts_with('-') { break; }
         args = if matches!(*first, "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") {
