@@ -2020,6 +2020,41 @@ fn lfs_patterns_include_nested_paths_and_spaces_when_lfs_is_installed() {
 }
 
 #[test]
+fn lfs_cache_prune_refuses_stale_candidates_and_unverifiable_storage() {
+    let root = fixture("gitcraft-lfs-cache-");
+    let dir = root.path();
+    if !crate::manage::git_lfs_available(dir) { return; }
+    let remote = tempfile::tempdir().unwrap();
+    assert!(git::run(remote.path(), &["init", "--bare", "-q"]).ok);
+    let run = |args: &[&str]| {
+        let result = git::run(dir, args);
+        assert!(result.ok, "{}", result.message());
+    };
+    run(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    run(&["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    // SHA-256 for "hello".
+    let oid = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let object = dir.join(".git/lfs/objects/2c/f2").join(oid);
+    std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+    std::fs::write(&object, b"hello").unwrap();
+    let preview = crate::manage::preview_lfs_prune(dir).unwrap();
+    assert_eq!(preview.objects, [oid]);
+    assert_eq!(preview.bytes, 5);
+    let prune = |preview| Engine::default().perform(&dir.to_string_lossy(), Action::LfsPrune { preview });
+    let mut stale = preview.clone();
+    stale.bytes += 1;
+    assert!(prune(stale).message.contains("cache changed"));
+    let unverified = prune(preview.clone());
+    assert!(!unverified.ok, "{}", unverified.message);
+    assert!(unverified.message.contains("batch verification"), "{}", unverified.message);
+    assert!(object.is_file());
+    assert!(dir.join("file.txt").is_file());
+
+    run(&["config", "lfs.storage", "shared-cache"]);
+    assert!(crate::manage::preview_lfs_prune(dir).unwrap_err().contains("shared"));
+}
+
+#[test]
 fn history_filters_use_git_pickaxe_and_survive_paging() {
     let fixture = fixture("gitcraft-history-filter-");
     let dir = fixture.path();

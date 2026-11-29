@@ -2,6 +2,8 @@
 
 Use automated tests on each OS, then test the installed app in a real desktop session. The release workflow builds packages for all three platforms; the test workflow runs the suites on each OS. Neither replaces interactive validation.
 
+For Git LFS cache cleanup, use a disposable repository with an old cached LFS object. Run **Review Git LFS Cache Cleanup** from the command palette and check the estimate. Cancel and confirm the object is still present. Reopen the review and confirm that a missing or unreachable backup leaves the cache intact. Repeat with a backed-up object and check that the working file is still present and older content can be downloaded again.
+
 ## Ubuntu on a Windows development machine
 
 For quick Linux development, use a separate Ubuntu 24.04 WSL 2 distribution with WSLg. From an administrator PowerShell terminal:

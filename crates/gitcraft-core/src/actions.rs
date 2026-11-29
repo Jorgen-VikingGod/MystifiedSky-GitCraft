@@ -278,6 +278,7 @@ pub enum Action {
     LfsTrack { pattern: String, #[serde(default)] lockable: bool },
     LfsUntrack { pattern: String },
     LfsPull,
+    LfsPrune { preview: crate::manage::LfsPrunePreview },
     LfsLock { path: String },
     LfsUnlock { path: String, force: bool },
     /// Add a pattern to .gitignore; `untrack` also removes matching tracked files from the index.
@@ -1813,6 +1814,18 @@ impl Engine {
             }
             Action::LfsUntrack { pattern } => done(self.git(dir, &["lfs", "untrack", pattern.trim()]), &format!("LFS no longer tracks {}", pattern.trim())),
             Action::LfsPull => done(self.git(dir, &["lfs", "pull"]), "LFS files downloaded"),
+            Action::LfsPrune { preview } => {
+                match crate::manage::preview_lfs_prune(dir) {
+                    Ok(current) if current == preview && !current.objects.is_empty() => {
+                        if !current.supports_verification {
+                            return ActionResult { ok: false, message: "Cache cleanup requires a remote that supports Git LFS batch verification.".into() };
+                        }
+                    }
+                    Ok(_) => return ActionResult { ok: false, message: "The LFS cache changed. Preview cleanup again before pruning.".into() },
+                    Err(message) => return ActionResult { ok: false, message },
+                }
+                done(self.git(dir, crate::manage::LFS_VERIFY_PRUNE_ARGS), "Git LFS cache cleaned up")
+            }
             Action::LfsLock { path } => done(self.git(dir, &["lfs", "lock", "--", &path]), &format!("Locked {path}")),
             Action::LfsUnlock { path, force } => {
                 let o = if force { self.git(dir, &["lfs", "unlock", "--force", "--", &path]) } else { self.git(dir, &["lfs", "unlock", "--", &path]) };

@@ -387,6 +387,7 @@ impl App {
             item("Git LFS: enable for this repository", ctxmenu::act(tab, Action::LfsInstall)),
             item("Git LFS: track a pattern...", move |app| app.lfs_track_prompt(tab)),
             item("Git LFS: pull LFS files", ctxmenu::act(tab, Action::LfsPull)),
+            item("Git LFS: review cache cleanup...", move |app| app.review_lfs_cache(tab)),
         ]
     }
 

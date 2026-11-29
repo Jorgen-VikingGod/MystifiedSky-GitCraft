@@ -379,6 +379,74 @@ pub fn lfs_info(dir: &Path) -> LfsInfo {
     LfsInfo { available: true, version: v.stdout.trim().to_string(), enabled, patterns, locks: vec![] }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LfsPrunePreview {
+    pub objects: Vec<String>,
+    pub bytes: u64,
+    pub remote: String,
+    pub supports_verification: bool,
+}
+
+pub(crate) const LFS_VERIFY_PRUNE_ARGS: &[&str] = &[
+    "-c", "lfs.fetchexclude=", "-c", "lfs.basictransfersonly=true", "-c", "lfs.standalonetransferagent=",
+    "lfs", "prune", "--verify-remote", "--verify-unreachable", "--when-unverified=halt",
+];
+
+pub fn preview_lfs_prune(dir: &Path) -> Result<LfsPrunePreview, String> {
+    let env = crate::read_jobs::run_bounded(git::git_command(dir, &["lfs", "env"]), None,
+        std::time::Duration::from_secs(10), "Git LFS configuration check timed out.");
+    if !env.ok { return Err(env.message()); }
+    let media = env.stdout.lines().find_map(|line| line.strip_prefix("LocalMediaDir="))
+        .ok_or("Git LFS did not report its cache location.")?;
+    let common = git::run(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if !common.ok { return Err(common.message()); }
+    let common_path = Path::new(common.stdout.trim());
+    let expected = common_path.canonicalize().map_err(|error| error.to_string())?.join("lfs").join("objects");
+    let media = Path::new(media);
+    let default_storage = match media.canonicalize() {
+        Ok(resolved) => resolved == expected,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => media == common_path.join("lfs").join("objects"),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !default_storage {
+        return Err("Cache cleanup is unavailable for a custom or shared Git LFS storage directory.".into());
+    }
+    let remote = git::run(dir, &["config", "--get", "lfs.pruneremotetocheck"]);
+    let remote = if remote.ok && !remote.stdout.trim().is_empty() { remote.stdout.trim().to_owned() } else { "origin".into() };
+    let named_endpoint = format!("Endpoint ({remote})=");
+    let endpoint = env.stdout.lines().find_map(|line| line.strip_prefix(&named_endpoint))
+        .or_else(|| env.stdout.lines().find_map(|line| line.strip_prefix("Endpoint=")));
+    // Standalone file transfers can report verification success even with an empty remote.
+    // Require a Git LFS batch endpoint and use only its basic transfer when pruning.
+    let supports_verification = git::run(dir, &["remote", "get-url", "--", &remote]).ok &&
+        endpoint.is_some_and(|endpoint| endpoint.starts_with("https://") || endpoint.starts_with("http://"));
+    let mut command = git::git_command(dir, &["-c", "lfs.fetchexclude=", "lfs", "prune", "--dry-run", "--verbose", "--no-verify-remote"]);
+    command.env("LC_ALL", "C");
+    let result = crate::read_jobs::run(command, 8 * 1024 * 1024, None);
+    if !result.ok { return Err(result.message()); }
+    let mut objects = Vec::new();
+    let mut bytes = 0_u64;
+    for line in result.stdout.split(['\r', '\n']).chain(result.stderr.split(['\r', '\n'])) {
+        let Some(details) = line.trim().strip_prefix("* ") else { continue };
+        let Some(oid) = details.split_whitespace().next().filter(|oid| oid.len() == 64 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())) else {
+            return Err("Git LFS returned an unrecognized cache candidate. Update Git LFS and try again.".into());
+        };
+        let object = expected.join(&oid[..2]).join(&oid[2..4]).join(oid);
+        let resolved = object.canonicalize().map_err(|error| error.to_string())?;
+        if resolved != object || !resolved.is_file() {
+            return Err("A Git LFS cache object points outside its expected location.".into());
+        }
+        bytes = bytes.saturating_add(resolved.metadata().map_err(|error| error.to_string())?.len());
+        objects.push(oid.to_owned());
+    }
+    objects.sort_unstable();
+    if objects.windows(2).any(|pair| pair[0] == pair[1]) || (objects.is_empty() &&
+        (result.stdout.contains("would be pruned") || result.stderr.contains("would be pruned"))) {
+        return Err("Git LFS returned incomplete cache details. Update Git LFS and try again.".into());
+    }
+    Ok(LfsPrunePreview { objects, bytes, remote, supports_verification })
+}
+
 pub fn lfs_lockable(dir: &Path, path: &str) -> Result<bool, String> {
     let result = git::run_limited(dir, &["check-attr", "-z", "filter", "lockable", "--", path], 64 * 1024);
     if !result.ok { return Err(result.message()); }
