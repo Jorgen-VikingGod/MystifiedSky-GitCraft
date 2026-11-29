@@ -1477,7 +1477,7 @@ fn describe_ref(r: &GitRef, v: &RepoView) -> String {
         RefKind::Local => "Local Branch",
     };
     let counts = ref_counts(r);
-    if counts.is_empty() { format!("{} ({kind})", r.name) } else { format!("{} ({kind}) ? {counts}", r.name) }
+    if counts.is_empty() { format!("{} ({kind})", r.name) } else { format!("{} ({kind}) · {counts}", r.name) }
 }
 
 const REF_LABEL_PAD: f32 = 5.0;
@@ -1487,8 +1487,8 @@ const REF_LABEL_GAP: f32 = 4.0;
 fn ref_counts(r: &GitRef) -> String {
     let mut counts = String::new();
     if r.kind == RefKind::Local {
-        if r.ahead > 0 { counts.push_str(&format!("?{}", r.ahead)); }
-        if r.behind > 0 { counts.push_str(&format!("?{}", r.behind)); }
+        if r.ahead > 0 { counts.push_str(&format!("↑{}", r.ahead)); }
+        if r.behind > 0 { counts.push_str(&format!("↓{}", r.behind)); }
     }
     counts
 }
@@ -1715,7 +1715,7 @@ mod tests {
                 _ => None,
             }).collect::<Vec<_>>();
             assert!(text.contains(&"main"));
-            assert_eq!(text.contains(&"↑21↓12"), counts_visible);
+            assert_eq!(text.contains(&"↑21↓12"), counts_visible, "{text:?}");
         }
     }
 
