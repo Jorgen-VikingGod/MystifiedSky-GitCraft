@@ -466,8 +466,46 @@ impl App {
             fields.push(Field::new("tag", "Tag message", FieldKind::Text).placeholder("tag message"));
         }
         let name = name.to_owned();
-        let d = Dialog::form(&format!("Finish {label}: {name}"), fields, &format!("Finish {label}"), move |app, v| {
-            app.act(tab, Action::GitflowFinish { kind: kind.into(), name, keep: !v.flag("delete"), tag_message: s(v, "tag") })
+        let d = Dialog::form(&format!("Finish {label} · {name}"), fields, "Review Finish", move |app, v| {
+            let Some(repo) = app.repo(tab) else { return };
+            let path = repo.path.clone();
+            let keep = !v.flag("delete");
+            let tag_message = s(v, "tag");
+            app.spawn(move || {
+                let reviewed = gitcraft_core::manage::preview_gitflow_finish(Path::new(&path), kind, &name);
+                super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if app.active != tab || app.dialog.is_some() || app.repo(tab).is_none_or(|repo| repo.path != path) {
+                        return;
+                    }
+                    let reviewed = match reviewed {
+                        Ok(reviewed) => reviewed,
+                        Err(error) => {
+                            app.dialog = Some(Dialog::info("Gitflow finish unavailable", &error));
+                            return;
+                        }
+                    };
+                    let title = format!("Review Gitflow finish · {name}");
+                    let mut effects = format!("Source · {}\n{}", reviewed.source.branch, reviewed.source.sha);
+                    for (index, target) in reviewed.targets.iter().enumerate() {
+                        if index == 0 && reviewed.existing_tag_commit.is_some() {
+                            effects.push_str(&format!("\n\nPreviously merged into {}", target.branch));
+                        } else {
+                            effects.push_str(&format!("\n\nMerge into {}\n{}", target.branch, target.sha));
+                        }
+                        if index == 0 && let Some(tag) = &reviewed.tag {
+                            if let Some(existing) = &reviewed.existing_tag_commit {
+                                effects.push_str(&format!("\nReuse tag {tag} at {existing}"));
+                            } else {
+                                effects.push_str(&format!("\nCreate annotated tag {tag} on the merge result."));
+                            }
+                        }
+                    }
+                    effects.push_str(if keep { "\n\nKeep the source branch." } else { "\n\nDelete the source branch after the merges succeed." });
+                    app.dialog = Some(Dialog::confirm_with(&title, &effects, &format!("Finish {label}"), !keep, move |app, _| {
+                        app.act(tab, Action::GitflowFinish { kind: kind.into(), name, keep, tag_message, reviewed: Some(reviewed) });
+                    }));
+                }))
+            });
         })
         .flag_value("delete", true);
         self.dialog = Some(d);

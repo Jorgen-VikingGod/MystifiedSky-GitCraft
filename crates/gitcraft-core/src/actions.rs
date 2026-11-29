@@ -285,7 +285,11 @@ pub enum Action {
     SparseSet { patterns: Vec<String> },
     SparseDisable,
     GitflowStart { kind: String, name: String },
-    GitflowFinish { kind: String, name: String, keep: bool, tag_message: String },
+    GitflowFinish {
+        kind: String, name: String, keep: bool, tag_message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewed: Option<crate::manage::GitflowFinishPlan>,
+    },
     AddRemote { name: String, url: String },
     /// Stage, unstage or discard one hunk, or some lines of it.
     Patch { file: String, untracked: bool, op: crate::files::PatchOp, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine> },
@@ -1842,7 +1846,16 @@ impl Engine {
             Action::GitflowStart { kind, name } => {
                 done(crate::manage::gitflow_start(dir, &kind, &name, &|a: &[&str]| self.git(dir, a)), &format!("Started {kind}: '{}'", name.trim()))
             }
-            Action::GitflowFinish { kind, name, keep, tag_message } => {
+            Action::GitflowFinish { kind, name, keep, tag_message, reviewed } => {
+                if let Some(expected) = reviewed {
+                    let current = match crate::manage::preview_gitflow_finish(dir, &kind, &name) {
+                        Ok(current) => current,
+                        Err(error) => return done(git::GitOut::failed(&error), ""),
+                    };
+                    if expected != current {
+                        return done(git::GitOut::failed("A branch or tag changed after review. Open the Gitflow finish preview again."), "");
+                    }
+                }
                 done(crate::manage::gitflow_finish(dir, &kind, &name, keep, &tag_message, &|a: &[&str]| self.git(dir, a)), &format!("Finished {kind}: '{name}'"))
             }
             Action::CreateFixup { target } => {
@@ -3380,11 +3393,11 @@ mod tests {
         assert!(crate::manage::gitflow_config(&d).initialized);
         assert!(e.perform(&repo, Action::GitflowStart { kind: "feature".into(), name: "login".into() }).ok);
         commit("login.txt", "login");
-        let r = e.perform(&repo, Action::GitflowFinish { kind: "feature".into(), name: "login".into(), keep: false, tag_message: String::new() });
+        let r = e.perform(&repo, Action::GitflowFinish { kind: "feature".into(), name: "login".into(), keep: false, tag_message: String::new(), reviewed: None });
         assert!(r.ok, "{}", r.message);
         assert!(d.join("login.txt").exists());
         assert!(e.perform(&repo, Action::GitflowStart { kind: "release".into(), name: "1.0".into() }).ok);
-        let r = e.perform(&repo, Action::GitflowFinish { kind: "release".into(), name: "1.0".into(), keep: false, tag_message: "Release 1.0".into() });
+        let r = e.perform(&repo, Action::GitflowFinish { kind: "release".into(), name: "1.0".into(), keep: false, tag_message: "Release 1.0".into(), reviewed: None });
         assert!(r.ok, "{}", r.message);
         assert!(git::run(&d, &["rev-parse", "--verify", "-q", "refs/tags/1.0"]).ok);
         assert!(git::run(&d, &["merge-base", "--is-ancestor", "refs/tags/1.0", "main"]).ok);

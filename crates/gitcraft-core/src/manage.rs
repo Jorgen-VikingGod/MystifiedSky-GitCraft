@@ -109,13 +109,82 @@ fn capital(s: &str) -> String {
 
 /// Finish: a feature merges into develop; a release or hotfix merges into main (tagged with the
 /// version-tag prefix + name), then into develop. The branch is deleted unless `keep`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitflowFinishPlan {
+    pub source: GitflowTip,
+    pub targets: Vec<GitflowTip>,
+    pub tag: Option<String>,
+    pub existing_tag_commit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitflowTip {
+    pub branch: String,
+    pub sha: String,
+}
+
+fn gitflow_finish_prefix<'a>(config: &'a GitflowConfig, kind: &str) -> Result<&'a str, String> {
+    match kind {
+        "feature" => Ok(&config.feature),
+        "release" => Ok(&config.release),
+        "hotfix" => Ok(&config.hotfix),
+        _ => Err("Unknown Gitflow branch type.".into()),
+    }
+}
+
+fn gitflow_checkpoint(dir: &Path) -> std::path::PathBuf {
+    dir.join(git::run(dir, &["rev-parse", "--git-path", "gitcraft-gitflow-finish.json"]).stdout.trim())
+}
+
+fn gitflow_checkpoint_matches(checkpoint: &Path, branch: &str, source: &str, tag: &str, commit: &str) -> bool {
+    let saved: serde_json::Value = std::fs::read_to_string(checkpoint).ok()
+        .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    saved["branch"] == branch && saved["source"] == source && saved["tag"] == tag && saved["commit"] == commit
+}
+
+pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<GitflowFinishPlan, String> {
+    let config = gitflow_config(dir);
+    let source_name = format!("{}{name}", gitflow_finish_prefix(&config, kind)?);
+    let tip = |branch: String| -> Result<GitflowTip, String> {
+        let reference = format!("refs/heads/{branch}^{{commit}}");
+        let oid = git::run(dir, &["rev-parse", "--verify", &reference]);
+        if !oid.ok { return Err(format!("The branch {branch} is required to finish this {kind}.")); }
+        Ok(GitflowTip { branch, sha: oid.stdout.trim().to_owned() })
+    };
+    let source = tip(source_name)?;
+    let targets = if kind == "feature" { vec![tip(config.develop)?] }
+        else { vec![tip(config.master)?, tip(config.develop)?] };
+    let root = dir.canonicalize().map_err(|error| error.to_string())?;
+    for worktree in git::try_worktrees(dir)? {
+        if targets.iter().any(|target| target.branch == worktree.branch)
+            && Path::new(&worktree.path).canonicalize().ok().as_ref() != Some(&root)
+        {
+            return Err(format!("The target branch {} is checked out in {}.", worktree.branch, worktree.path));
+        }
+    }
+    let tag = (kind != "feature").then(|| format!("{}{name}", config.versiontag));
+    let existing_tag_commit = tag.as_ref().map(|tag| {
+        if !git::run(dir, &["check-ref-format", &format!("refs/tags/{tag}")]).ok {
+            return Err(format!("The tag {tag} is invalid."));
+        }
+        let existing = git::run(dir, &["rev-parse", "--verify", &format!("refs/tags/{tag}^{{commit}}")]);
+        if !existing.ok {
+            return Ok(None);
+        }
+        let commit = existing.stdout.trim();
+        if !gitflow_checkpoint_matches(&gitflow_checkpoint(dir), &source.branch, &source.sha, tag, commit) {
+            return Err(format!("Tag {tag} already exists and does not match this unfinished operation."));
+        }
+        Ok(Some(commit.to_owned()))
+    }).transpose()?.flatten();
+    Ok(GitflowFinishPlan { source, targets, tag, existing_tag_commit })
+}
+
 pub fn gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool, tag_message: &str, run: &dyn Fn(&[&str]) -> GitOut) -> GitOut {
     let cfg = gitflow_config(dir);
-    let prefix = match kind {
-        "feature" => &cfg.feature,
-        "release" => &cfg.release,
-        "hotfix" => &cfg.hotfix,
-        _ => return err("unknown Gitflow branch type"),
+    let prefix = match gitflow_finish_prefix(&cfg, kind) {
+        Ok(prefix) => prefix,
+        Err(error) => return err(error),
     };
     let branch = format!("{prefix}{name}");
     if !exists(dir, &branch) {
@@ -144,13 +213,11 @@ pub fn gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool, tag_messag
             }
         }
         let tag = format!("{}{name}", cfg.versiontag);
-        let checkpoint = git::run(dir, &["rev-parse", "--git-path", "gitcraft-gitflow-finish.json"]).stdout.trim().to_owned();
-        let checkpoint = dir.join(checkpoint);
+        let checkpoint = gitflow_checkpoint(dir);
         let existing = git::run(dir, &["rev-parse", "--verify", &format!("refs/tags/{tag}^{{commit}}")]);
         if existing.ok {
-            let saved: serde_json::Value = std::fs::read_to_string(&checkpoint).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
             let branch_sha = git::run(dir, &["rev-parse", &branch]).stdout.trim().to_owned();
-            if saved["branch"] != branch || saved["source"] != branch_sha || saved["tag"] != tag || saved["commit"] != existing.stdout.trim() {
+            if !gitflow_checkpoint_matches(&checkpoint, &branch, &branch_sha, &tag, existing.stdout.trim()) {
                 return err(format!("Tag {tag} already exists and does not match this unfinished operation."));
             }
         } else {
