@@ -278,6 +278,8 @@ pub enum Action {
     LfsTrack { pattern: String, #[serde(default)] lockable: bool },
     LfsUntrack { pattern: String },
     LfsPull,
+    LfsFetchObject { file: String, revision: String, oid: String },
+    LfsCheckoutObject { file: String, oid: String },
     LfsLock { path: String },
     LfsUnlock { path: String, force: bool },
     /// Add a pattern to .gitignore; `untrack` also removes matching tracked files from the index.
@@ -1813,6 +1815,24 @@ impl Engine {
             }
             Action::LfsUntrack { pattern } => done(self.git(dir, &["lfs", "untrack", pattern.trim()]), &format!("LFS no longer tracks {}", pattern.trim())),
             Action::LfsPull => done(self.git(dir, &["lfs", "pull"]), "LFS files downloaded"),
+            Action::LfsFetchObject { file, revision, oid } => {
+                let result = crate::lfs_preview::fetch(dir, &revision, &file, &oid);
+                let output = match result {
+                    Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
+                    Err(error) => git::GitOut::failed(&error),
+                };
+                self.record("Download LFS object", &output);
+                done(output, "LFS object downloaded to the local cache")
+            }
+            Action::LfsCheckoutObject { file, oid } => {
+                let result = crate::lfs_preview::checkout(dir, &file, &oid);
+                let output = match result {
+                    Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
+                    Err(error) => git::GitOut::failed(&error),
+                };
+                self.record("Restore LFS file", &output);
+                done(output, "Restored the LFS working file")
+            }
             Action::LfsLock { path } => done(self.git(dir, &["lfs", "lock", "--", &path]), &format!("Locked {path}")),
             Action::LfsUnlock { path, force } => {
                 let o = if force { self.git(dir, &["lfs", "unlock", "--force", "--", &path]) } else { self.git(dir, &["lfs", "unlock", "--", &path]) };

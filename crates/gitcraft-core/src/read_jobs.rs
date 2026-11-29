@@ -93,8 +93,15 @@ pub fn run_mutation(command: Command, input: Option<Vec<u8>>) -> GitOut {
 
 pub fn run_bounded(command: Command, input: Option<Vec<u8>>, timeout: Duration, timeout_message: &'static str) -> GitOut {
     let context = Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + timeout };
-    let output = execute(command, 64 * 1024 * 1024, input, &context, timeout_message);
+    let output = execute(command, 64 * 1024 * 1024, input, &context, timeout_message, false);
     GitOut { ok: output.ok, stdout: String::from_utf8_lossy(&output.stdout).into_owned(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
+}
+
+/// Use when Git produces a binary stream whose only useful effect is a local cache write.
+pub(crate) fn run_discarding_stdout(command: Command, input: Vec<u8>, timeout: Duration) -> GitOut {
+    let context = Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + timeout };
+    let output = execute(command, 0, Some(input), &context, "Git command timed out. Review the repository state before retrying.", true);
+    GitOut { ok: output.ok, stdout: String::new(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
 }
 
 pub fn run_bytes(command: Command, limit: usize, input: Option<Vec<u8>>) -> ReadOutput {
@@ -115,12 +122,12 @@ fn run_with_budget(command: Command, limit: usize, input: Option<Vec<u8>>, budge
         }
     }
     let _permit = Permit(budget);
-    execute(command, limit, input, &context, "Git read cancelled or timed out")
+    execute(command, limit, input, &context, "Git read cancelled or timed out", false)
 }
 
-fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, context: &Context, timeout: &'static str) -> ReadOutput {
+fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, context: &Context, timeout: &'static str, discard_stdout: bool) -> ReadOutput {
     if stopped(context) { return ReadOutput::failed(timeout); }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdout(if discard_stdout { Stdio::null() } else { Stdio::piped() }).stderr(Stdio::piped());
     if input.is_some() { command.stdin(Stdio::piped()); } else { command.stdin(Stdio::null()); }
     let (mut child, tree) = match crate::process_tree::ProcessTree::spawn(&mut command) {
         Ok(process) => process,
@@ -131,7 +138,7 @@ fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, context: 
     fn reader(mut pipe: impl Read + Send + 'static, limit: usize, overflow: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || { let mut bytes = Vec::new(); let _ = (&mut pipe).take(limit as u64 + 1).read_to_end(&mut bytes); if bytes.len() > limit { overflow.store(true, Ordering::Release); bytes.truncate(limit); } bytes })
     }
-    let stdout = reader(child.stdout.take().unwrap(), limit, overflow.clone());
+    let stdout = child.stdout.take().map(|pipe| reader(pipe, limit, overflow.clone()));
     let stderr = reader(child.stderr.take().unwrap(), 64 * 1024, overflow.clone());
     let writer = input.map(|input| { let mut stdin = child.stdin.take().unwrap(); std::thread::spawn(move || { use std::io::Write; let _ = stdin.write_all(&input); }) });
     let mut failure = None;
@@ -144,7 +151,8 @@ fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, context: 
     };
     // Stop descendants which inherited the pipes even if the direct child already exited.
     drop(tree);
-    let out = stdout.join().unwrap_or_default(); let err = stderr.join().unwrap_or_default();
+    let out = stdout.map(|pipe| pipe.join().unwrap_or_default()).unwrap_or_default();
+    let err = stderr.join().unwrap_or_default();
     if let Some(writer) = writer { let _ = writer.join(); }
     if overflow.load(Ordering::Acquire) { failure = Some("Git output exceeded the read budget"); }
     if let Some(error) = failure { return ReadOutput::failed(error); }

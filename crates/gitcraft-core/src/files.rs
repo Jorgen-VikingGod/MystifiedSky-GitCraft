@@ -25,24 +25,62 @@ pub fn contents(dir: &Path, rev: &str, file: &str) -> Option<Vec<u8>> {
 pub const PREVIEW_MAX: usize = 2 * 1024 * 1024;
 pub const LARGE_PREVIEW_MAX: usize = 20 * 1024 * 1024;
 
-fn preview_contents(dir: &Path, rev: &str, file: &str, limit: usize) -> Result<Option<Vec<u8>>, ()> {
+#[derive(Default)]
+enum PreviewBytes {
+    #[default]
+    Missing,
+    Ready(Vec<u8>),
+    TooLarge(u64),
+}
+
+impl PreviewBytes {
+    fn size(&self) -> Option<u64> {
+        match self {
+            Self::Ready(bytes) => Some(bytes.len() as u64),
+            Self::TooLarge(size) => Some(*size),
+            Self::Missing => None,
+        }
+    }
+
+    fn checked(self, missing: &str, too_large: &str) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Ready(bytes) => Ok(bytes),
+            Self::Missing => Err(missing.into()),
+            Self::TooLarge(_) => Err(too_large.into()),
+        }
+    }
+}
+
+fn preview_contents(dir: &Path, rev: &str, file: &str, limit: usize) -> PreviewBytes {
     use std::io::Read;
     if rev == WORKDIR {
-        let Ok(input) = std::fs::File::open(dir.join(file)) else { return Ok(None) };
-        if input.metadata().map(|m| m.len() > limit as u64).unwrap_or(false) { return Err(()) }
+        let Ok(input) = std::fs::File::open(dir.join(file)) else { return PreviewBytes::Missing };
+        let size = input.metadata().map(|m| m.len()).unwrap_or_default();
+        if size > limit as u64 { return PreviewBytes::TooLarge(size); }
         let mut bytes = Vec::new();
-        if input.take(limit as u64 + 1).read_to_end(&mut bytes).is_err() { return Ok(None) }
-        return if bytes.len() > limit { Err(()) } else { Ok(Some(bytes)) };
+        if input.take(limit as u64 + 1).read_to_end(&mut bytes).is_err() { return PreviewBytes::Missing; }
+        return if bytes.len() > limit { PreviewBytes::TooLarge(bytes.len() as u64) } else { PreviewBytes::Ready(bytes) };
     }
     let spec = if rev == ":" { format!(":{file}") } else { format!("{rev}:{file}") };
     let size = run(dir, &["cat-file", "-s", &spec]);
-    if !size.ok { return Ok(None) }
-    if size.stdout.trim().parse::<u64>().map(|n| n > limit as u64).unwrap_or(true) { return Err(()) }
+    let Ok(size) = size.stdout.trim().parse::<u64>() else { return PreviewBytes::Missing };
+    if size > limit as u64 { return PreviewBytes::TooLarge(size); }
     let mut command = git::git_cmd(dir); command.args(["show", &spec]);
     let output = crate::read_jobs::run_bytes(command, limit, None);
-    if output.ok { Ok(Some(output.stdout)) }
-    else if String::from_utf8_lossy(&output.stderr).contains("budget") { Err(()) }
-    else { Ok(None) }
+    if output.ok { PreviewBytes::Ready(output.stdout) }
+    else if String::from_utf8_lossy(&output.stderr).contains("budget") { PreviewBytes::TooLarge(size) }
+    else { PreviewBytes::Missing }
+}
+
+#[derive(Serialize)]
+pub struct LfsFilePreview {
+    pub oid: String,
+    pub previous_oid: Option<String>,
+    pub object_size: u64,
+    pub cached: Option<bool>,
+    pub matching_worktree_pointer: bool,
+    pub source_revision: String,
+    pub source_path: String,
 }
 
 #[derive(Serialize, Default)]
@@ -51,6 +89,10 @@ pub struct FileVersions {
     pub new_token: Option<String>,
     pub too_large: bool,
     pub preview_limit: usize,
+    pub old_size: Option<u64>,
+    pub new_size: Option<u64>,
+    pub lfs: Option<LfsFilePreview>,
+    pub worktree_copy: bool,
     pub old: Option<String>,
     pub new: Option<String>,
     pub binary: bool,
@@ -150,13 +192,51 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     let (old_rev, new_rev) = sides(src, parent);
     let original = if untracked { file.to_owned() } else { git::rename_source(dir, src, file, parent) };
     let original_path = (original != file).then(|| original.clone());
-    let old = if untracked { Ok(None) } else { old_rev.as_deref().map(|r| preview_contents(dir, r, &original, limit)).unwrap_or(Ok(None)) };
+    let old = if untracked { PreviewBytes::Missing } else { old_rev.as_deref().map(|r| preview_contents(dir, r, &original, limit)).unwrap_or_default() };
     let new = preview_contents(dir, &new_rev, file, limit);
     let lockable = new_rev == WORKDIR && crate::manage::lfs_lockable(dir, file).unwrap_or(false);
-    let (Ok(old), Ok(new)) = (old, new) else {
-        return FileVersions { original_path, too_large: true, preview_limit: limit, lockable, ..Default::default() };
+    let mut v = FileVersions {
+        original_path,
+        old_size: old.size(),
+        new_size: new.size(),
+        worktree_copy: if new_rev == WORKDIR { new.size().is_some() } else { repo_file(dir, file).is_ok_and(|path| path.is_file()) },
+        too_large: matches!(old, PreviewBytes::TooLarge(_)) || matches!(new, PreviewBytes::TooLarge(_)),
+        preview_limit: limit,
+        encoding: "UTF-8".into(),
+        editable: new_rev == WORKDIR,
+        lockable,
+        ..Default::default()
     };
-    let mut v = FileVersions { original_path, encoding: "UTF-8".into(), editable: new_rev == WORKDIR, lockable, ..Default::default() };
+    let old = match old { PreviewBytes::Ready(bytes) => Some(bytes), _ => None };
+    let new = match new { PreviewBytes::Ready(bytes) => Some(bytes), _ => None };
+    let old_pointer = old.as_deref().and_then(crate::lfs_preview::parse);
+    let new_pointer = new.as_deref().and_then(crate::lfs_preview::parse);
+    if let Some(pointer) = new_pointer.as_ref().or(old_pointer.as_ref()) {
+        let (source_revision, source_path) = if new_pointer.is_some() {
+            (new_rev.as_str(), file)
+        } else {
+            (old_rev.as_deref().unwrap_or("HEAD"), original.as_str())
+        };
+        v.lfs = Some(LfsFilePreview {
+            oid: pointer.oid.clone(),
+            previous_oid: old_pointer.as_ref().filter(|old| old.oid != pointer.oid).map(|old| old.oid.clone()),
+            object_size: pointer.size,
+            cached: crate::lfs_preview::cached(dir, pointer),
+            matching_worktree_pointer: crate::lfs_preview::working_pointer(dir, file).as_ref() == Some(pointer),
+            source_revision: source_revision.into(),
+            source_path: source_path.into(),
+        });
+    }
+    if v.too_large {
+        v.editable = false;
+        return v;
+    }
+    if new_pointer.is_some() || (new.is_none() && old_pointer.is_some()) {
+        v.binary = true;
+        v.editable = false;
+        return v;
+    }
+    let old = old.filter(|_| old_pointer.is_none());
     if new_rev == WORKDIR { v.new_token = Some(content_token(new.as_deref())); }
     if let Some(mime) = mime_of(file) {
         let enc = |b: &Vec<u8>| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
@@ -171,7 +251,7 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     v.encoding=new.as_deref().and_then(encoding_rs::Encoding::for_bom).map(|(encoding,_)|encoding).or(enc).unwrap_or(encoding_rs::UTF_8).name().to_owned();
     let utf16 = enc.map(|e| e == encoding_rs::UTF_16LE || e == encoding_rs::UTF_16BE).unwrap_or(false);
     let is_bin = |b: &Option<Vec<u8>>| !utf16 && b.as_ref().map(|x| is_binary(x)).unwrap_or(false);
-    if is_bin(&old) || is_bin(&new) {
+    if v.lfs.is_some() || is_bin(&old) || is_bin(&new) {
         v.binary = true;
         v.editable = false;
         return v;
@@ -673,8 +753,7 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
     // `git blame` does not accept --end-of-options, so a revision must never look like an option.
     if rev.is_some_and(|rev| rev.is_empty() || rev.starts_with('-')) { return Err("Choose a commit to blame.".into()); }
     let bytes = preview_contents(dir, rev.unwrap_or(WORKDIR), file, PREVIEW_MAX)
-        .map_err(|_| "This file exceeds the 2 MB blame limit. Open it in an external editor.".to_string())?
-        .ok_or("Could not read this file for blame")?;
+        .checked("Could not read this file for blame", "This file exceeds the 2 MB blame limit. Open it in an external editor.")?;
     let line_count = bytes.iter().filter(|&&b| b == b'\n').count() + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"));
     if line_count > 100_000 { return Err("This file exceeds the 100,000 line blame limit.".into()); }
     let repository_list = ignore_revs && std::fs::symlink_metadata(dir.join(".git-blame-ignore-revs")).is_ok_and(|file| file.is_file());
@@ -919,8 +998,7 @@ pub fn file_text(dir: &Path, file: &str, rev: Option<&str>) -> Result<String, St
     repo_file(dir, file)?;
     let source = rev.filter(|rev| !rev.is_empty()).unwrap_or(WORKDIR);
     let bytes = preview_contents(dir, source, file, COPY_CONTENTS_MAX)
-        .map_err(|_| "This file is too large to copy.".to_string())?
-        .ok_or_else(|| "Could not read this file. It may have been moved or removed.".to_string())?;
+        .checked("Could not read this file. It may have been moved or removed.", "This file is too large to copy.")?;
     if is_binary(&bytes) {
         return Err("This is a binary file, so it can't be copied as text.".into());
     }
@@ -987,7 +1065,7 @@ mod preview_tests {
         assert!(preview.too_large);
         assert!(preview.new.is_none());
         assert!(!preview.editable);
-        assert!(preview_contents(dir.path(), WORKDIR, "large.txt", LARGE_PREVIEW_MAX).unwrap().is_some());
+        assert!(matches!(preview_contents(dir.path(), WORKDIR, "large.txt", LARGE_PREVIEW_MAX), PreviewBytes::Ready(_)));
         file.set_len(LARGE_PREVIEW_MAX as u64 + 1).unwrap();
         assert!(versions_with_limit(dir.path(), &src, "large.txt", None, true, true).too_large);
         std::fs::write(&path, "small file").unwrap();
@@ -1002,8 +1080,8 @@ mod preview_tests {
         assert!(run(dir.path(), &["init"]).ok);
         std::fs::write(dir.path().join("large.txt"), vec![b'x'; PREVIEW_MAX + 1]).unwrap();
         assert!(run(dir.path(), &["add", "large.txt"]).ok);
-        assert!(preview_contents(dir.path(), ":", "large.txt", PREVIEW_MAX).is_err());
-        assert_eq!(preview_contents(dir.path(), ":", "large.txt", LARGE_PREVIEW_MAX).unwrap().unwrap().len(), PREVIEW_MAX + 1);
+        assert!(matches!(preview_contents(dir.path(), ":", "large.txt", PREVIEW_MAX), PreviewBytes::TooLarge(size) if size == PREVIEW_MAX as u64 + 1));
+        assert_eq!(preview_contents(dir.path(), ":", "large.txt", LARGE_PREVIEW_MAX).size(), Some(PREVIEW_MAX as u64 + 1));
     }
 }
 

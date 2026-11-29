@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Open a changed binary file and check the before and after sizes. In a disposable Git LFS clone with smudge skipped, open a committed file and download its object. Verify the working file remains a pointer until **Restore working file** is selected, and that a second placeholder and unrelated edits remain untouched.
+
 - Open a working-file diff with multiple hunks in a narrow window. Check that the back button and previous/next change controls stay visible. Open **Display**, choose **Split View**, then reopen Display and press Escape. The menu should close and the diff should stay open. Use **Back to working changes** and confirm the selected file is still available in the list.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
