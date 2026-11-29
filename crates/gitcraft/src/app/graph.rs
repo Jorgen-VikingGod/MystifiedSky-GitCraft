@@ -1132,7 +1132,7 @@ impl App {
                             }
                             lresp.tip("Search branches and tags on this commit")
                         } else {
-                            lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr))
+                            lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &fetch_note(first, v, &r.fetch_history) + &pr_note(first_pr))
                         };
                         ctxmenu::attach(&lresp, later, || {
                             let mut items = self.branch_menu(tab, v, &f2);
@@ -1256,7 +1256,7 @@ impl App {
                                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                                         }
                                         let (g2, r2) = ((*g).clone(), rem.cloned());
-                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(g_pr));
+                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &fetch_note(g, v, &r.fetch_history) + &pr_note(g_pr));
                                         ctxmenu::attach(&rresp, later, || {
                                             let mut items = self.branch_menu(tab, v, &g2);
                                             if let Some(rem) = &r2 {
@@ -1706,6 +1706,14 @@ fn describe_ref(r: &GitRef, v: &RepoView) -> String {
     };
     let label = format!("{} ({kind})", r.name);
     if r.kind == RefKind::Local { format!("{label}\n{}", tracking_description(r)) } else { label }
+}
+
+pub(super) fn fetch_note(branch: &GitRef, view: &RepoView, history: &super::repo::FetchHistory) -> String {
+    if branch.kind == RefKind::Tag {
+        return String::new();
+    }
+    let name = if branch.kind == RefKind::Local { &branch.upstream } else { &branch.name };
+    ctxmenu::split_remote(view, name).map_or_else(String::new, |(remote, _)| format!("\n{}", history.describe(Some(&remote))))
 }
 
 /// Describe the divergence of the Git refs available locally. A fetch may change remote-tracking refs.
