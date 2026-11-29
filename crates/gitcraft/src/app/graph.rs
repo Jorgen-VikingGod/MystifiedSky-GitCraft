@@ -29,6 +29,24 @@ const REF_MARGIN: f32 = (m::REF_ZONE_MARGIN_LEFT + m::LEFT_PANEL_TO_GRAPH_GAP) a
 const SUMMARY_MARGIN: f32 = m::INLINE_SUMMARY_MARGIN_LEFT as f32;
 const MIN_ALPHA: f32 = m::NODE_MIN_ALPHA_PERCENT as f32 / 100.0;
 
+const SEARCH_PAGE_BUDGET: u8 = 3;
+
+#[derive(Clone)]
+pub(super) struct SearchAdvance {
+    loaded: usize,
+    remaining: u8,
+}
+
+fn search_match(matches: &[usize], current: Option<usize>, forward: bool, more: bool) -> Option<usize> {
+    if forward {
+        matches.iter().copied().find(|&index| current.is_none_or(|cursor| index > cursor))
+            .or_else(|| if more { None } else { matches.first().copied() })
+    } else {
+        matches.iter().rev().copied().find(|&index| current.is_none_or(|cursor| index < cursor))
+            .or_else(|| matches.last().copied())
+    }
+}
+
 /// Keeps a commit node inside the visible graph column when the column hides its lane.
 fn node_center(x: f32, left: f32, right: f32) -> f32 {
     let low = left + NODE / 2.0 + 2.0;
@@ -470,6 +488,9 @@ fn keyboard(r: &mut RepoTab, ctx: &egui::Context) {
         (k(egui::Key::J) || k(egui::Key::ArrowDown), k(egui::Key::K) || k(egui::Key::ArrowUp), k(egui::Key::Home), k(egui::Key::End), i.modifiers.shift, k(egui::Key::Escape))
     });
     let row_sel = |row: usize| if row < off { Selection::Wip } else { Selection::Commit(commits[row - off].sha.clone()) };
+    if esc && r.ui.search_open {
+        return;
+    }
     if esc && r.ui.close_comparison() {
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         return;
@@ -823,9 +844,14 @@ impl App {
         let _ = msg_left;
 
         // ---- Search, filters, solo, bisect and operation bars ----
-        if r.ui.search_open {
-            self.search_bar(ui, tab, r, v, &matches, later);
-        }
+        let restore_search_offset = if r.ui.search_open {
+            if r.ui.search_origin.is_none() {
+                r.ui.search_origin = Some((r.ui.selection(), r.graph_offset));
+            }
+            self.search_bar(ui, tab, r, v, &matches, later)
+        } else {
+            None
+        };
         if let Some(f) = &r.ui.history_filter {
             bar(ui, 28.0, c.panel, |ui| {
                 let parts: Vec<&str> = [f.author.as_deref(), f.path.as_deref(), f.text.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect();
@@ -921,6 +947,9 @@ impl App {
         let multi: HashSet<&str> = r.ui.multi.iter().map(String::as_str).collect();
         let content_w = lay.content();
         let mut scroll = egui::ScrollArea::both().id_salt(("graph", tab)).auto_shrink([false, false]).content_margin(0);
+        if let Some(offset) = restore_search_offset {
+            scroll = scroll.scroll_offset(offset);
+        }
         let view_h = ui.available_height();
         if r.ui.reveal {
             if selected_idx.is_none() && r.ui.reveal_more && v.data.has_more && r.page_error.is_none() {
@@ -1502,6 +1531,7 @@ impl App {
                 }
             }
         });
+        r.graph_offset = output.state.clamped_offset();
         if show_markers {
             let strip = Rect::from_min_size(pos2(output.inner_rect.right(), output.inner_rect.top()), vec2(MARKER_STRIP, output.inner_rect.height()));
             let mut rows = MarkerRows { matches: matches.iter().map(|i| i + off).collect(), selection: selected_idx.into_iter().collect(), ..Default::default() };
@@ -1563,6 +1593,7 @@ impl App {
             later.push(Box::new(move |app| app.commit_from_wip(tab, all)));
         }
         if let Some((d, mods)) = clicked_row {
+            r.ui.search_advance = None;
             if d < off {
                 r.ui.select(Selection::Wip);
                 r.ui.reveal = false;
@@ -1599,10 +1630,15 @@ impl App {
         }
     }
 
-    fn search_bar(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, matches: &[usize], later: &mut Vec<Later>) {
+    fn search_bar(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, matches: &[usize], later: &mut Vec<Later>) -> Option<Vec2> {
         let c = p();
         let mut jump: Option<bool> = None;
         let mut close = false;
+        let mut changed = false;
+        let current = match r.ui.selection() {
+            Selection::Commit(sha) => r.index.get(&sha).copied(),
+            Selection::Wip => None,
+        };
         let graph = ui.max_rect();
         let width = (graph.width() - 16.0).clamp(140.0, 426.0);
         let margin = egui::Margin::same(8);
@@ -1619,7 +1655,10 @@ impl App {
                         let focused = ui.memory(|m| m.has_focus(id));
                         ui.painter().rect(rect, CornerRadius::same(3), c.field, Stroke::new(1.0, if focused { ACCENT } else { c.white(0.1) }), StrokeKind::Inside);
                         let edit = egui::TextEdit::singleline(&mut r.ui.search).id(id).frame(egui::Frame::NONE).font(FontId::proportional(12.5)).hint_text(egui::RichText::new("Search commits by message, author or sha").color(c.fg3)).align(Align2::LEFT_CENTER).desired_width(w - 12.0);
+                        let escape = !super::dialog_open(ui.ctx()) && !egui::Popup::is_any_open(ui.ctx())
+                            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                         let resp = ui.put(rect.shrink2(vec2(6.0, 0.0)), edit);
+                        changed = resp.changed();
                         if r.ui.focus_search {
                             resp.request_focus();
                             r.ui.focus_search = false;
@@ -1628,7 +1667,8 @@ impl App {
                             jump = Some(!ui.input(|i| i.modifiers.shift));
                             resp.request_focus();
                         }
-                        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if escape {
+                            resp.surrender_focus();
                             close = true;
                         }
                         if widgets::icon_button(ui, Icon::ChevronUp, 15.0, "Previous (Shift+Enter)").clicked() {
@@ -1646,10 +1686,20 @@ impl App {
                             later.push(Box::new(move |app| app.edit_history_filter(tab)));
                         }
                         ui.add_space(8.0);
-                        if !r.ui.search.trim().is_empty() {
-                            ui.label(egui::RichText::new(format!("{} in {} loaded commits", matches.len(), v.data.commits.len())).size(11.5).color(c.fg2));
-                            if v.data.has_more && widgets::link(ui, "Search older commits", 11.5).clicked() {
-                                later.push(Box::new(move |app| app.load_more(tab)));
+                        if !r.ui.search.trim().is_empty() && !changed {
+                            let position = current.and_then(|i| matches.binary_search(&i).ok()).map_or(0, |i| i + 1);
+                            let count = if v.data.has_more { "loaded matches" } else { "matches" };
+                            let progress = if position == 0 { format!("{} {count}", matches.len()) } else { format!("{position} of {} {count}", matches.len()) };
+                            ui.label(egui::RichText::new(progress).size(11.5).color(c.fg2));
+                            if r.ui.search_advance.is_some() && (r.page_loading || r.loading) {
+                                ui.label(egui::RichText::new("Searching older commits…").size(11.5).color(c.fg2));
+                            } else if v.data.has_more && search_match(matches, current, true, true).is_none()
+                                && widgets::link(ui, "Search older commits", 11.5).clicked()
+                            {
+                                jump = Some(true);
+                            }
+                            if let Some(error) = &r.page_error {
+                                ui.label(egui::RichText::new("Could not load older commits").size(11.5).color(WARN)).tip(error);
                             }
                         }
                     });
@@ -1658,22 +1708,42 @@ impl App {
         if close {
             r.ui.search_open = false;
             r.ui.search.clear();
+            r.ui.search_advance = None;
+            return r.ui.search_origin.take().map(|(selection, offset)| {
+                if r.ui.selection() != selection {
+                    r.ui.select(selection);
+                }
+                r.ui.reveal = false;
+                offset
+            });
         }
-        if let Some(forward) = jump
-            && !matches.is_empty()
-        {
-            let cur = match r.ui.selection() {
-                Selection::Commit(s) => r.index.get(&s).map(|i| *i as isize).unwrap_or(-1),
-                _ => -1,
-            };
-            let next = if forward {
-                matches.iter().copied().find(|x| *x as isize > cur).unwrap_or(matches[0])
-            } else {
-                matches.iter().rev().copied().find(|x| (*x as isize) < cur).unwrap_or(*matches.last().expect("not empty"))
-            };
-            let sha = v.data.commits[next].sha.clone();
-            r.ui.select(Selection::Commit(sha));
+        if changed || r.ui.search.trim().is_empty() {
+            r.ui.search_advance = None;
+            return None;
         }
+        let loaded = v.data.commits.len();
+        let pending = r.ui.search_advance.take();
+        let (forward, budget) = if let Some(forward) = jump {
+            (forward, SEARCH_PAGE_BUDGET)
+        } else if let Some(advance) = pending {
+            if r.loading || r.page_loading {
+                r.ui.search_advance = Some(advance);
+                return None;
+            }
+            if (advance.loaded == loaded && v.data.has_more) || r.page_error.is_some() {
+                return None;
+            }
+            (true, advance.remaining)
+        } else {
+            return None;
+        };
+        if let Some(next) = search_match(matches, current, forward, v.data.has_more) {
+            r.ui.select(Selection::Commit(v.data.commits[next].sha.clone()));
+        } else if forward && v.data.has_more && budget > 0 {
+            r.ui.search_advance = Some(SearchAdvance { loaded, remaining: budget - 1 });
+            later.push(Box::new(move |app| app.load_more(tab)));
+        }
+        None
     }
 
     /// Double-click on a label: check out that branch.
@@ -1685,6 +1755,19 @@ impl App {
             _ => {}
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn commit_search_traverses_loaded_and_older_matches() {
+    let hits = [2, 5, 8];
+    assert_eq!(search_match(&hits, None, true, true), Some(2));
+    assert_eq!(search_match(&hits, Some(5), true, true), Some(8));
+    assert_eq!(search_match(&hits, Some(8), true, true), None);
+    assert_eq!(search_match(&[2, 5, 8, 20], Some(8), true, true), Some(20));
+    assert_eq!(search_match(&hits, Some(8), true, false), Some(2));
+    assert_eq!(search_match(&hits, Some(8), false, false), Some(5));
+    assert_eq!(search_match(&[], None, true, false), None);
 }
 
 /// The tooltip's mention of a branch's open pull request.
