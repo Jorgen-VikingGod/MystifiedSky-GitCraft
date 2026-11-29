@@ -72,8 +72,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
-- Drag the graph column narrower than its lanes: commit nodes stay pinned in view, the hidden lanes fade under the next column, and the commit message gets the room.
-- Branch and tag labels, and their column header, shorten with an ellipsis to fit; a branch icon replaces them when the column is too narrow, and dividers separate the column headers.
+- Drag the graph column narrower than its lanes: commit nodes stay pinned in view, the hidden lanes fade under the next column, and the commit message gets the room. ([#117](https://github.com/MystifiedSky/GitCraft/pull/117))
+- Branch and tag labels, and their column header, shorten with an ellipsis to fit; a branch icon replaces them when the column is too narrow, and dividers separate the column headers. ([#117](https://github.com/MystifiedSky/GitCraft/pull/117))
 - Auto-fetch now defaults to one minute for profiles without a saved interval.
 - Repository tabs now widen to fit their name and only shorten it with an ellipsis when the strip is full, sharing the space with the other tabs. Dragging a tab's edge still sets a fixed width, and double-clicking it fits the name again. Dragging a tab to reorder it lifts it under the pointer, leaving a gap where it will land. ([#61](https://github.com/MystifiedSky/GitCraft/pull/61))
 - Use consistent buttons in the branch drag-and-drop dialog, with a scrollable action list for smaller windows.
