@@ -281,15 +281,85 @@ impl App {
         self.dialog = Some(d);
     }
 
+    pub(crate) fn open_remote_details(&mut self, tab: u64, name: String) {
+        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
+        let title = format!("Remote details · {name}");
+        let dialog = Dialog::new(&title, Body::Text("Reading remote destinations…".into()));
+        let token = dialog.token;
+        self.show_dialog(dialog);
+        self.spawn(move || {
+            let destinations = gitcraft_core::manage::remote_destinations(Path::new(&path), &name);
+            super::Msg::Apply(Box::new(move |app| {
+                if app.dialog.as_ref().is_none_or(|dialog| dialog.token != token) {
+                    return;
+                }
+                let Some(view) = app.repo(tab).and_then(|repo| repo.view.as_ref()) else { return };
+                let mut upstreams: Vec<_> = view.data.refs.iter()
+                    .filter(|branch| branch.kind == RefKind::Local && super::ctxmenu::split_remote(view, &branch.upstream).is_some_and(|(remote, _)| remote == name))
+                    .map(|branch| (branch.name.clone(), branch.upstream.clone(), branch.upstream_gone, view.data.head_branch.as_deref() == Some(branch.name.as_str())))
+                    .collect();
+                upstreams.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+                let body = Body::Custom(Box::new(move |_, ui| {
+                    let c = super::theme::p();
+                    let url = |ui: &mut egui::Ui, value: &str| {
+                        let shown = gitcraft_core::git::redact_diagnostic(value);
+                        ui.add(egui::Label::new(egui::RichText::new(shown).monospace().size(12.0)).wrap().selectable(true));
+                    };
+                    for (heading, result) in [
+                        ("Fetch", destinations.fetch.as_ref().map(std::slice::from_ref)),
+                        ("Push", destinations.push.as_deref()),
+                    ] {
+                        ui.label(egui::RichText::new(heading).strong().size(13.0));
+                        match result {
+                            Ok(urls) => {
+                                for value in urls {
+                                    url(ui, value);
+                                }
+                            }
+                            Err(error) => {
+                                ui.add(egui::Label::new(egui::RichText::new(error).color(super::theme::WARN)).wrap());
+                            }
+                        }
+                        ui.add_space(6.0);
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Tracking branches").strong().size(13.0));
+                    if upstreams.is_empty() {
+                        ui.label(egui::RichText::new("No local branches track this remote.").color(c.fg3));
+                    }
+                    for (branch, upstream, gone, current) in &upstreams {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(branch).strong());
+                            if *current {
+                                ui.label(egui::RichText::new("Current").color(c.link).size(11.5));
+                            }
+                            ui.label("tracks");
+                            ui.label(upstream);
+                            if *gone {
+                                ui.colored_label(super::theme::WARN, "Missing locally");
+                            }
+                        });
+                    }
+                    false
+                }));
+                app.show_dialog(Dialog::new(&title, body).width(620.0).cancel_label("Close")
+                    .choice("Edit Remote", Kind::Default, move |app, _| app.edit_remote(tab, &name)));
+            }))
+        });
+    }
+
     pub(crate) fn edit_remote(&mut self, tab: u64, name: &str) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
-        let remote = gitcraft_core::manage::remotes(Path::new(&path)).into_iter().find(|r| r.name == name);
-        let fields = vec![Field::new("name", "Name", FieldKind::Text), Field::new("url", "Pull URL", FieldKind::Text), Field::new("push", "Push URL", FieldKind::Text)];
+        let fetch = gitcraft_core::manage::configured_remote_url(Path::new(&path), name, false);
+        let push = gitcraft_core::manage::configured_remote_url(Path::new(&path), name, true);
+        let fields = vec![Field::new("name", "Name", FieldKind::Text), Field::new("url", "Fetch URL", FieldKind::Text),
+            Field::new("push", "Push URL", FieldKind::Text).placeholder("Use Git's configured default")];
         let old = name.to_owned();
         let d = Dialog::form("Edit Remote", fields, "Save", move |app, v| app.act(tab, Action::RemoteEdit { name: old, new_name: s(v, "name"), url: s(v, "url"), push_url: s(v, "push") }))
             .text_value("name", name)
-            .text_value("url", remote.as_ref().map_or("", |r| r.fetch_url.as_str()))
-            .text_value("push", remote.as_ref().map_or("", |r| r.push_url.as_str()));
+            .text_value("url", &fetch)
+            .text_value("push", &push)
+            .checked(|values| (values.text("url").trim().is_empty()).then(|| "Enter a fetch URL.".into()));
         self.dialog = Some(d);
     }
 

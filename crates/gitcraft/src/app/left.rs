@@ -245,7 +245,7 @@ impl App {
                             item(format!("Fetch {rem2}"), ctxmenu::act(tab, Action::FetchRemote { remote: rem2.clone() })),
                             {
                                 let r = rem2.clone();
-                                item(format!("Edit {rem2}"), move |app| app.edit_remote(tab, &r))
+                                item(format!("Remote details for {rem2}"), move |app| app.open_remote_details(tab, r))
                             },
                             {
                                 let r = rem2.clone();

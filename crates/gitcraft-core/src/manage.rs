@@ -276,6 +276,25 @@ pub fn remotes(dir: &Path) -> Vec<Remote> {
     }).collect()
 }
 
+/// Git fetches from the first URL and pushes to every effective push destination.
+pub struct RemoteDestinations {
+    pub fetch: Result<String, String>,
+    pub push: Result<Vec<String>, String>,
+}
+
+pub fn remote_destinations(dir: &Path, name: &str) -> RemoteDestinations {
+    let fetch = git::run(dir, &["remote", "get-url", "--", name]);
+    let push = git::run(dir, &["remote", "get-url", "--push", "--all", "--", name]);
+    let fetch = if fetch.ok { Ok(fetch.stdout.trim_end_matches(['\r', '\n']).to_owned()) } else { Err(fetch.message()) };
+    let push = if push.ok { Ok(push.stdout.lines().map(str::to_owned).collect()) } else { Err(push.message()) };
+    RemoteDestinations { fetch, push }
+}
+
+pub fn configured_remote_url(dir: &Path, name: &str, push: bool) -> String {
+    let key = if push { "pushurl" } else { "url" };
+    git::run(dir, &["config", "--get-all", &format!("remote.{name}.{key}")]).stdout.lines().next().unwrap_or_default().to_owned()
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Submodule {
     pub path: String,
