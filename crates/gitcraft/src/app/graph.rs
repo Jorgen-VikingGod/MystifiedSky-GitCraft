@@ -825,9 +825,6 @@ impl App {
         }
         if let Some(f) = &r.ui.history_filter {
             bar(ui, 28.0, c.panel, |ui| {
-                let parts: Vec<&str> = [f.author.as_deref(), f.path.as_deref(), f.text.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect();
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(format!("Filtered history · {}", parts.join(" · "))).size(12.0).color(c.fg2));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(12.0);
                     if widgets::link(ui, "Clear filters", 12.0).clicked() {
@@ -836,6 +833,20 @@ impl App {
                     if widgets::link(ui, "Edit", 12.0).clicked() {
                         later.push(Box::new(move |app| app.edit_history_filter(tab)));
                     }
+                    let authors = f.author.as_deref().unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
+                    let dates = match (f.from_date.as_deref().filter(|date| !date.is_empty()), f.through_date.as_deref().filter(|date| !date.is_empty())) {
+                        (Some(from), Some(through)) => format!("{from} through {through} UTC"),
+                        (Some(from), None) => format!("From {from} UTC"),
+                        (None, Some(through)) => format!("Through {through} UTC"),
+                        (None, None) => String::new(),
+                    };
+                    let detail = [&authors, &dates, f.path.as_deref().unwrap_or_default(), f.text.as_deref().unwrap_or_default()]
+                        .into_iter().filter(|value| !value.is_empty()).collect::<Vec<_>>().join(" · ");
+                    let label = if detail.is_empty() { "Filtered history".to_owned() } else { format!("Filtered history · {detail}") };
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        ui.add(egui::Label::new(egui::RichText::new(&label).size(12.0).color(c.fg2)).truncate()).on_hover_text(label);
+                    });
                 });
             });
         }

@@ -2037,6 +2037,7 @@ fn history_filters_use_git_pickaxe_and_survive_paging() {
     g(&["commit", "-qam", "outside"]);
     let filter = git::HistoryFilter {
         author: Some("[fixture]".into()), path: Some("project".into()), text: Some("target".into()), mode: Some("text".into()),
+        ..Default::default()
     };
     let view = git::RefView { filter: filter.clone(), ..Default::default() };
     let data = git::load_view_checked(dir, 1, &view).unwrap();
@@ -2049,6 +2050,39 @@ fn history_filters_use_git_pickaxe_and_survive_paging() {
     let regex_view = git::RefView { filter: regex, ..Default::default() };
     let data = git::load_view_checked(dir, 10, &regex_view).unwrap();
     assert_eq!(data.commits.iter().map(|commit| commit.sha.as_str()).collect::<Vec<_>>(), [second.as_str(), first.as_str()]);
+}
+
+#[test]
+fn history_date_and_author_filters_include_boundaries_and_survive_out_of_order_dates() {
+    let root = fixture("gitcraft-history-dates-");
+    let dir = root.path();
+    for (name, date, message) in [
+        ("Jazz [Fixture]", "2023-04-05T00:00:00Z", "start of day"),
+        ("Unmatched", "2023-04-05T12:00:00Z", "different author"),
+        ("Jazz [Fixture]", "2023-04-04T23:59:59Z", "old commit"),
+        ("Morgan", "2023-04-05T23:59:59Z", "end of day"),
+        ("Jazz [Fixture]", "2023-04-06T00:00:00Z", "following day"),
+    ] {
+        let mut command = git::git_command(dir, &["-c", &format!("user.name={name}"), "commit", "--allow-empty", "-qm", message]);
+        command.env("GIT_AUTHOR_DATE", date).env("GIT_COMMITTER_DATE", date);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let filter = git::HistoryFilter {
+        author: Some("jazz [fixture]\nMorgan".into()),
+        from_date: Some("2023-04-05".into()),
+        through_date: Some("2023-04-05".into()),
+        ..Default::default()
+    };
+    let data = git::load_view_checked(dir, 1, &git::RefView { filter: filter.clone(), ..Default::default() }).unwrap();
+    assert!(data.has_more);
+    assert_eq!(data.commits[0].summary, "end of day");
+    let (page, more) = git::history_page(dir, &data.history_revs, 1, 1, &filter).unwrap();
+    assert!(!more);
+    assert_eq!(page[0].summary, "start of day");
+    for invalid in ["2023-02-29", "2023-4-05", "2023-04-06"] {
+        assert!(git::HistoryFilter { from_date: Some(invalid.into()), ..filter.clone() }.validate().is_err());
+    }
 }
 
 #[test]

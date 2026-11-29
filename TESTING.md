@@ -2,6 +2,8 @@
 
 Use automated tests on each OS, then test the installed app in a real desktop session. The release workflow builds packages for all three platforms; the test workflow runs the suites on each OS. Neither replaces interactive validation.
 
+To test saved history filters, open **Filter commit history** in a repository with several authors and enough commits for more than one page. Enter two authors on separate lines and a UTC date range, then save the filter. Check both date boundaries, clear the filter, reopen the app, and apply the saved filter again. Check that a reversed range keeps the input available for correction and that another repository has its own saved filters.
+
 ## Ubuntu on a Windows development machine
 
 For quick Linux development, use a separate Ubuntu 24.04 WSL 2 distribution with WSLg. From an administrator PowerShell terminal:

@@ -445,18 +445,45 @@ pub struct HistoryFilter {
     pub path: Option<String>,
     pub text: Option<String>,
     pub mode: Option<String>,
+    pub from_date: Option<String>,
+    pub through_date: Option<String>,
 }
 
 impl HistoryFilter {
-    /// Whether the history is narrowed by author, path or text.
+    /// Whether the history is narrowed by author, path, text or commit date.
     pub fn is_active(&self) -> bool {
-        [&self.author, &self.path, &self.text].iter().any(|v| v.as_deref().is_some_and(|v| !v.is_empty()))
+        [&self.author, &self.path, &self.text, &self.from_date, &self.through_date]
+            .iter().any(|value| value.as_deref().is_some_and(|value| !value.trim().is_empty()))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.arguments().map(|_| ())
     }
 
     fn arguments(&self) -> Result<(Vec<String>, Option<&str>), String> {
         let mut options = Vec::new();
+        if self.author.iter().chain(self.text.iter()).any(|value| value.contains('\0') || value.len() > 4096) {
+            return Err("History filters must be at most 4,096 bytes and cannot contain NUL characters.".into());
+        }
         if let Some(author) = self.author.as_deref().filter(|value| !value.is_empty()) {
-            options.extend(["--use-mailmap".into(), "--fixed-strings".into(), "--regexp-ignore-case".into(), format!("--author={author}")]);
+            options.extend(["--use-mailmap".into(), "--fixed-strings".into(), "--regexp-ignore-case".into()]);
+            options.extend(author.lines().map(str::trim).filter(|author| !author.is_empty()).map(|author| format!("--author={author}")));
+        }
+        let date = |value: Option<&str>| value.filter(|value| !value.is_empty()).map(|value| {
+            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+                .filter(|date| date.format("%Y-%m-%d").to_string() == value)
+                .ok_or_else(|| "Enter dates in YYYY-MM-DD format.".to_owned())
+        }).transpose();
+        let from = date(self.from_date.as_deref())?;
+        let through = date(self.through_date.as_deref())?;
+        if let (Some(from), Some(through)) = (from, through) {
+            if from > through { return Err("The end date must be on or after the start date.".into()); }
+        }
+        if let Some(from) = from {
+            options.push(format!("--since-as-filter={from}T00:00:00Z"));
+        }
+        if let Some(through) = through {
+            options.push(format!("--until={through}T23:59:59Z"));
         }
         if let Some(text) = self.text.as_deref().filter(|value| !value.is_empty()) {
             let option = match self.mode.as_deref() {
@@ -473,9 +500,6 @@ impl HistoryFilter {
                 || path.contains(['\\', '\0']) || path.as_bytes().get(1) == Some(&b':') {
                 return Err("Enter a repository-relative path using forward slashes.".into());
             }
-        }
-        if self.author.iter().chain(self.text.iter()).any(|value| value.contains('\0') || value.len() > 4096) {
-            return Err("History filters must be at most 4,096 bytes and cannot contain NUL characters.".into());
         }
         Ok((options, path))
     }
