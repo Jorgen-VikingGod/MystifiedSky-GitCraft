@@ -50,6 +50,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Filter commit history by several authors and an inclusive commit date range. Save named filters per repository and reuse them from the history filter dialog.
 - Compare image changes with linked zoom and panning, pixel dimensions, and an adjustable overlay.
 - Choose whether Tab moves focus out of the in-app terminal or goes to your shell for completion. Shell-native key handling remains the default.
+- Review and share a patch on a branch in a private GitHub repository you own or administer. GitCraft shows the affected files and checks the destination again before creating the patch file.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

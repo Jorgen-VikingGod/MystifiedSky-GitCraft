@@ -73,6 +73,38 @@ pub fn make_patch(dir: &Path, shas: &[String]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// List the exact paths named by the prepared patch bytes, including both sides of renames.
+pub fn patch_paths(dir: &Path, bytes: &[u8]) -> Result<Vec<String>, String> {
+    let mut paths = std::collections::BTreeSet::new();
+    let mut collect = |args: &[&str]| -> Result<(), String> {
+        let output = crate::read_jobs::run_bytes(git::git_command(dir, args), 8 * 1024 * 1024, Some(bytes.to_vec()));
+        if !output.ok {
+            return Err(git::redact_diagnostic(String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        let paths_text = String::from_utf8_lossy(&output.stdout);
+        let mut records = paths_text.split_terminator('\0');
+        while let Some(record) = records.next() {
+            let path = record.splitn(3, '\t').nth(2).ok_or("Git could not list all paths in the patch.")?;
+            if path.is_empty() {
+                for _ in 0..2 {
+                    let name = records.next().filter(|name| !name.is_empty()).ok_or("Git could not identify both paths in a renamed file.")?;
+                    paths.insert(name.to_owned());
+                }
+            } else {
+                paths.insert(path.to_owned());
+            }
+        }
+        Ok(())
+    };
+    collect(&["apply", "--numstat", "-z"])?;
+    // Git apply normally reports only the destination of a rename or copy.
+    if bytes.split(|byte| *byte == b'\n').any(|line| line.starts_with(b"rename from ") || line.starts_with(b"copy from ")) {
+        collect(&["apply", "--reverse", "--numstat", "-z"])?;
+    }
+    if paths.is_empty() { return Err("No paths found in the patch.".into()); }
+    Ok(paths.into_iter().collect())
+}
+
 /// The email subject: "Subject: [PATCH] …" for one patch,
 /// "[PATCH n/total]" when there are several (start number 1).
 fn number_subject(patch: &mut Vec<u8>, n: usize, total: usize) {
@@ -520,6 +552,27 @@ mod tests {
     }
 
     #[test]
+    fn private_patch_review_lists_both_paths_of_a_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let git = |args: &[&str]| {
+            let result = git::run(dir, args);
+            assert!(result.ok, "{}", result.message());
+        };
+        git(&["init", "-qb", "main"]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        fs::write(dir.join("before name.txt"), "Sample data\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "Fixture"]);
+        git(&["mv", "before name.txt", "after name.txt"]);
+        let patch = make_patch(dir, &[]).unwrap();
+        assert_eq!(patch_paths(dir, &patch).unwrap(), ["after name.txt", "before name.txt"]);
+        assert!(!git::run(dir, &["diff", "--cached", "--quiet"]).ok);
+    }
+
+    #[test]
     fn patches_and_conflict_check() {
         let d = std::env::temp_dir().join(format!("gitcraft-extras-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -550,6 +603,7 @@ mod tests {
         // Patch of a commit, applied as a commit on another branch.
         let patch = String::from_utf8(make_patch(&d, std::slice::from_ref(&side)).unwrap()).unwrap();
         assert!(patch.starts_with("From "));
+        assert_eq!(patch_paths(&d, patch.as_bytes()).unwrap(), [" café.txt"]);
         assert!(patch.lines().any(|l| l == "Subject: [PATCH] side change"), "{patch}");
         assert_eq!(patch.lines().filter(|l| l.starts_with("Subject: ")).count(), 1);
         let series = String::from_utf8(make_patch(&d, &[side.clone(), side.clone()]).unwrap()).unwrap();

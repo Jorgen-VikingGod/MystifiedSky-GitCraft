@@ -81,6 +81,96 @@ pub(crate) fn q(s: &str) -> String {
         .collect()
 }
 
+/// The repository, account and branch the user saw before approving a new patch file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivatePatchDestination {
+    pub repository: String,
+    pub branch: String,
+    pub file: String,
+    pub head: String,
+    pub account: String,
+    repository_id: u64,
+    account_id: u64,
+}
+
+fn check_private_patch_destination(
+    repository: &str,
+    branch: &str,
+    file: &str,
+    request: &mut impl FnMut(&str, &str, Option<Value>) -> Result<Value, String>,
+) -> Result<PrivatePatchDestination, String> {
+    let valid_name = |value: &str| !value.is_empty() && !matches!(value, "." | "..") &&
+        value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    let (owner, project) = repository.split_once('/').filter(|(owner, project)| valid_name(owner) && valid_name(project))
+        .ok_or("Enter a GitHub repository as owner/repository.")?;
+    if branch.is_empty() || branch.starts_with(['-', '.']) || branch.contains("..") || branch.chars().any(char::is_control) {
+        return Err("Enter the name of an existing destination branch.".into());
+    }
+    if !valid_name(file) || !file.ends_with(".patch") {
+        return Err("Enter a patch filename ending in .patch. Use letters, numbers, dots, hyphens or underscores.".into());
+    }
+    let root = format!("/repos/{}/{}", q(owner), q(project));
+    let repo = request("GET", &root, None)?;
+    if repo["private"] != true || repo["visibility"] != "private" || repo["archived"] == true || repo["disabled"] == true {
+        return Err("Choose an active GitHub repository with private visibility.".into());
+    }
+    let account = request("GET", "/user", None)?;
+    let account_id = account["id"].as_u64().filter(|id| *id != 0).ok_or("GitHub did not confirm the signed-in account.")?;
+    let account = account["login"].as_str().filter(|login| !login.is_empty()).ok_or("GitHub did not confirm the signed-in account name.")?;
+    let repository_id = repo["id"].as_u64().filter(|id| *id != 0).ok_or("GitHub did not confirm the repository identity.")?;
+    let controls_repository = repo["owner"]["id"].as_u64() == Some(account_id) || repo["permissions"]["admin"] == true;
+    if !controls_repository || repo["permissions"]["push"] != true {
+        return Err("Choose a private repository that you own or administer and can write to.".into());
+    }
+    let branch_data = request("GET", &format!("{root}/branches/{}", q(branch)), None)?;
+    let head = branch_data["commit"]["sha"].as_str().filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|_| branch_data["name"].as_str() == Some(branch)).ok_or("GitHub did not confirm the destination branch.")?;
+    let path = format!("{root}/contents/gitcraft-patches/{}?ref={}", q(file), q(branch));
+    match request("GET", &path, None) {
+        Err(error) if error.starts_with("404:") => {}
+        Ok(_) => return Err("A file with that name already exists on the destination branch.".into()),
+        Err(error) => return Err(error),
+    }
+    Ok(PrivatePatchDestination { repository: repository.to_owned(), branch: branch.to_owned(), file: file.to_owned(),
+        head: head.to_owned(), account: account.to_owned(), repository_id, account_id })
+}
+
+pub fn review_private_github_patch(repository: &str, branch: &str, file: &str) -> Result<PrivatePatchDestination, String> {
+    let credential = auth("github")?;
+    let base = api_base("github");
+    check_private_patch_destination(repository, branch, file, &mut |method, path, body| http(method, &format!("{base}{path}"), &credential, body))
+}
+
+fn upload_private_patch(
+    reviewed: &PrivatePatchDestination,
+    bytes: &[u8],
+    request: &mut impl FnMut(&str, &str, Option<Value>) -> Result<Value, String>,
+) -> Result<String, String> {
+    use base64::Engine;
+    let current = check_private_patch_destination(&reviewed.repository, &reviewed.branch, &reviewed.file, request)?;
+    if &current != reviewed {
+        return Err("The signed-in account, repository or branch tip changed. Review the patch again before uploading.".into());
+    }
+    let root = reviewed.repository.split('/').map(q).collect::<Vec<_>>().join("/");
+    let file = q(&reviewed.file);
+    let response = request("PUT", &format!("/repos/{root}/contents/gitcraft-patches/{file}"), Some(json!({
+        "message": format!("Share {}", reviewed.file),
+        "branch": reviewed.branch,
+        "content": base64::engine::general_purpose::STANDARD.encode(bytes),
+    })))?;
+    if let Some(sha) = response["commit"]["sha"].as_str().filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+        Ok(format!("https://github.com/{root}/commit/{sha}"))
+    } else {
+        Err("GitHub accepted the request but did not return a commit link. Check the destination branch before trying again.".into())
+    }
+}
+
+pub fn upload_private_github_patch(reviewed: &PrivatePatchDestination, bytes: &[u8]) -> Result<String, String> {
+    let credential = auth("github")?;
+    let base = api_base("github");
+    upload_private_patch(reviewed, bytes, &mut |method, path, body| http(method, &format!("{base}{path}"), &credential, body))
+}
+
 pub(crate) fn github_pr(v: &Value) -> PullRequest {
     PullRequest {
         number: v["number"].as_u64().unwrap_or(0),
@@ -1790,6 +1880,59 @@ fn _uses(_: Auth) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_patch_upload_rechecks_permissions_and_only_creates_a_new_file() {
+        let private = std::cell::Cell::new(true);
+        let head = std::cell::Cell::new("a");
+        let has_file = std::cell::Cell::new(false);
+        let writes = std::cell::RefCell::new(Vec::new());
+        let mut api = |method: &str, path: &str, body: Option<Value>| -> Result<Value, String> {
+            match (method, path) {
+                ("GET", "/repos/fixture/private-lab") => Ok(json!({
+                    "private": private.get(), "visibility": if private.get() { "private" } else { "public" },
+                    "id": 77, "owner": { "id": 19 }, "permissions": { "push": true }
+                })),
+                ("GET", "/user") => Ok(json!({ "id": 19, "login": "fixture" })),
+                ("GET", "/repos/fixture/private-lab/branches/review%2Fpatches") => Ok(json!({
+                    "name": "review/patches", "commit": { "sha": head.get().repeat(40) }
+                })),
+                ("GET", "/repos/fixture/private-lab/contents/gitcraft-patches/change.patch?ref=review%2Fpatches") => {
+                    if has_file.get() { Ok(json!({"type": "file"})) } else { Err("404: Not Found".into()) }
+                }
+                ("PUT", "/repos/fixture/private-lab/contents/gitcraft-patches/change.patch") => {
+                    writes.borrow_mut().push(body.unwrap());
+                    Ok(json!({"commit": {"sha": "c".repeat(40)}}))
+                }
+                _ => panic!("Unexpected request {method} {path}"),
+            }
+        };
+        let reviewed = check_private_patch_destination("fixture/private-lab", "review/patches", "change.patch", &mut api).unwrap();
+        assert_eq!(reviewed.account, "fixture");
+        let result = upload_private_patch(&reviewed, b"data", &mut api).unwrap();
+        assert!(result.ends_with(&format!("/commit/{}", "c".repeat(40))));
+        {
+            let writes = writes.borrow();
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0]["branch"], "review/patches");
+            assert_eq!(writes[0]["content"], "ZGF0YQ==");
+            assert!(writes[0].get("sha").is_none(), "an existing file can't be replaced");
+        }
+
+        // Change the provider response between the review and the upload.
+        for (is_private, branch_head, file_exists, error) in [
+            (false, "a", false, "private visibility"),
+            (true, "b", false, "branch tip changed"),
+            (true, "a", true, "already exists"),
+        ] {
+            private.set(is_private);
+            head.set(branch_head);
+            has_file.set(file_exists);
+            let error_result = upload_private_patch(&reviewed, b"data", &mut api).unwrap_err();
+            assert!(error_result.contains(error), "{error_result}");
+        }
+        assert_eq!(writes.borrow().len(), 1);
+    }
 
     #[test]
     fn azure_workitem_keyset_pages_do_not_truncate_or_send_virtual_parameters() {
