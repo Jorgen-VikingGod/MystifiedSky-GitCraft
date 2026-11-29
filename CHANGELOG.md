@@ -10,6 +10,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Activity Log can filter by repository, operation, and result. Copy Summary shares the matching timestamps and outcomes without command arguments, output, or repository paths.
 
 - Identify stash and pull-autostash conflicts in Working Changes. Review the retained stash and see which affected paths are unresolved, staged, or unstaged before deciding whether to delete the saved copy.
+- See how GitCraft resolves the configured external editor and test it with a disposable sample file from Preferences.
+
 - Search Preferences by task, such as auto-fetch, signing, or checkout. Results link to the relevant application, profile, Git, or repository section and preserve pending edits.
 - Merge commit details let you compare with any parent. Switching parents updates the changed-file list and keeps the current file open.
 - Applying a patch now previews affected files, patch hunks, and any direct apply errors. GitCraft checks that the patch still matches the preview before applying.

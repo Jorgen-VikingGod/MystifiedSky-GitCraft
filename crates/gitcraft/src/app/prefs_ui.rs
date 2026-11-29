@@ -42,6 +42,7 @@ pub struct PrefsUi {
     pub models: Option<(String, Loaded<Vec<gitcraft_core::ai_models::Model>>)>,
     pub test: Option<(String, bool, String)>,
     pub program: Option<(String, String, Result<String, String>)>,
+    editor_launcher: Option<(String, String, Loaded<String>)>,
     pub gitflow: Option<gitcraft_core::manage::GitflowConfig>,
     pub lfs: Option<gitcraft_core::manage::LfsInfo>,
     pub sparse: Option<gitcraft_core::manage::SparseInfo>,
@@ -58,6 +59,7 @@ pub struct PrefsData {
     /// The preferences task running, which turns its buttons off.
     /// The tasks running, by name: Find Automatically and Test Connection (and the rest) never share one flag.
     pub busy: Vec<String>,
+    editor_samples: Vec<gitcraft_core::external::EditorSample>,
 }
 
 /// How a field's edit is saved.
@@ -84,7 +86,7 @@ const GENERAL_SECTIONS: [PrefSection; 14] = [
     PrefSection { id: "notifications", label: "Notifications", icon: Icon::Bell, tasks: "Desktop notifications, success toasts, notification location" },
     PrefSection { id: "editor", label: "Editor", icon: Icon::Code, tasks: "Fonts, line numbers, syntax highlighting, whitespace, word wrap, tabs, line endings, spelling" },
     PrefSection { id: "cli", label: "In-App Terminal", icon: Icon::SquareTerminal, tasks: "Shell, terminal font, line height, cursor, dim inactive sessions" },
-    PrefSection { id: "tools", label: "External Tools", icon: Icon::Wrench, tasks: "Open in editor, diff tool, merge tool, external terminal, coding agent" },
+    PrefSection { id: "tools", label: "External Tools", icon: Icon::Wrench, tasks: "Open in editor, test external editor, diff tool, merge tool, external terminal, coding agent" },
     PrefSection { id: "ai", label: "AI", icon: Icon::Sparkles, tasks: "Commit message generation, model, provider, GitHub Copilot, explain changes, conflict resolution" },
     PrefSection { id: "agents", label: "Agents", icon: Icon::Bot, tasks: "Agent sidebar, worktree activity, background sessions" },
     PrefSection { id: "commit", label: "Commit", icon: Icon::GitCommitHorizontal, tasks: "Commit template, summary, description, hooks, signing preferences" },
@@ -443,6 +445,50 @@ impl App {
                     Err(e) => app.toast(false, e),
                 }
             }))
+        });
+    }
+
+    fn external_editor_sample(&mut self, ui: &mut Ui, prefs: &mut PrefsUi) {
+        let tool = self.settings.string("externalEditor", "vscode");
+        let path = self.settings.string("editorPath", "");
+        if !prefs.editor_launcher.as_ref().is_some_and(|(checked_tool, checked_path, _)| checked_tool == &tool && checked_path == &path) {
+            let (checked_tool, checked_path) = (tool.clone(), path.clone());
+            prefs.editor_launcher = Some((tool.clone(), path.clone(), Loaded::Loading));
+            self.spawn(move || {
+                let result = match gitcraft_core::external::editor_launcher(&checked_tool, &checked_path) {
+                    Ok(launcher) => Loaded::Ready(launcher),
+                    Err(error) => Loaded::Failed(error),
+                };
+                super::Msg::Apply(Box::new(move |app| {
+                    if let Some(prefs) = app.prefs.as_mut()
+                        && prefs.editor_launcher.as_ref().is_some_and(|(tool, path, _)| tool == &checked_tool && path == &checked_path)
+                    {
+                        prefs.editor_launcher = Some((checked_tool, checked_path, result));
+                    }
+                }))
+            });
+        }
+        let busy = self.prefs_data.busy.iter().any(|job| job == "editor_sample");
+        let (help, warning) = match prefs.editor_launcher.as_ref().map(|(_, _, result)| result) {
+            Some(Loaded::Ready(launcher)) => (format!("Launcher: {launcher}"), None),
+            Some(Loaded::Failed(error)) => (String::new(), Some(error.clone())),
+            _ => ("Finding the configured editor…".to_owned(), None),
+        };
+        row(ui, "Test external editor", &help, warning.as_deref(), None, false, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if pbutton(ui, if busy { "Opening…" } else { "Open sample" }, Kind::Default, !busy) {
+                    let args = self.settings.string("editorFileArgs", "");
+                    self.prefs_task("editor_sample",
+                        move || gitcraft_core::external::open_editor_sample(&tool, &path, &args),
+                        |app, sample| {
+                            app.toast(true, "Sent a temporary sample file to the configured editor.");
+                            app.prefs_data.editor_samples.push(sample);
+                        });
+                }
+                if widgets::link(ui, "Check again", 12.0).clicked() {
+                    prefs.editor_launcher = None;
+                }
+            });
         });
     }
 
@@ -1074,6 +1120,7 @@ impl App {
                     row(ui, "Open File Command", "Arguments; $FILE is the file, $REPO_PATH the repository folder.", None, None, false, |ui| self.text(ui, pui, s("editorFileArgs"), "\"$FILE\"", true));
                     row(ui, "Open Repo Command", "Arguments; $REPO_PATH is the repository folder.", None, None, false, |ui| self.text(ui, pui, s("editorRepoArgs"), "\"$REPO_PATH\"", true));
                 }
+                self.external_editor_sample(ui, pui);
                 sub(ui, "Terminal");
                 let terms: Vec<(&str, &str)> = if cfg!(windows) {
                     vec![("default", "Default (Windows Terminal if installed)"), ("wt", "Windows Terminal"), ("powershell", "Windows PowerShell"), ("pwsh", "PowerShell 7"), ("cmd", "Command Prompt"), ("gitbash", "Git Bash"), ("custom", "Other (custom)")]

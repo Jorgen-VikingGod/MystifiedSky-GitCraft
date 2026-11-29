@@ -168,6 +168,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### General checks
 
+- In **External Tools**, set the editor to a missing executable and check that Preferences reports it. Set a valid editor and use **Open sample**. Verify it opens the temporary file and that the same custom arguments, including quoting for a path with spaces, are used.
+
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 
 - Edit a tracked file with CRLF line endings and repeated identifiers. Fold a function, find text inside it, edit repeated selections, and undo once. Switch among File, Inline, and Split views, then save and check that the file contains only the intended edits.

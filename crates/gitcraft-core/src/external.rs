@@ -105,6 +105,42 @@ fn editor_process(program: &std::path::Path, target: &str, repo: &str) -> Comman
     command
 }
 
+/// The launcher that a file test will use. macOS may resolve an app through Launch Services.
+pub fn editor_launcher(tool: &str, exe: &str) -> Result<String, String> {
+    if tool == "custom" {
+        let exe = exe.trim();
+        if exe.is_empty() {
+            return Err("Choose an editor executable.".into());
+        }
+        return find_program(exe).map(|program| program.display().to_string())
+            .ok_or_else(|| "The executable was not found. Browse to its full path or use a command on PATH.".into());
+    }
+    let cmd = editor_command(tool).ok_or_else(|| "This editor has no launcher on this platform.".to_owned())?;
+    if let Some(program) = find_program(cmd) {
+        return Ok(program.display().to_string());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(app) = mac_editor_name(tool) {
+        return Ok(format!("{app} via Launch Services. Use Open sample to verify."));
+    }
+    Err(format!("The {cmd} launcher was not found on PATH. Choose a custom executable if the editor is installed."))
+}
+
+/// Owns the temporary file for as long as the app may have it open in an editor.
+pub struct EditorSample {
+    _directory: tempfile::TempDir,
+}
+
+pub fn open_editor_sample(tool: &str, exe: &str, file_args: &str) -> Result<EditorSample, String> {
+    let directory = tempfile::Builder::new().prefix("gitcraft-editor-").tempdir().map_err(|e| format!("Could not create a temporary folder: {e}"))?;
+    let filename = "GitCraft editor sample.txt";
+    std::fs::write(directory.path().join(filename), "GitCraft external editor test.\n\nThis temporary file is safe to edit.\n")
+        .map_err(|e| format!("Could not write the sample file: {e}"))?;
+    let folder = directory.path().to_str().ok_or_else(|| "The temporary folder path is not valid UTF-8.".to_owned())?;
+    open_editor(folder, Some(filename), tool, exe, file_args, "")?;
+    Ok(EditorSample { _directory: directory })
+}
+
 /// Open a repository (or one file in it) in the external editor.
 pub fn open_editor(repo: &str, file: Option<&str>, tool: &str, exe: &str, file_args: &str, repo_args: &str) -> Result<(), String> {
     let full_file = file.map(|f| std::path::Path::new(repo).join(f).to_string_lossy().into_owned());
@@ -122,16 +158,21 @@ pub fn open_editor(repo: &str, file: Option<&str>, tool: &str, exe: &str, file_a
     if let Some(program) = find_program(cmd) { return spawn(editor_process(&program, &target, repo)); }
     #[cfg(target_os = "macos")]
     {
-        let app = match tool {
-            "vscode" => "Visual Studio Code", "cursor" => "Cursor", "windsurf" => "Windsurf",
-            "zed" => "Zed", "sublime" => "Sublime Text", "idea" => "IntelliJ IDEA",
-            "webstorm" => "WebStorm", "rider" => "Rider", _ => return Err(format!("Editor launcher {cmd} wasn't found.")),
-        };
+        let app = mac_editor_name(tool).ok_or_else(|| format!("Editor launcher {cmd} wasn't found."))?;
         // Wait for Launch Services to confirm that the requested app was found.
         return open_mac_app(app, &target);
     }
     #[cfg(not(target_os = "macos"))]
     Err(format!("Editor launcher {cmd} wasn't found. Choose its executable in Preferences > External Tools."))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_editor_name(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "vscode" => "Visual Studio Code", "cursor" => "Cursor", "windsurf" => "Windsurf",
+        "zed" => "Zed", "sublime" => "Sublime Text", "idea" => "IntelliJ IDEA",
+        "webstorm" => "WebStorm", "rider" => "Rider", _ => return None,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -268,6 +309,15 @@ mod tests {
         assert_eq!(split_args("\"$FILE\"", "r", r"C:\a b\x.txt"), vec![r"C:\a b\x.txt"]);
         assert_eq!(split_args("", "r", ""), Vec::<String>::new());
         assert_eq!(editor_command("cursor"), Some("cursor"));
+    }
+
+    #[test]
+    fn editor_launcher_checks_a_configured_path_without_starting_it() {
+        let executable = std::env::current_exe().unwrap();
+        assert_eq!(editor_launcher("custom", executable.to_str().unwrap()).unwrap(), executable.display().to_string());
+        let missing = executable.with_file_name("gitcraft-intentionally-missing-editor.exe");
+        assert!(editor_launcher("custom", missing.to_str().unwrap()).unwrap_err().contains("not found"));
+        assert!(open_editor_sample("custom", missing.to_str().unwrap(), "").is_err());
     }
 }
 
