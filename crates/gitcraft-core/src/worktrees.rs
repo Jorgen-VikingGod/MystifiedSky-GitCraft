@@ -44,7 +44,7 @@ pub fn review_creation(repo: &Path, path: &str, branch: &str, new_branch: bool) 
     let local_branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
     for worktree in git::try_worktrees(repo)? {
         let same_folder = same_path(Path::new(&worktree.path), &target);
-        if same_folder || (!new_branch && !worktree.detached && worktree.branch == local_branch) {
+        if same_folder || (!new_branch && worktree.has_branch(local_branch)) {
             let openable = !worktree.prunable && Path::new(&worktree.path).is_dir();
             let message = if same_folder {
                 format!("The folder {} already has a worktree.", worktree.path)

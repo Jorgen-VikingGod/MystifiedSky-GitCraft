@@ -967,9 +967,19 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
     let mut cur_sha = String::new();
     let mut cur_line = 0usize;
     let mut current = BlameMetadata::default();
+    let mut group_start = false;
+    let mut has_filename = false;
     for l in o.stdout.lines() {
         if let Some(t) = l.strip_prefix('\t') {
-            info.entry(cur_sha.clone()).or_insert_with(|| current.clone());
+            if group_start {
+                // Porcelain omits repeated commit metadata. A fresh filename marks
+                // a distinct origin, whose previous revision must come from its own group.
+                if !has_filename && current.previous.is_none() {
+                    current.previous = info.get(&cur_sha).and_then(|metadata| metadata.previous.clone());
+                }
+                info.entry(cur_sha.clone()).or_insert_with(|| current.clone());
+                group_start = false;
+            }
             out.push(BlameLine {
                 sha: cur_sha.clone(), author: current.author.clone(), time: current.time,
                 summary: current.summary.clone(), line: cur_line, text: t.to_owned(), previous: current.previous.clone(),
@@ -980,6 +990,8 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
             current.time = v.parse().unwrap_or(0);
         } else if let Some(v) = l.strip_prefix("summary ") {
             current.summary = v.to_owned();
+        } else if l.starts_with("filename ") {
+            has_filename = true;
         } else if let Some((sha, path)) = l.strip_prefix("previous ").and_then(|value| value.split_once(' ')).filter(|(sha, _)| valid_sha(sha)) {
             current.previous = blame_path(path).map(|path| BlameRevision { sha: sha.to_owned(), path });
         } else {
@@ -991,6 +1003,8 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
                     if it.next().is_some() {
                         current = info.get(sha).cloned().unwrap_or_default();
                         current.previous = None;
+                        has_filename = false;
+                        group_start = true;
                     }
                 }
             }

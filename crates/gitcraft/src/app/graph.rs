@@ -1336,7 +1336,7 @@ impl App {
                         // it (Preferences > Agents > Show other worktrees' changes in the graph).
                         if show_worktree_wip {
                             for g in refs.iter().filter(|g| g.kind == RefKind::Local) {
-                                let Some(wt) = v.data.worktrees.iter().find(|w| w.branch == g.name && !super::same_folder(&w.path, &v.path)) else { continue };
+                                let Some(wt) = v.data.worktrees.iter().find(|w| w.has_branch(&g.name) && !super::same_folder(&w.path, &v.path)) else { continue };
                                 // Read again every 10 seconds (the request returns at once while a read is fresh).
                                 let entry = r.agents.statuses.get(&wt.path);
                                 if entry.is_none_or(|(_, at)| at.elapsed().as_secs() >= 10) {

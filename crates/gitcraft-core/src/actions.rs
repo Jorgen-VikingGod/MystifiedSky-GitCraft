@@ -1050,7 +1050,7 @@ impl Engine {
         };
         let worktrees = git::try_worktrees(dir).ok()?;
         let target_branch = format!("refs/heads/{branch}");
-        if !worktrees.iter().any(|w| !w.prunable && !w.detached && w.branch == branch) || self.branch_ref(dir) == target_branch {
+        if !worktrees.iter().any(|w| !w.prunable && w.has_branch(branch)) || self.branch_ref(dir) == target_branch {
             return None;
         }
         if let Some(remote) = remote {
@@ -1064,7 +1064,7 @@ impl Engine {
             out.ok.then(|| Path::new(out.stdout.trim()).canonicalize().ok()).flatten()
         };
         let common = common_dir(dir)?;
-        worktrees.into_iter().filter(|w| !w.prunable && !w.detached && w.branch == branch).find_map(|worktree| {
+        worktrees.into_iter().filter(|w| !w.prunable && w.has_branch(branch)).find_map(|worktree| {
             let path = Path::new(&worktree.path);
             (path.join(".git").exists() && common_dir(path).as_ref() == Some(&common)
                 && self.branch_ref(path) == target_branch).then_some(worktree.path)
@@ -2225,7 +2225,7 @@ impl Engine {
                         Ok(worktrees) => worktrees,
                         Err(error) => return done(git::GitOut::failed(&error), ""),
                     };
-                    if worktrees.iter().any(|worktree| worktree.branch == branch) {
+                    if worktrees.iter().any(|worktree| worktree.has_branch(&branch)) {
                         return done(git::GitOut::failed(&format!("Open the worktree that has {} checked out before fast-forwarding it.", ref_name(&branch))), "");
                     }
                     if !git::run(dir, &["merge-base", "--is-ancestor", &before, &after]).ok {
@@ -2367,7 +2367,7 @@ impl Engine {
             Err(message) => return (false, ActionResult { ok: false, message }),
         };
         let Some(worktree) = worktrees.iter().skip(1).find(|worktree| {
-            worktree.branch == branch && crate::worktrees::same_path(Path::new(&worktree.path), &dir.join(path))
+            worktree.has_branch(branch) && crate::worktrees::same_path(Path::new(&worktree.path), &dir.join(path))
         }) else {
             let message = "This worktree or its branch changed. Refresh and review the removal again.".into();
             return (false, ActionResult { ok: false, message });

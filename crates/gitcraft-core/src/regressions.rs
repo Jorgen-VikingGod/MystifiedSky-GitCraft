@@ -2357,6 +2357,30 @@ fn blame_retains_the_prior_name_across_a_rename() {
 }
 
 #[test]
+fn blame_keeps_the_prior_revision_for_repeated_porcelain_groups() {
+    let repo = fixture("gitcraft-blame-repeat-");
+    let dir = repo.path();
+    let file = dir.join("lines.txt");
+    let commit = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        assert!(git::run(dir, &["add", "lines.txt"]).ok);
+        assert!(git::run(dir, &["commit", "-qm", "Update lines"]).ok);
+        head(dir)
+    };
+    let before = commit("one\ntwo\nthree\nfour\nfive\n");
+    let rewritten = commit("alpha\nbeta\ngamma\ndelta\nepsilon\n");
+    commit("alpha\nbeta\nchanged\ndelta\nepsilon\n");
+    let rows = crate::files::blame(dir, "lines.txt", Some("HEAD"), false).unwrap();
+    for i in [0, 1, 3, 4] {
+        let row = &rows[i];
+        assert_eq!(row.sha, rewritten);
+        let previous = row.previous.as_ref().unwrap();
+        assert_eq!(previous.sha, before);
+        assert_eq!(previous.path, "lines.txt");
+    }
+}
+
+#[test]
 fn blame_can_ignore_a_revision_and_respects_mailmap() {
     let fixture = fixture("gitcraft-blame-options-");
     let dir = fixture.path();

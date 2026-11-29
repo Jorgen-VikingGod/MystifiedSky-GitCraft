@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 pub(super) fn other_worktree<'a>(view: &'a RepoView, branch: &str) -> Option<&'a git::Worktree> {
-    view.data.worktrees.iter().find(|w| w.branch == branch && !super::same_folder(&w.path, &view.path))
+    view.data.worktrees.iter().find(|w| w.has_branch(branch) && !super::same_folder(&w.path, &view.path))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +261,7 @@ impl TabUi {
     }
 
     fn set_comparison(&mut self, selection: Selection, multi: Vec<String>, workdir: Option<String>) {
+        self.working_return = None;
         self.selection = Some(selection);
         self.multi = multi;
         self.compare_workdir = workdir;
@@ -395,6 +396,9 @@ fn closing_comparison_restores_its_original_selection() {
     assert!(ui.upstream_comparison.is_none());
     assert_eq!(ui.diff, Some(diff));
     assert!(!ui.close_comparison());
+    ui.show_working_changes();
+    ui.set_graph_selection(Selection::Commit("other".into()), vec!["first".into(), "other".into()]);
+    assert!(!ui.can_return_from_working_changes());
 }
 
 #[cfg(test)]

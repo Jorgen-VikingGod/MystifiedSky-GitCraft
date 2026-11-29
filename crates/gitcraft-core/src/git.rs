@@ -92,6 +92,12 @@ pub struct Worktree {
     pub prunable: bool,
 }
 
+impl Worktree {
+    pub fn has_branch(&self, name: &str) -> bool {
+        !self.detached && self.branch == name
+    }
+}
+
 fn parse_worktrees(output: &str) -> Vec<Worktree> {
     output.split("\0\0").filter_map(|record| {
         let mut fields = record.split('\0');

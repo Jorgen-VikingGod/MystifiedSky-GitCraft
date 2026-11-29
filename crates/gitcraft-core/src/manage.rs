@@ -289,7 +289,7 @@ pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<Gitf
         else { vec![tip(config.master)?, tip(config.develop)?] };
     let root = dir.canonicalize().map_err(|error| error.to_string())?;
     for worktree in git::try_worktrees(dir)? {
-        if targets.iter().any(|target| target.branch == worktree.branch)
+        if targets.iter().any(|target| worktree.has_branch(&target.branch))
             && Path::new(&worktree.path).canonicalize().ok().as_ref() != Some(&root)
         {
             return Err(format!("The target branch {} is checked out in {}.", worktree.branch, worktree.path));
