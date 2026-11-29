@@ -1,7 +1,8 @@
 //! Patch files: save commits or uncommitted changes as a .patch, and apply one.
 
-use super::App;
-use super::dialogs::Pick;
+use super::{App, Msg};
+use super::dialogs::{Body, Dialog, Field, FieldKind, Pick};
+use super::widgets::Kind;
 use gitcraft_core::actions::Action;
 
 /// A file name for a patch from a commit summary.
@@ -75,6 +76,72 @@ impl App {
     pub(crate) fn apply_patch(&mut self, tab: u64) {
         let dialog = craft_dialogs::FileDialog::open().title("Apply a patch").filter("Patch", &["patch", "diff"]);
         self.pickers.ask(dialog, Pick::ApplyPatch(tab));
+    }
+
+    pub(crate) fn share_private_patch(&mut self, tab: u64, shas: Vec<String>, name: &str) {
+        let Some(source) = self.repo(tab).map(|repo| repo.path.clone()) else { return; };
+        let fields = vec![
+            Field::new("repository", "Private GitHub repository", FieldKind::Text).placeholder("owner/repository"),
+            Field::new("branch", "Destination branch", FieldKind::Text),
+            Field::new("file", "Patch filename", FieldKind::Text),
+        ];
+        let form = Body::Form {
+            intro: "Choose a private repository that you own or administer. The patch will be added under gitcraft-patches on the selected branch.".into(),
+            fields, grid: false,
+        };
+        self.dialog = Some(Dialog::new("Share a private patch", form).width(530.0)
+            .text_value("file", name)
+            .choice("Review patch", Kind::Primary, move |app, values| {
+                let repository = values.text("repository").trim().to_owned();
+                let branch = values.text("branch").trim().to_owned();
+                let file = values.text("file").trim().to_owned();
+                app.spawn(move || {
+                    let prepare = || -> Result<_, String> {
+                        let dir = std::path::Path::new(&source);
+                        let patch = gitcraft_core::extras::make_patch(dir, &shas)?;
+                        let files = gitcraft_core::extras::patch_paths(dir, &patch)?;
+                        let destination = gitcraft_core::hosting_api::review_private_github_patch(&repository, &branch, &file)?;
+                        Ok((patch, files, destination))
+                    };
+                    let review = prepare();
+                    Msg::Apply(Box::new(move |app| match review {
+                        Ok((patch, files, destination)) => app.confirm_private_patch(patch, files, destination),
+                        Err(error) => app.toast(false, error),
+                    }))
+                });
+            }));
+    }
+
+    fn confirm_private_patch(&mut self, bytes: Vec<u8>, files: Vec<String>, destination: gitcraft_core::hosting_api::PrivatePatchDestination) {
+        let mut summary = format!(
+            "GitHub account     {}\nPrivate repository {}\nBranch             {} ({}…)\nNew file           gitcraft-patches/{}\n\nPeople with access to this repository can read the patch. Upload creates a commit on the destination branch.\n\n{} affected paths · {} bytes\n",
+            destination.account, destination.repository, destination.branch, &destination.head[..10], destination.file, files.len(), bytes.len(),
+        );
+        for file in files {
+            summary.push_str(&format!("  {}\n", file.escape_debug()));
+        }
+        if let Ok(preview) = std::str::from_utf8(&bytes) {
+            let mut end = preview.len().min(12_000);
+            while !preview.is_char_boundary(end) { end -= 1; }
+            summary.push_str("\nPatch preview\n\n");
+            summary.push_str(&preview[..end]);
+            if end < preview.len() { summary.push_str("\n\nPreview ends here. Local patch export contains the full changes."); }
+        }
+        self.dialog = Some(Dialog::new("Review private patch upload", Body::Mono(summary)).width(740.0).resizable_height(620.0)
+            .choice("Upload patch", Kind::Primary, move |app, _| {
+                app.spawn(move || {
+                    let uploaded = gitcraft_core::hosting_api::upload_private_github_patch(&destination, &bytes);
+                    Msg::Apply(Box::new(move |app| match uploaded {
+                        Ok(link) => {
+                            let copy = link.clone();
+                            app.dialog = Some(Dialog::new("Patch uploaded", Body::Text(link.clone())).cancel_label("Close")
+                                .choice("Copy link", Kind::Default, move |app, _| app.copy(&copy))
+                                .choice("Open on GitHub", Kind::Primary, move |app, _| app.open_url(&link)));
+                        }
+                        Err(error) => app.toast(false, error),
+                    }))
+                });
+            }));
     }
 
     #[allow(dead_code)]

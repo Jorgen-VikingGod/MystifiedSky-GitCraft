@@ -524,7 +524,9 @@ impl App {
         items.push(sub("Edit commit history", self.history_items(tab, repo, c)));
         items.push(Entry::Separator);
         let (s, name) = (sha.clone(), super::patches::patch_name(&c.summary));
+        let (share_sha, share_name) = (s.clone(), name.clone());
         tools.push(item("Create patch from commit", move |app| app.save_patch(tab, vec![s], &name)));
+        tools.push(item("Share a private patch", move |app| app.share_private_patch(tab, vec![share_sha], &share_name)));
         if repo.data.head_branch.is_some() && !repo.data.remotes.is_empty() {
             let h = head.clone();
             items.push(item(format!("Push {head} and start a pull request"), move |app| app.start_pull_request(tab, &h)));

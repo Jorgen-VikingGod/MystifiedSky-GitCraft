@@ -415,6 +415,13 @@ impl App {
                         later.push(Box::new(move |app| app.apply_patch(tab)));
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.add_space(44.0);
+                    if widgets::link(ui, "Share a private patch…", 12.0).clicked() {
+                        let name = super::patches::patch_name(v.data.head_branch.as_deref().unwrap_or("changes"));
+                        later.push(Box::new(move |app| app.share_private_patch(tab, Vec::new(), &name)));
+                    }
+                });
                 ui.add_space(4.0);
             }
             // PULL REQUESTS and ISSUES

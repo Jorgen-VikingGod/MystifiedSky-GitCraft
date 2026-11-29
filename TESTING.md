@@ -2,6 +2,8 @@
 
 Use automated tests on each OS, then test the installed app in a real desktop session. The release workflow builds packages for all three platforms; the test workflow runs the suites on each OS. Neither replaces interactive validation.
 
+To verify private patch sharing, use disposable changes and a sandbox GitHub repository that you own or administer. From **Patches > Share a private patch**, review the exact repository, branch and affected files. Cancel once, then confirm the upload and check that GitHub created only the new patch file. Try a public repository, an existing patch name, and a branch that moved after review. Each must fail before overwriting or uploading anything.
+
 ## Ubuntu on a Windows development machine
 
 For quick Linux development, use a separate Ubuntu 24.04 WSL 2 distribution with WSLg. From an administrator PowerShell terminal:
