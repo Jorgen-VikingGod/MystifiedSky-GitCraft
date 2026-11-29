@@ -142,7 +142,8 @@ fn ref_picker(ui: &Ui, trigger: &egui::Response, groups: &[(&GitRef, Option<&Git
             .find(|reference| state.selected.as_deref() == Some(&reference.full)).copied().unwrap_or(matches[selected]);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let confirm = widgets::small(ui, Kind::Primary, "Check Out").tip(format!("Check out {}", reference.name));
+            let label = if reference.kind == RefKind::Tag { "Check Out Detached" } else { "Check Out" };
+            let confirm = widgets::small(ui, Kind::Primary, label).tip(format!("Check out {}", reference.name));
             if focus_checkout {
                 confirm.request_focus();
             }
@@ -246,6 +247,12 @@ fn headless_ref_picker_filters_and_requires_explicit_checkout() {
     assert_eq!(picker().selected.as_deref(), Some("origin/topic"));
     assert_eq!(step(key(egui::Key::Enter)), None, "search confirmation only moves focus");
     assert_eq!(step(key(egui::Key::Enter)).as_deref(), Some("origin/topic"));
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    assert_eq!(step(key(egui::Key::Enter)), None);
+    step(Vec::new());
+    assert_eq!(step(vec![egui::Event::Text("v1".into())]), None);
+    assert_eq!(step(key(egui::Key::Enter)), None);
+    assert_eq!(step(key(egui::Key::Enter)).as_deref(), Some("v1"));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1109,15 +1116,24 @@ impl App {
                             new_hover_ref = Some((i, first.kind == RefKind::Tag));
                             stack = Some((i, clock));
                         }
-                        if lresp.clicked() {
+                        let compact_stack = more > 0 && !show_more;
+                        if lresp.clicked() && !compact_stack {
                             clicked_row = Some((d, click_modifiers(ui, &lresp)));
                         }
-                        if lresp.double_clicked() {
+                        if lresp.double_clicked() && !compact_stack {
                             let target = first.clone();
                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                         }
                         let (f2, r2) = (first.clone(), remote.cloned());
-                        let lresp = lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr));
+                        let lresp = if compact_stack {
+                            lresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Browse branches and tags on this commit"));
+                            if lresp.has_focus() {
+                                painter.rect_stroke(label_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                            }
+                            lresp.tip("Search branches and tags on this commit")
+                        } else {
+                            lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr))
+                        };
                         ctxmenu::attach(&lresp, later, || {
                             let mut items = self.branch_menu(tab, v, &f2);
                             if let Some(rem) = &r2 {
@@ -1126,23 +1142,30 @@ impl App {
                             }
                             items
                         });
-                        let mut picker_open = false;
-                        if show_more {
+                        let picker = if show_more {
                             painter.line_segment([pos2(end_x, rect.center().y), pos2(end_x + 5.0, rect.center().y)], Stroke::new(2.0, color));
                             let mr = Rect::from_min_size(pos2(end_x + 5.0, rect.center().y - INNER / 2.0), vec2(more_w - 5.0, INNER));
                             painter.rect_filled(mr, CornerRadius::same(2), fill);
                             painter.text(mr.center(), Align2::CENTER_CENTER, format!("+{more}"), FontId::proportional(11.0), c.fg);
                             let mresp = commit_row_target(ui, mr, ui.scope_id().with(("more_refs", tab, &commit.sha)), "Browse branches and tags on this commit", false);
                             end_x = mr.right();
-                            if mresp.dnd_hover_payload::<GitRef>().is_some_and(|source| source.full != first.full) {
+                            if mresp.hovered() || mresp.dnd_hover_payload::<GitRef>().is_some_and(|source| source.full != first.full) {
                                 new_hover_ref = Some((i, first.kind == RefKind::Tag));
                                 stack = Some((i, clock));
                             }
-                            let (open, checkout) = ref_picker(ui, &mresp.tip("Search branches and tags on this commit"), &groups);
-                            picker_open = open;
-                            if let Some(target) = checkout {
-                                later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
-                            }
+                            Some(mresp.tip("Search branches and tags on this commit"))
+                        } else {
+                            compact_stack.then_some(lresp)
+                        };
+                        let (picker_open, checkout) = picker.as_ref().map_or((false, None), |trigger| ref_picker(ui, trigger, &groups));
+                        if let Some(target) = checkout {
+                            later.push(Box::new(move |app| {
+                                if target.kind == RefKind::Tag {
+                                    app.act(tab, Action::Checkout { target: target.sha, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: false });
+                                } else {
+                                    app.checkout_ref(tab, &target);
+                                }
+                            }));
                         }
                         // Another worktree on this commit with uncommitted changes: a pill with their count that opens
                         // it (Preferences > Agents > Show other worktrees' changes in the graph).
