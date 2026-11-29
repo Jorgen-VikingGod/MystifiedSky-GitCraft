@@ -410,6 +410,10 @@ impl App {
         if let Some(from) = r.ui.compare_workdir.clone() {
             return self.compare_panel(ui, tab, r, &from, WORKDIR, later);
         }
+        if let Some(comparison) = r.ui.upstream_comparison.clone() {
+            let (from, to) = r.ui.comparison_order.clone().map_or((comparison.upstream.1, comparison.local.1), |[from, to]| (from, to));
+            return self.compare_panel(ui, tab, r, &from, &to, later);
+        }
         if r.ui.multi.len() == 2 {
             let pos = |x: &str| r.index.get(x).copied().unwrap_or(0);
             let mut pair = r.ui.multi.clone();
@@ -1395,7 +1399,10 @@ impl App {
         let recompose = (to != WORKDIR && r.ui.multi.len() == 2)
             .then(|| recompose_base(r)).flatten();
         let combined = to != WORKDIR && r.ui.multi.len() > 2;
-        let title = if to == WORKDIR {
+        let upstream = r.ui.upstream_comparison.clone();
+        let title = if upstream.is_some() {
+            "Compare with upstream"
+        } else if to == WORKDIR {
             "Viewing diff between a commit and the WIP"
         } else if combined {
             "Combined changes"
@@ -1422,7 +1429,11 @@ impl App {
         };
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for (label, sha) in [("From", from), ("To", to)] {
+            let labels = upstream.as_ref().map(|comparison| {
+                let from_upstream = from == comparison.upstream.1;
+                if from_upstream { [&comparison.upstream.0, &comparison.local.0] } else { [&comparison.local.0, &comparison.upstream.0] }
+            });
+            for (index, (label, sha)) in [("From", from), ("To", to)].into_iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.add_sized([32.0, 19.0], egui::Label::new(egui::RichText::new(label).size(12.0).color(c.fg3)));
                     if sha == WORKDIR {
@@ -1433,15 +1444,24 @@ impl App {
                             let sha = sha.to_owned();
                             later.push(Box::new(move |app| app.copy(&sha)));
                         }
-                        if let Some(commit) = r.commit(sha) {
+                        if let Some(names) = labels {
+                            ui.add(egui::Label::new(names[index]).truncate()).tip(names[index]);
+                        } else if let Some(commit) = r.commit(sha) {
                             ui.add(egui::Label::new(&commit.summary).truncate()).tip(&commit.summary);
                         }
                     }
                 });
             }
+            if let Some(comparison) = &upstream {
+                let status = comparison.remote.as_deref().map_or_else(
+                    || "The upstream is a local branch.".to_owned(),
+                    |remote| r.fetch_history.describe(Some(remote)),
+                );
+                ui.add(egui::Label::new(egui::RichText::new(status).size(11.5).color(c.fg3)).wrap());
+            }
             ui.horizontal(|ui| {
                 if let Some(f) = &files {
-                    if to != WORKDIR && !combined && widgets::small(ui, Kind::Default, "Swap endpoints").clicked() {
+                    if to != WORKDIR && from != to && !combined && widgets::small(ui, Kind::Default, "Swap endpoints").clicked() {
                         r.ui.swap_comparison(from, to, f);
                     }
                     ui.label(egui::RichText::new(format!("{} file{} changed", f.len(), if f.len() == 1 { "" } else { "s" })).size(12.0).color(c.fg3));

@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- In a disposable repository with a configured upstream, make the local and remote-tracking tips diverge, Fetch, and choose **Compare with upstream** from the local branch menu. Verify both branch names, SHAs, and the fetch time. Open a changed file, swap endpoints, then close the comparison. Check that the original selection returns and Git refs stay unchanged.
+
 - Run `cargo test -p gitcraft closing_comparison`. Select a commit, Ctrl-click another, and close the comparison using Escape from the graph. Then right-click another commit and compare it with the working directory. Open a file in that comparison, close the comparison from the details pane, and confirm the original commit is selected.
 - Fetch a local fixture remote and hover the toolbar branch and its graph badge. Verify the tooltip distinguishes local tracking status from fetch results. Temporarily move the fixture remote out of reach, try Fetch again, and check the new failure appears without replacing the last successful fetch time.
 

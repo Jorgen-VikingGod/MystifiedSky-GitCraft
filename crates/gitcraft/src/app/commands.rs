@@ -14,6 +14,37 @@ fn s(v: &Values, key: &str) -> String {
     v.text(key).trim().to_owned()
 }
 
+fn read_upstream_comparison(dir: &Path, name: String) -> Result<super::repo::UpstreamComparison, String> {
+    use gitcraft_core::git;
+    let full = format!("refs/heads/{name}");
+    let details = git::run(dir, &["for-each-ref", "--count=1",
+        "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:remotename)", "--", &full]);
+    if !details.ok {
+        return Err(details.message());
+    }
+    let mut fields = details.stdout.trim_end_matches(['\r', '\n']).split('\0');
+    if fields.next() != Some(full.as_str()) {
+        return Err(format!("The local branch {name} is no longer available."));
+    }
+    let Some(local) = fields.next().filter(|value| !value.is_empty()) else {
+        return Err(format!("The local branch {name} is no longer available."));
+    };
+    let Some(upstream_ref) = fields.next().filter(|value| !value.is_empty()) else {
+        return Err(format!("{name} has no upstream branch configured."));
+    };
+    let upstream = fields.next().filter(|value| !value.is_empty()).unwrap_or(upstream_ref);
+    let remote = fields.next().filter(|value| !value.is_empty() && *value != ".").map(str::to_owned);
+    let tip = git::run(dir, &["rev-parse", "--verify", "--end-of-options", &format!("{upstream_ref}^{{commit}}")]);
+    if !tip.ok {
+        return Err(format!("The upstream {upstream} is missing locally. Fetch its remote or update the branch's upstream."));
+    }
+    Ok(super::repo::UpstreamComparison {
+        local: (name, local.to_owned()),
+        upstream: (upstream.to_owned(), tip.stdout.trim().to_owned()),
+        remote,
+    })
+}
+
 impl App {
     pub(crate) fn confirm_act(&mut self, tab: u64, title: &str, text: &str, confirm: &str, action: Action) {
         self.dialog = Some(Dialog::confirm_with(title, text, confirm, true, move |app, _| app.act(tab, action)));
@@ -128,6 +159,30 @@ impl App {
             return self.toast(false, "Set an upstream branch before pulling.");
         }
         self.dialog = Some(Dialog::confirm_with("Set an upstream branch?", "Choose the remote branch this local branch should pull from.", "Choose upstream", false, move |app, _| app.prompt_upstream_for(tab, &head)));
+    }
+
+    pub(crate) fn compare_branch_upstream(&mut self, tab: u64, name: String) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let token = Dialog::new("Compare with upstream", Body::Text("Reading the local and upstream branch tips…".into()));
+        let request = token.token;
+        self.show_dialog(token);
+        self.spawn(move || {
+            let comparison = read_upstream_comparison(Path::new(&path), name);
+            super::Msg::Apply(Box::new(move |app| {
+                if app.dialog.as_ref().is_none_or(|dialog| dialog.token != request) {
+                    return;
+                }
+                match comparison {
+                    Ok(comparison) => {
+                        app.dialog = None;
+                        if let Some(repo) = app.repo_mut(tab) {
+                            repo.ui.compare_with_upstream(comparison);
+                        }
+                    }
+                    Err(error) => app.show_dialog(Dialog::new("Compare with upstream", Body::Info(error)).cancel_label("Close")),
+                }
+            }))
+        });
     }
 
     pub(crate) fn prompt_upstream_for(&mut self, tab: u64, branch: &str) {
