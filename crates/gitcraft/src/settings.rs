@@ -102,6 +102,16 @@ impl Store {
         }
     }
 
+    /// Remove this profile's override so the application default supplies the value.
+    pub fn clear(&mut self, key: &str) {
+        if self.doc.get_mut("settings").and_then(Value::as_object_mut)
+            .and_then(|settings| settings.remove(key)).is_some()
+        {
+            self.changes.settings.insert(key.to_owned(), None);
+            self.touch();
+        }
+    }
+
     /// A number preference.
     pub fn num(&self, key: &str, default: f64) -> f64 {
         self.get::<f64>(key).filter(|n| n.is_finite()).unwrap_or(default)

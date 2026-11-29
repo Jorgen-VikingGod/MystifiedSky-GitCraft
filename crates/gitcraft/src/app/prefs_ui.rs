@@ -219,7 +219,57 @@ fn default_of(key: &str) -> Value {
     }
 }
 
+fn effective_preference(ui: &mut Ui, value: &str, source: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(format!("Effective · {value}")).size(11.5).strong());
+        ui.label(egui::RichText::new(source).size(11.5).color(p().fg2));
+    });
+}
+
+fn enabled_label(enabled: bool) -> &'static str {
+    if enabled { "Enabled" } else { "Disabled" }
+}
+
+const PULL_MODES: [(&str, &str); 4] = [
+    ("ff", "Fast-forward if possible"), ("ffonly", "Fast-forward only"),
+    ("rebase", "Rebase"), ("fetch", "Fetch only"),
+];
+
+fn pull_mode_label(mode: &str) -> &str {
+    PULL_MODES.iter().find_map(|(value, label)| (*value == mode).then_some(*label)).unwrap_or(PULL_MODES[0].1)
+}
+
+fn inherited_autostash(pull: &str, rebase: &str) -> (&'static str, &'static str) {
+    let (setting, source) = if !pull.is_empty() { (pull, "Git · pull.autoStash") }
+        else if !rebase.is_empty() { (rebase, "Git · rebase.autoStash") }
+        else { return ("Disabled", "Git default") };
+    let value = match setting.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => "Enabled",
+        "false" | "no" | "off" => "Disabled",
+        number => match number.parse::<i64>() {
+            Ok(number) => enabled_label(number != 0),
+            Err(_) => "Check Git configuration",
+        },
+    };
+    (value, source)
+}
+
 impl App {
+    fn profile_preference_source(&self, key: &str) -> &'static str {
+        if self.settings.get::<Value>(key).is_some_and(|value| !value.is_null()) {
+            "Profile"
+        } else {
+            "Application default"
+        }
+    }
+
+    fn profile_preference_details(&mut self, ui: &mut Ui, key: &str, value: &str) {
+        let source = self.profile_preference_source(key);
+        effective_preference(ui, value, source);
+        if source == "Profile" && widgets::link(ui, "Use Application Default", 11.5).clicked() {
+            self.settings.clear(key);
+        }
+    }
     pub(crate) fn open_prefs(&mut self, section: Option<&str>) {
         let mut ui = PrefsUi { section: section.unwrap_or("general").to_owned(), service: "github".into(), ..Default::default() };
         if section == Some("integrations") || section.is_none() {
@@ -854,7 +904,12 @@ impl App {
                 self.want_config("global", None, &["core.autocrlf", "core.longpaths"]);
                 row(ui, "Auto-Fetch Interval", "Fetches when a repository opens, then at this interval in minutes. Short intervals use more network and CPU time when several repositories are open. Set to 0 to disable auto-fetch.", None, None, false, |ui| self.num(ui, pui, s("autoFetchMin"), 0.0, 60.0, 90.0));
                 row(ui, "Auto-Prune", "", None, None, false, |ui| self.toggle(ui, s("autoPrune"), true));
-                row(ui, "Keep submodules up to date", "Automatically update all submodules after performing a Git action", None, None, false, |ui| self.toggle(ui, s("autoUpdateSubmodules"), true));
+                row(ui, "Keep submodules up to date", "Automatically update all submodules after performing a Git action", None, None, false, |ui| {
+                    ui.vertical(|ui| {
+                        self.toggle(ui, s("autoUpdateSubmodules"), true);
+                        self.profile_preference_details(ui, "autoUpdateSubmodules", enabled_label(self.settings.flag("autoUpdateSubmodules", true)));
+                    });
+                });
                 let b = self.settings.string("defaultBranch", "main");
                 let bad = b.chars().any(|ch| ch.is_whitespace() || "~^:?*[\\".contains(ch)).then_some("That isn't a valid branch name.");
                 row(ui, "Default Branch Name", "Sets the default branch name when initializing new repositories.", None, bad, false, |ui| self.text(ui, pui, s("defaultBranch"), "main", false));
@@ -869,11 +924,22 @@ impl App {
                 row(ui, "Lazy Load Commits in Graph", "", None, None, false, |ui| self.toggle(ui, s("lazyLoad"), true));
                 row(ui, "Show All Commits in Graph", "Loading the entire history can use more memory and slow down large repositories.", None, None, false, |ui| self.toggle(ui, s("showAllCommits"), true));
                 row(ui, "Use extended logging in activity log", "The activity log keeps Git's full output (standard output and errors) for every command.", None, None, false, |ui| self.toggle(ui, s("extendedLog"), true));
-                row(ui, "Enable proactive conflict detection with target branch", "Unchecking this will disable proactive conflict detection for all repositories. You can disable an individual repository from Repo-Specific Preferences > Conflict Prevention.", None, None, false, |ui| self.toggle(ui, s("conflictDetection"), true));
+                row(ui, "Enable proactive conflict detection with target branch", "Unchecking this will disable proactive conflict detection for all repositories. You can disable an individual repository from Repo-Specific Preferences > Conflict Prevention.", None, None, false, |ui| {
+                    ui.vertical(|ui| {
+                        self.toggle(ui, s("conflictDetection"), true);
+                        self.profile_preference_details(ui, "conflictDetection", enabled_label(self.settings.flag("conflictDetection", true)));
+                    });
+                });
                 let locale = self.locale();
                 row(ui, locale.text("Automatically download GitCraft updates"), locale.text("Checks GitHub Releases and installs on restart."), None, None, false, |ui| self.toggle(ui, s("autoUpdate"), true));
                 row(ui, "Default folder for clone and init", "", None, None, false, |ui| self.path(ui, pui, s("defaultCloneFolder"), "", true, "Default folder"));
-                row(ui, "Default pull behaviour", "", None, None, false, |ui| self.select(ui, s("pullMode"), &[("ff", "Pull (fast-forward if possible)"), ("ffonly", "Pull (fast-forward only)"), ("rebase", "Pull (rebase)"), ("fetch", "Fetch All")]));
+                row(ui, "Default pull behaviour", "", None, None, false, |ui| {
+                    ui.vertical(|ui| {
+                        self.select(ui, s("pullMode"), &PULL_MODES);
+                        let key = self.settings.string("pullMode", "ff");
+                        self.profile_preference_details(ui, "pullMode", pull_mode_label(&key));
+                    });
+                });
                 row(ui, "Forget all Usernames and Passwords", "Asks Git Credential Manager to forget what it saved for the connected services.", None, None, false, |ui| {
                     if pbutton(ui, "Forget All", Kind::Default, true) {
                         let i: Value = self.settings.get("integrations").unwrap_or_default();
@@ -1929,10 +1995,20 @@ impl App {
                 });
                 let global = self.settings.flag("conflictDetection", true);
                 row(ui, "Enable proactive conflict detection with target branch", "Unchecking this will disable proactive conflict detection only for this repository.", (!global).then_some("Globally disabled for all repositories. To re-enable, go to Preferences > General."), None, false, |ui| {
-                    let mut on = self.repo_pref(&dir, "conflictDetection").and_then(|v| v.as_bool()).unwrap_or(true);
-                    if ui.add_enabled_ui(global, |ui| widgets::checkbox(ui, &mut on, "", 13.0)).inner.clicked() && global {
-                        self.set_pref(&rp("conflictDetection"), json!(on));
-                    }
+                    ui.vertical(|ui| {
+                        let mut override_value = self.repo_pref(&dir, "conflictDetection").and_then(|v| v.as_bool());
+                        let mut on = override_value.unwrap_or(true);
+                        if ui.add_enabled_ui(global, |ui| widgets::checkbox(ui, &mut on, "", 13.0)).inner.clicked() && global {
+                            self.set_pref(&rp("conflictDetection"), json!(on));
+                            override_value = Some(on);
+                        }
+                        let source = if global && override_value.is_some() { "Repository override" }
+                            else { self.profile_preference_source("conflictDetection") };
+                        effective_preference(ui, enabled_label(global && on), source);
+                        if override_value.is_some() && widgets::link(ui, "Use Profile Default", 11.5).clicked() {
+                            self.set_pref(&rp("conflictDetection"), Value::Null);
+                        }
+                    });
                 });
                 row(ui, "Base branches", "One pattern per line. GitCraft compares your branch with the first branch that matches (the remote's default branch when empty).\norigin/main - include a single branch (main) on origin\norigin/** - include all branches on origin\norigin/feature/** - include branches on origin which begin with feature/\n!origin/abc - exclude a single branch (abc) on origin", None, None, true, |ui| self.area(ui, pui, rp("baseBranches"), "origin/main\norigin/develop", 4, true));
                 row(ui, "Branches Excluded from Conflict Prevention", "No conflict warnings while one of these branches is checked out (one per line, * allowed).", None, None, true, |ui| self.area(ui, pui, rp("excludedBranches"), "", 3, true));
@@ -2003,9 +2079,42 @@ impl App {
             }
             "pull" => {
                 h(ui, "Pull and Checkout");
-                row(ui, "Pull mode", "", None, None, false, |ui| self.select(ui, rp("pullMode"), &[("", "Use the global default"), ("ff", "Fast-forward if possible"), ("ffonly", "Fast-forward only"), ("rebase", "Rebase"), ("fetch", "Fetch only")]));
-                row(ui, "Autostash when rebasing a pull", "Temporarily stash tracked working changes and reapply them after the rebase. Git may report conflicts when reapplying.", None, None, false, |ui| self.select(ui, rp("pullAutostash"), &[("", "Use Git configuration"), ("true", "Enabled"), ("false", "Disabled")]));
-                row(ui, "Update submodules after pull or checkout", "", None, None, false, |ui| self.select(ui, rp("pullCheckoutSubmodules"), &[("", "Use the global default"), ("true", "Initialize and update recursively"), ("false", "Disabled")]));
+                self.want_config("", Some(dir.clone()), &["pull.autoStash", "rebase.autoStash"]);
+                row(ui, "Pull mode", "", None, None, false, |ui| {
+                    ui.vertical(|ui| {
+                        let mut modes = vec![("", "Inherit profile or application default")];
+                        modes.extend(PULL_MODES);
+                        self.select(ui, rp("pullMode"), &modes);
+                        let source = if self.repo_pref(&dir, "pullMode").is_some_and(|value| value.is_string()) {
+                            "Repository override"
+                        } else { self.profile_preference_source("pullMode") };
+                        effective_preference(ui, pull_mode_label(&self.pull_mode(&dir)), source);
+                    });
+                });
+                row(ui, "Autostash when rebasing a pull", "Temporarily stash tracked working changes and reapply them after the rebase. Git may report conflicts when reapplying.", None, None, false, |ui| {
+                    ui.vertical(|ui| {
+                        self.select(ui, rp("pullAutostash"), &[("", "Use Git configuration"), ("true", "Enabled"), ("false", "Disabled")]);
+                        if let Some(override_value) = self.repo_pref(&dir, "pullAutostash").and_then(|value| value.as_bool()) {
+                            effective_preference(ui, enabled_label(override_value), "Repository override");
+                        } else if let Some(Loaded::Ready(values)) = self.prefs_data.config.get(&format!("|{dir}")) {
+                            let get = |key| values.get(key).map_or("", String::as_str);
+                            let (value, source) = inherited_autostash(get("pull.autoStash"), get("rebase.autoStash"));
+                            effective_preference(ui, value, source);
+                        } else {
+                            effective_preference(ui, "Reading Git configuration…", "Git");
+                        }
+                    });
+                });
+                row(ui, "Update submodules after pull or checkout", "", None, None, false, |ui| {
+                    ui.vertical(|ui| {
+                        self.select(ui, rp("pullCheckoutSubmodules"), &[("", "Inherit profile or application default"), ("true", "Initialize and update recursively"), ("false", "Disabled")]);
+                        let (enabled, source) = self.update_submodules_override(&dir).map_or_else(
+                            || (self.settings.flag("autoUpdateSubmodules", true), self.profile_preference_source("autoUpdateSubmodules")),
+                            |enabled| (enabled, "Repository override"),
+                        );
+                        effective_preference(ui, enabled_label(enabled), source);
+                    });
+                });
             }
             _ => {
                 h(ui, "Submodules");
@@ -2147,3 +2256,26 @@ mod tests {
         assert_eq!(credential, "fixture value");
     }
 }
+    #[test]
+    fn effective_values_fit_below_the_repository_preference_controls() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        app.prefs_data.config.insert("|/repo".into(), Loaded::Ready(HashMap::from([
+            ("pull.autoStash".into(), "false".into()), ("rebase.autoStash".into(), "true".into()),
+        ])));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 640.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.repo_section(ui, &mut PrefsUi::default(), "pull", "/repo"));
+        output.textures_delta.clear();
+        for label in ["Effective · Fast-forward if possible", "Effective · Disabled", "Effective · Enabled", "Git · pull.autoStash"] {
+            let shape = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            assert!(shape.galley.size().y < 42.0, "{label} wrapped into a column");
+            assert!(shape.pos.y + shape.galley.size().y < 550.0);
+        }
+    }

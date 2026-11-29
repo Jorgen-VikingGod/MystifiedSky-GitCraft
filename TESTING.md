@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Set a profile pull mode, then select a different mode in Repo-Specific Preferences under **Pull and Checkout**. Verify the source and effective value, restore inheritance, and confirm the profile value is used. Remove that profile override and confirm the application default. For autostash, set `pull.autoStash=false` and `rebase.autoStash=true` in a disposable repo and verify the effective value and the source.
+
 - Open Preferences and start editing a field. Use **Search preferences** to find `auto fetch`, `global signing`, and `rebase autostash` with a repository open. Follow a result using Enter and verify the earlier edit is retained when you return.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
