@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::icons::{self, Icon};
 use super::repo::Selection;
 use super::theme::{ACCENT, WARN, p};
-use super::widgets;
+use super::widgets::{self, Kind};
 use craft_keymap::Chord;
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
@@ -191,6 +191,43 @@ pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortcutScope {
+    Global,
+    Repository,
+    Terminal,
+}
+
+impl ShortcutScope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Global => "Global",
+            Self::Repository => "Repository",
+            Self::Terminal => "Terminal",
+        }
+    }
+}
+
+fn shortcut_scope(cmd: &Command) -> ShortcutScope {
+    if cmd.id.starts_with("term:") {
+        ShortcutScope::Terminal
+    } else if cmd.repo {
+        ShortcutScope::Repository
+    } else {
+        ShortcutScope::Global
+    }
+}
+
+fn default_bindings(cmd: &Command) -> Vec<String> {
+    if cfg!(target_os = "macos") {
+        if let Some(mac) = cmd.mac {
+            return mac.iter().map(|key| key.to_string()).collect();
+        }
+        return cmd.keys.iter().map(|key| key.replacen("Ctrl+", "Meta+", 1)).collect();
+    }
+    cmd.keys.iter().map(|key| key.to_string()).collect()
+}
+
 /// A shortcut needs Ctrl, ⌘ or Alt, or is an F key.
 pub fn is_shortcut(combo: &str) -> bool {
     combo.starts_with("Ctrl+") || combo.starts_with("Meta+") || combo.starts_with("Alt+") || (combo.starts_with('F') && combo[1..].parse::<u8>().is_ok())
@@ -269,13 +306,7 @@ impl App {
         if let Some(k) = custom.get(cmd.id) {
             return if k.is_empty() { Vec::new() } else { vec![k.clone()] };
         }
-        if cfg!(target_os = "macos") {
-            if let Some(m) = cmd.mac {
-                return m.iter().map(|s| s.to_string()).collect();
-            }
-            return cmd.keys.iter().map(|k| k.replacen("Ctrl+", "Meta+", 1)).collect();
-        }
-        cmd.keys.iter().map(|s| s.to_string()).collect()
+        default_bindings(cmd)
     }
 
     pub(crate) fn keys_of(&self, id: &str) -> Option<String> {
@@ -894,16 +925,21 @@ impl App {
                             for cmd in list {
                                 let keys = self.keys_of(cmd.id).unwrap_or_default();
                                 let is_custom = custom.contains_key(cmd.id);
-                                let clash = bound[cmd.id].iter().filter_map(|b| on_keys.get(b.as_str())).flatten().copied().find(|o| o.id != cmd.id);
+                                let scope = shortcut_scope(cmd);
+                                let mut clashes: Vec<_> = bound[cmd.id].iter().filter_map(|b| on_keys.get(b.as_str()))
+                                    .flatten().copied().filter(|other| other.id != cmd.id).collect();
+                                clashes.sort_unstable_by_key(|other| other.id);
+                                clashes.dedup_by_key(|other| other.id);
                                 let (row, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
                                 ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, c.white(0.05)));
-                                ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, self.command_label(cmd), FontId::proportional(13.0), c.fg);
                                 let reset_r = Rect::from_min_size(pos2(row.right() - 40.0, row.top()), vec2(40.0, 30.0));
                                 if is_custom {
                                     let rr = ui.interact(reset_r, ui.scope_id().with(("reset", cmd.id)), Sense::click());
+                                    rr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Preview default for {}", self.command_label(cmd))));
                                     ui.painter().text(reset_r.center(), Align2::CENTER_CENTER, "Reset", FontId::proportional(11.0), c.link);
                                     if rr.clicked() {
-                                        reset = Some(cmd.id);
+                                        s.resetting = Some(cmd.id);
+                                        s.recording = None;
                                     }
                                 }
                                 let rec = s.recording.as_deref() == Some(cmd.id);
@@ -911,22 +947,56 @@ impl App {
                                 let tw = ui.painter().layout_no_wrap(text.clone(), FontId::monospace(11.5), c.fg).size().x.max(78.0) + 12.0;
                                 let kr = Rect::from_min_size(pos2(reset_r.left() - 8.0 - tw, row.center().y - 10.0), vec2(tw, 20.0));
                                 let kresp = ui.interact(kr, ui.scope_id().with(("keys", cmd.id)), Sense::click()).tip("Click, then press the new keys (Esc cancels, Backspace removes)");
+                                kresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} · {text}", self.command_label(cmd))));
                                 ui.painter().rect(kr, CornerRadius::same(3), if rec { ACCENT.gamma_multiply(0.2) } else { c.white(0.08) }, Stroke::new(1.0, if rec { ACCENT } else if kresp.hovered() { c.white(0.3) } else { c.white(0.1) }), StrokeKind::Inside);
                                 ui.painter().text(kr.center(), Align2::CENTER_CENTER, text, FontId::monospace(11.5), if rec { c.white(1.0) } else { c.fg });
                                 if kresp.clicked() {
                                     record = Some(cmd.id);
                                 }
-                                let mut nx = kr.left() - 8.0;
-                                if let Some(other) = clash {
-                                    let r = ui.painter().text(pos2(nx, row.center().y), Align2::RIGHT_CENTER, "clash", FontId::proportional(11.0), WARN);
-                                    ui.interact(r, ui.scope_id().with(("clash", cmd.id)), Sense::hover()).tip(format!("Also used by {}", other.label));
-                                    nx = r.left() - 8.0;
-                                }
-                                let uses = cmd.id != "ui:terminalPanel" && cmd.id != "palette:toggle";
-                                if is_custom && !keys.is_empty() && uses {
-                                    let tip = if !cmd.in_inputs { "The editor and terminal keep their own shortcuts." } else { "The terminal keeps its own shortcuts." };
-                                    let r = ui.painter().text(pos2(nx, row.center().y), Align2::RIGHT_CENTER, "scope", FontId::proportional(11.0), c.fg3);
-                                    ui.interact(r, ui.scope_id().with(("scope", cmd.id)), Sense::hover()).tip(tip);
+                                let scope_caption = if clashes.is_empty() { scope.label() }
+                                    else if clashes.iter().any(|other| shortcut_scope(other) == scope) { "Same-scope conflict" }
+                                    else { "Context overlap" };
+                                let use_hint = match scope {
+                                    ShortcutScope::Global if cmd.in_inputs => "Available throughout GitCraft, including its text fields.",
+                                    ShortcutScope::Global => "Available throughout GitCraft when a text field does not have focus.",
+                                    ShortcutScope::Repository => "Requires an open repository. Editor shortcuts take priority when their panel handles the key.",
+                                    ShortcutScope::Terminal => "Controls the built-in terminal for the active repository.",
+                                };
+                                let tip = if clashes.is_empty() {
+                                    use_hint.to_owned()
+                                } else {
+                                    let others = clashes.iter().map(|other| format!("{} · {}", self.command_label(other), shortcut_scope(other).label())).collect::<Vec<_>>().join("\n");
+                                    format!("{}\n{use_hint}\n\nAlso assigned to\n{others}", scope.label())
+                                };
+                                let tag = ui.painter().text(pos2(kr.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, scope_caption, FontId::proportional(11.0),
+                                    if clashes.is_empty() { c.fg3 } else { WARN });
+                                ui.interact(tag, ui.scope_id().with(("scope", cmd.id)), Sense::hover()).tip(tip);
+                                let command = self.command_label(cmd);
+                                let command_text = widgets::fit(ui, &command, FontId::proportional(13.0), c.fg,
+                                    (tag.left() - row.left() - 10.0).max(0.0));
+                                ui.painter().galley(pos2(row.left(), row.center().y - command_text.size().y / 2.0), command_text, c.fg);
+                                if s.resetting == Some(cmd.id) {
+                                    let defaults = default_bindings(cmd);
+                                    let default_label = if defaults.is_empty() { "No shortcut".into() }
+                                        else { defaults.iter().map(|key| label(key)).collect::<Vec<_>>().join(" or ") };
+                                    let overlaps: Vec<_> = COMMANDS.iter().filter(|other| other.id != cmd.id && defaults.iter().any(|key| {
+                                        bound[other.id].iter().any(|assigned| key.eq_ignore_ascii_case(assigned))
+                                    })).map(|other| format!("{} · {}", self.command_label(other), shortcut_scope(other).label())).collect();
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("Default · {default_label}"));
+                                        if widgets::small(ui, Kind::Primary, "Restore Default").clicked() {
+                                            reset = Some(cmd.id);
+                                            s.resetting = None;
+                                        }
+                                        if widgets::small(ui, Kind::Default, "Cancel").clicked() {
+                                            s.resetting = None;
+                                        }
+                                    });
+                                    if !overlaps.is_empty() {
+                                        ui.add(egui::Label::new(egui::RichText::new(format!("Default also assigned to {}", overlaps.join(", "))).size(11.5).color(WARN)).wrap());
+                                    }
+                                    ui.add_space(5.0);
                                 }
                             }
                             ui.add_space(12.0);
@@ -952,9 +1022,10 @@ impl App {
         }
         if let Some(id) = record {
             s.recording = Some(id.to_owned());
+            s.resetting = None;
         }
         if s.recording.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
+            close = s.resetting.take().is_none();
         }
         if !close {
             self.shortcuts = Some(s);
@@ -1021,6 +1092,7 @@ pub struct Palette {
 pub struct ShortcutsUi {
     pub filter: String,
     pub recording: Option<String>,
+    resetting: Option<&'static str>,
     first: bool,
 }
 

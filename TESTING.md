@@ -130,6 +130,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### General checks
 
+- In Keyboard Shortcuts, assign the same key to two global commands, then assign it to a terminal command. Check the same-scope and context-overlap labels and hover for the affected command names. Click Reset, cancel once, then restore the displayed default and verify the assignment.
+
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 
 - Edit a tracked file with CRLF line endings and repeated identifiers. Fold a function, find text inside it, edit repeated selections, and undo once. Switch among File, Inline, and Split views, then save and check that the file contains only the intended edits.
