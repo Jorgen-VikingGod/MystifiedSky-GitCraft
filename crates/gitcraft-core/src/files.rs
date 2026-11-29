@@ -589,6 +589,8 @@ pub struct HistoryEntry {
     pub commit: Commit,
     /// The file's path in that commit (it may have been renamed since).
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_path: Option<String>,
     pub status: char,
 }
 
@@ -641,7 +643,7 @@ fn read_file_history(dir: &Path, file: &str, tip: &str, max: usize) -> Result<Ve
         if position + 7 > fields.len() { break; }
         let Some(commit) = git::parse_commit_fields(&fields[position..position + 7]) else { break; };
         position += 7;
-        let mut path = file.to_owned(); let mut status = 'M'; let mut found = false;
+        let mut path = file.to_owned(); let mut original_path = None; let mut status = 'M'; let mut found = false;
         while position < fields.len() {
             let token = fields[position].trim_start_matches(['\r', '\n']);
             if token.is_empty() { position += 1; continue; }
@@ -650,10 +652,15 @@ fn read_file_history(dir: &Path, file: &str, tip: &str, max: usize) -> Result<Ve
             position += 1;
             let names = if matches!(kind, 'R' | 'C') { 2 } else { 1 };
             if position + names > fields.len() { break; }
-            if !found { path = fields[position + names - 1].into(); status = kind; found = true; }
+            if !found {
+                path = fields[position + names - 1].into();
+                original_path = (names == 2).then(|| fields[position].to_owned());
+                status = kind;
+                found = true;
+            }
             position += names;
         }
-        entries.push(HistoryEntry { commit, path, status });
+        entries.push(HistoryEntry { commit, path, original_path, status });
     }
     Ok(entries)
 }
