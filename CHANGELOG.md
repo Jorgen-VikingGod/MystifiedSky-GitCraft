@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- The conflict editor can show the common ancestor alongside the two inputs and output. It explains when the file was added on both sides and has no base.
+
 - Identify stash and pull-autostash conflicts in Working Changes. Review the retained stash and see which affected paths are unresolved, staged, or unstaged before deciding whether to delete the saved copy.
 - Search Preferences by task, such as auto-fetch, signing, or checkout. Results link to the relevant application, profile, Git, or repository section and preserve pending edits.
 - Merge commit details let you compare with any parent. Switching parents updates the changed-file list and keeps the current file open.
