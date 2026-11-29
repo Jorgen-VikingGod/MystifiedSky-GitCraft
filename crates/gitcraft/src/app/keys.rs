@@ -37,6 +37,8 @@ pub enum Picker {
     Root,
     OpenRepo,
     Checkout,
+    BranchSource,
+    BranchTarget,
     History,
     Blame,
     Theme,
@@ -91,6 +93,7 @@ pub const COMMANDS: &[Command] = &[
     c("repo:push", "Push", R, &[], true),
     c("repo:createBranch", "Create Branch", R, &["Ctrl+B"], true),
     words(picker(c("repo:checkout", "Checkout", R, &[], true), Picker::Checkout), "switch branch"),
+    words(picker(c("repo:branchActions", "Branch Actions", R, &[], true), Picker::BranchSource), "merge rebase fast forward compare branches drag drop"),
     c("repo:createTag", "Create Tag", R, &[], true),
     c("repo:stash", "Stash", R, &[], true),
     c("repo:stash-keep-index", "Stash and Keep Staged Changes", R, &[], true),
@@ -488,7 +491,15 @@ impl App {
             tracked_requested = true;
             self.spawn(move || super::Msg::Tracked { request, result: gitcraft_core::files::tracked_files(std::path::Path::new(&path)) });
         }
-        self.palette = Some(Palette { mode, query: String::new(), selected: 0, focus: true, tab, request, enter: false, tracked_requested });
+        self.palette = Some(Palette { mode, query: String::new(), selected: 0, focus: true, tab, request, enter: false, tracked_requested, pair_source: None });
+    }
+
+    pub(super) fn branch_target_picker(&mut self, tab: u64, source: String) {
+        self.open_palette(Picker::BranchTarget);
+        if let Some(palette) = self.palette.as_mut() {
+            palette.tab = tab;
+            palette.pair_source = Some(source);
+        }
     }
 
     /// The tracked files for the file picker; a list for an earlier picker is dropped.
@@ -555,6 +566,29 @@ impl App {
                     for r in v.data.refs.iter().filter(|r| r.kind != gitcraft_core::git::RefKind::Tag && !(r.kind == gitcraft_core::git::RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref())) {
                         let remote = r.kind == gitcraft_core::git::RefKind::Remote;
                         items.push((r.full.clone(), r.name.clone(), if remote { "remote branch".into() } else { "local branch".into() }, String::new(), PaletteAction::Checkout(r.name.clone(), remote)));
+                    }
+                }
+            }
+            Picker::BranchSource | Picker::BranchTarget => {
+                use gitcraft_core::git::RefKind;
+                if let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) {
+                    let source = pal.pair_source.as_ref().and_then(|full| v.data.refs.iter().find(|reference| &reference.full == full));
+                    for reference in &v.data.refs {
+                        let action = match (pal.mode, source) {
+                            (Picker::BranchSource, _) if reference.kind != RefKind::Tag => PaletteAction::BranchSource(reference.full.clone()),
+                            (Picker::BranchTarget, Some(source)) if reference.full != source.full
+                                && (source.kind == RefKind::Local || reference.kind == RefKind::Local) =>
+                            {
+                                PaletteAction::BranchPair(source.full.clone(), reference.full.clone())
+                            }
+                            _ => continue,
+                        };
+                        let hint = match reference.kind {
+                            RefKind::Local => "local branch",
+                            RefKind::Remote => "remote branch",
+                            RefKind::Tag => "tag",
+                        };
+                        items.push((reference.full.clone(), reference.name.clone(), hint.into(), String::new(), action));
                     }
                 }
             }
@@ -642,6 +676,8 @@ impl App {
             Picker::Root => "Search for commands and actions (e.g., Open Repo)",
             Picker::OpenRepo => "Search for a repository to open",
             Picker::Checkout => "Search for a branch to checkout",
+            Picker::BranchSource => "Choose the source branch",
+            Picker::BranchTarget => "Choose the target branch or tag",
             Picker::History => "Search for a file to view its history / blame",
             Picker::Blame => "Search for a file to view who did what (i.e. its blame)",
             Picker::Theme => "Search for a theme to switch to",
@@ -758,7 +794,8 @@ impl App {
             });
         });
         if back {
-            pal.mode = Picker::Root;
+            pal.mode = if pal.mode == Picker::BranchTarget { Picker::BranchSource } else { Picker::Root };
+            pal.pair_source = None;
             pal.selected = 0;
         }
         // Dismissing wins over a selection made in the same frame.
@@ -777,6 +814,14 @@ impl App {
                 }
                 PaletteAction::Open(path) => self.open_repo(&path),
                 PaletteAction::Checkout(name, remote) => self.act(tab, if remote { Action::CheckoutRemote { remote_branch: name, stash_if_needed: false, changes: gitcraft_core::actions::CheckoutChanges::Ask } } else { Action::Checkout { target: name, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: true } }),
+                PaletteAction::BranchSource(source) => {
+                    self.branch_target_picker(tab, source);
+                }
+                PaletteAction::BranchPair(source, target) => {
+                    if self.dialog.is_none() {
+                        self.branch_pair(tab, &source, &target);
+                    }
+                }
                 PaletteAction::Reveal(sha) => {
                     if let Some(repo) = self.repo_mut(tab) {
                         repo.ui.select(super::repo::Selection::Commit(sha));
@@ -986,6 +1031,8 @@ pub enum PaletteAction {
     Command(&'static str),
     Open(String),
     Checkout(String, bool),
+    BranchSource(String),
+    BranchPair(String, String),
     History(String, bool),
     Reveal(String),
     Theme(&'static str),
@@ -1015,6 +1062,7 @@ pub struct Palette {
     /// Enter was pressed with new text; run the choice when its results are in.
     pub enter: bool,
     tracked_requested: bool,
+    pair_source: Option<String>,
 }
 
 #[derive(Default)]

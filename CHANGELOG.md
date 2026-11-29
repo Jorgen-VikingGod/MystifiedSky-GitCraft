@@ -79,6 +79,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Use Branch Actions from the command palette to choose two branches with the keyboard. The same menu opens when dragging a branch and shows which worktree each operation will affect.
+
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
 - Keep the View Changes button in reach when the commit details pane is narrow. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))

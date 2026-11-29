@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- With a branch checked out in a linked worktree, open **Branch Actions** from the command palette. Choose the source and target using only the keyboard. Verify merge and rebase describe the affected worktree and canceling leaves both refs unchanged. Drag the same branch onto the same target and check that the same operations and worktree details are offered.
+
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
 - Select a commit, open the toolbar branch picker, and press Escape. The branch picker closes and the commit stays selected. Filter the picker and choose a branch. From the command palette, run **Go to HEAD** and check the selected row.
 - In a disposable repo, open an unstaged diff and press S, then U. Check that the diff follows the file. Compare a staged rename and hover its file row to find the original path. Open **History** and **Blame** on a file that exists only at an older commit.
