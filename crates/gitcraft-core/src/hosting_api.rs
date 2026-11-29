@@ -1266,6 +1266,7 @@ pub struct LaunchpadPullRequest {
     pull_request: PullRequest,
     attention: &'static str,
     checks: &'static str,
+    checks_url: Option<String>,
     role: &'static str,
     labels: Vec<String>,
 }
@@ -1273,8 +1274,29 @@ pub struct LaunchpadPullRequest {
 impl From<PullRequest> for LaunchpadPullRequest {
     fn from(pull_request: PullRequest) -> Self {
         let attention = if pull_request.draft { "draft" } else { "unknown" };
-        Self { pull_request, attention, checks: "unknown", role: "", labels: Vec::new() }
+        Self { pull_request, attention, checks: "unknown", checks_url: None, role: "", labels: Vec::new() }
     }
+}
+
+fn launchpad_check_url(value: &Value) -> Option<String> {
+    let url = url::Url::parse(value.as_str()?).ok()?;
+    (url.scheme() == "https" && url.host_str().is_some()
+        && url.username().is_empty() && url.password().is_none()).then(|| url.into())
+}
+
+fn github_launchpad_check_url(rollup: &Value, checks: &str) -> Option<String> {
+    rollup["contexts"]["nodes"].as_array()?.iter().find_map(|check| {
+        let matches_status = match checks {
+            "passing" => check["state"] == "SUCCESS" || check["conclusion"] == "SUCCESS",
+            "failing" => matches!(check["state"].as_str(), Some("ERROR" | "FAILURE"))
+                || matches!(check["conclusion"].as_str(), Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE")),
+            "pending" => matches!(check["state"].as_str(), Some("PENDING" | "EXPECTED"))
+                || check["status"].as_str().is_some_and(|status| status != "COMPLETED"),
+            _ => false,
+        };
+        matches_status.then(|| launchpad_check_url(&check["detailsUrl"])
+            .or_else(|| launchpad_check_url(&check["targetUrl"]))).flatten()
+    })
 }
 
 fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
@@ -1326,9 +1348,23 @@ fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
         },
         attention,
         checks,
+        checks_url: github_launchpad_check_url(&node["statusCheckRollup"], checks),
         role,
         labels: Vec::new(),
     }
+}
+
+#[test]
+fn launchpad_check_links_match_status_and_require_https() {
+    let node = json!({"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
+        {"conclusion":"SUCCESS","detailsUrl":"https://example.com/passing"},
+        {"conclusion":"FAILURE","detailsUrl":"file:///tmp/result"},
+        {"state":"ERROR","targetUrl":"https://name:secret@example.com/failure"},
+        {"conclusion":"TIMED_OUT","detailsUrl":"https://example.com/timed-out"}
+    ]}}});
+    assert_eq!(github_dashboard_pr(&node, "").checks_url.as_deref(), Some("https://example.com/timed-out"));
+    let item = json!({"head_pipeline":{"status":"running","web_url":"https://example.com/pipeline/4"}});
+    assert_eq!(gitlab_dashboard_pr(&item, "").checks_url.as_deref(), Some("https://example.com/pipeline/4"));
 }
 
 #[cfg(test)]
@@ -1361,7 +1397,16 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
                 number title url isDraft updatedAt headRefName baseRefName
                 repository { nameWithOwner }
                 author { login }
-                reviewDecision mergeStateStatus statusCheckRollup { state }
+                reviewDecision mergeStateStatus
+                statusCheckRollup {
+                  state
+                  contexts(first: 8) {
+                    nodes {
+                      ... on CheckRun { detailsUrl status conclusion }
+                      ... on StatusContext { targetUrl state }
+                    }
+                  }
+                }
                 reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
               }
           }
@@ -1408,6 +1453,7 @@ fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
         _ if merge == "ci_still_running" => "pending",
         _ => "unknown",
     };
+    pr.checks_url = launchpad_check_url(&item["head_pipeline"]["web_url"]);
     pr.attention = match (pr.pull_request.draft, merge, pr.checks) {
         (true, _, _) | (_, "draft_status", _) => "draft",
         (_, "requested_changes", _) => "changes_requested",
