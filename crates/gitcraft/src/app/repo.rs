@@ -1496,17 +1496,19 @@ impl App {
         self.drafts.get(path).cloned().unwrap_or_default()
     }
 
-    /// Update the submodules after a pull or checkout when Preferences ask for it (the repository's "Update submodules
-    /// after pull or checkout", else General's "Keep submodules up to date"). Only repositories with submodules.
-    pub(crate) fn update_submodules_after(&mut self, tab: u64) {
-        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
-        let choice = self.repo_pref(&path, "pullCheckoutSubmodules").and_then(|v| match v {
+    pub(super) fn update_submodules_override(&self, path: &str) -> Option<bool> {
+        self.repo_pref(path, "pullCheckoutSubmodules").and_then(|v| match v {
             serde_json::Value::Bool(b) => Some(b),
             serde_json::Value::String(s) if s == "true" => Some(true),
             serde_json::Value::String(s) if s == "false" => Some(false),
             _ => None,
-        });
-        let on = choice.unwrap_or_else(|| self.settings.flag("autoUpdateSubmodules", true));
+        })
+    }
+
+    /// Update configured submodules after a pull or checkout when the effective preference is enabled.
+    pub(crate) fn update_submodules_after(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
+        let on = self.update_submodules_override(&path).unwrap_or_else(|| self.settings.flag("autoUpdateSubmodules", true));
         if on && std::path::Path::new(&path).join(".gitmodules").is_file() {
             self.act_quiet(tab, Action::SubmoduleUpdate { paths: Vec::new() }, true);
         }
