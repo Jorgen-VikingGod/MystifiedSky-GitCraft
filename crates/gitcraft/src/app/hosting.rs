@@ -171,6 +171,22 @@ pub enum Sent {
 pub struct Launchpad {
     pub statuses: Option<Loaded<Vec<gitcraft_core::hosting::ServiceStatus>>>,
     pub pages: HashMap<String, List>,
+    search: String,
+    scope: LaunchpadScope,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LaunchpadScope {
+    #[default]
+    All,
+    PullRequests,
+    Issues,
+}
+
+fn launchpad_matches(row: &Value, search: &str) -> bool {
+    search.is_empty() || ["title", "repo", "author", "source", "target", "key", "tracker", "number"]
+        .iter().any(|key| s(row, key).to_lowercase().contains(search))
+        || format!("#{}", s(row, "number")) == search
 }
 
 const LAUNCHPAD_SERVICES: [&str; 10] = ["github", "github-enterprise", "gitlab", "gitlab-self", "bitbucket", "bitbucket-server", "azure", "jira", "jira-server", "trello"];
@@ -1622,7 +1638,7 @@ impl App {
             _ => None,
         };
         let connected = self.launchpad_connected();
-        let (prs, issues, errors) = self.launchpad_items();
+        let (mut prs, mut issues, errors) = self.launchpad_items();
         let pages: Vec<&List> = self.launchpad.pages.iter().filter(|(k, _)| connected.contains(k)).map(|(_, v)| v).collect();
         let loading = statuses.is_none() || pages.iter().any(|l| l.loading);
         let has_more = pages.iter().any(|l| l.cursor.is_some());
@@ -1647,7 +1663,29 @@ impl App {
                         });
                     });
                     ui.add_space(16.0);
-                    if statuses.is_some() && connected.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (scope, label) in [(LaunchpadScope::All, "All"), (LaunchpadScope::PullRequests, "Pull Requests"), (LaunchpadScope::Issues, "Issues")] {
+                            ui.selectable_value(&mut self.launchpad.scope, scope, label);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let search = egui::TextEdit::singleline(&mut self.launchpad.search)
+                            .hint_text("Search title, repository, author or issue number")
+                            .desired_width((ui.available_width() - 60.0).max(80.0));
+                        ui.add(search);
+                        if !self.launchpad.search.is_empty() && widgets::link(ui, "Clear", 12.5).clicked() {
+                            self.launchpad.search.clear();
+                        }
+                    });
+                    let needle = self.launchpad.search.trim().to_lowercase();
+                    let filtered = !needle.is_empty();
+                    if filtered {
+                        prs.retain(|row| launchpad_matches(row, &needle));
+                        issues.retain(|row| launchpad_matches(row, &needle));
+                    }
+                    let disconnected = statuses.is_some() && connected.is_empty();
+                    if disconnected {
                         egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.1))).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(egui::RichText::new("Connect a hosting or issue tracking account to see your pull requests and issues here.").size(13.0).color(c.fg2));
@@ -1672,7 +1710,8 @@ impl App {
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space(12.0);
-                                    ui.label(egui::RichText::new(if issue { "No open issues assigned to you." } else { "Nothing needs you right now." }).size(12.5).color(c.fg3));
+                                    let empty = if loading { "Loading results…" } else if filtered { "No loaded results match your search." } else if issue { "No open issues assigned to you." } else { "Nothing needs you right now." };
+                                    ui.label(egui::RichText::new(empty).size(12.5).color(c.fg3));
                                 });
                                 ui.add_space(10.0);
                             }
@@ -1708,8 +1747,12 @@ impl App {
                             }
                         });
                     };
-                    list(ui, "PULL REQUESTS", &prs, false, &mut open);
-                    list(ui, "ISSUES ASSIGNED TO YOU", &issues, true, &mut open);
+                    if !disconnected && self.launchpad.scope != LaunchpadScope::Issues {
+                        list(ui, "PULL REQUESTS", &prs, false, &mut open);
+                    }
+                    if !disconnected && self.launchpad.scope != LaunchpadScope::PullRequests {
+                        list(ui, "ISSUES ASSIGNED TO YOU", &issues, true, &mut open);
+                    }
                     if loading {
                         ui.add_space(12.0);
                         ui.label(egui::RichText::new("Loading connected services...").size(13.0).color(c.fg3));
@@ -1744,7 +1787,7 @@ impl App {
     /// Start the Launchpad over. The generation counts these resets (it is not part of the state replaced), so a page
     /// still on its way from before a reset never lands in the new lists.
     fn reset_launchpad(&mut self) {
-        self.launchpad = Launchpad::default();
+        self.launchpad = Launchpad { search: std::mem::take(&mut self.launchpad.search), scope: self.launchpad.scope, ..Default::default() };
         self.launchpad_generation += 1;
     }
 
@@ -1811,6 +1854,47 @@ impl App {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn launchpad_search_matches_loaded_metadata() {
+        let row = serde_json::json!({"title": "Fix desktop layout", "repo": "owner/GitCraft", "author": "Contributor", "number": 117, "source": "graph/columns"});
+        for query in ["layout", "owner/gitcraft", "contrib", "#117", "graph/"] {
+            assert!(launchpad_matches(&row, query));
+        }
+        assert!(!launchpad_matches(&row, "#11"));
+        assert!(!launchpad_matches(&row, "unrelated"));
+    }
+
+    #[test]
+    fn headless_launchpad_filters_loaded_rows_and_keeps_the_view_on_refresh() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        app.launchpad.statuses = Some(Loaded::Ready(vec![hosting::ServiceStatus {
+            id: "github".into(), label: "GitHub".into(), host: "github.com".into(),
+            connected: true, account: None, error: None,
+        }]));
+        app.launchpad.pages.insert("github".into(), List {
+            items: vec![serde_json::json!({
+                "pull_requests": [{"title":"Graph PR","repo":"demo/app","number":4}],
+                "issues": [{"title":"Graph issue","repo":"demo/app","number":5},{"title":"Other issue","repo":"demo/app","number":6}],
+            })],
+            started: true, ..Default::default()
+        });
+        app.launchpad.search = "graph".into();
+        app.launchpad.scope = LaunchpadScope::Issues;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.launchpad(ui));
+        output.textures_delta.clear();
+        let visible: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect();
+        assert!(visible.contains(&"Graph issue"));
+        assert!(!visible.contains(&"Other issue") && !visible.contains(&"Graph PR"));
+        app.reset_launchpad();
+        assert_eq!(app.launchpad.search, "graph");
+        assert!(app.launchpad.scope == LaunchpadScope::Issues);
+    }
 
     #[test]
     fn open_pr_uses_the_tracking_branch_and_distinguishes_forks() {

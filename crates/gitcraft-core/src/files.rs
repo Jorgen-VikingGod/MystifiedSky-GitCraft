@@ -62,6 +62,26 @@ pub struct FileVersions {
     pub editable: bool,
     pub lockable: bool,
     pub decoding_loss: bool,
+    /// Git converts the tracked worktree side to LF before comparing it with the index.
+    #[serde(skip)]
+    pub normalize_worktree_crlf: bool,
+}
+
+fn normalizes_worktree_crlf(dir: &Path, path: &str) -> bool {
+    let out = git::run(dir, &["--literal-pathspecs", "ls-files", "--eol", "-z", "--", path]);
+    let Some((info, _)) = out.stdout.split_once('\t').filter(|_| out.ok) else { return false };
+    let mut fields = info.split_whitespace();
+    let Some(("i/lf" | "i/none", "w/crlf" | "w/mixed")) = fields.next().zip(fields.next()) else { return false };
+    let Some(attr) = fields.next().and_then(|field| field.strip_prefix("attr/")) else { return false };
+    match attr {
+        "-text" => false,
+        "text" | "text=auto" => true,
+        "" => {
+            let config = git::run(dir, &["config", "--get", "core.autocrlf"]);
+            matches!(config.stdout.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1" | "input")
+        }
+        _ => attr.starts_with("eol="),
+    }
 }
 
 const IMAGE_TYPES: [(&str, &str); 8] = [
@@ -161,6 +181,9 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     v.decoding_loss=old.as_ref().is_some_and(|(_,loss)|*loss) || new.as_ref().is_some_and(|(_,loss)|*loss);
     v.editable &= !new.as_ref().is_some_and(|(_,loss)|*loss);
     v.old=old.map(|(text,_)|text);v.new=new.map(|(text,_)|text);
+    v.normalize_worktree_crlf = new_rev == WORKDIR && !untracked
+        && v.new.as_ref().is_some_and(|text| text.contains("\r\n"))
+        && normalizes_worktree_crlf(dir, file);
     v
 }
 

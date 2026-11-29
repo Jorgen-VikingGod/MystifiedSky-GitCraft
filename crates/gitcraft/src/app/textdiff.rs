@@ -230,23 +230,28 @@ pub struct Comparison {
 /// A text's lines as shown, and the keys they are compared by. A last line without a line
 /// break compares unlike the same line with one, so adding or removing the final newline shows
 /// as a change (`str::lines` gives the same lines either way).
-fn keyed_lines(text: &str, ignore_ws: bool) -> (Vec<String>, Vec<String>) {
+fn keyed_lines(text: &str, ignore_ws: bool, normalize_crlf: bool) -> (Vec<String>, Vec<String>) {
     let (mut shown, mut keys) = (Vec::new(), Vec::new());
     for raw in text.split_inclusive('\n') {
         let ended = raw.ends_with('\n');
         let line = raw.strip_suffix('\n').map_or(raw, |l| l.strip_suffix('\r').unwrap_or(l));
         let key = if ignore_ws { line.trim() } else { line };
         // Exact comparison also tells CRLF from LF line breaks (the shown text has neither); Ignore Whitespace doesn't.
-        let crlf = ended && raw.ends_with("\r\n") && !ignore_ws;
+        let crlf = ended && raw.ends_with("\r\n") && !ignore_ws && !normalize_crlf;
         keys.push(if !ended { format!("{key}\0no newline") } else if crlf { format!("{key}\0crlf") } else { key.to_owned() });
         shown.push(line.to_owned());
     }
     (shown, keys)
 }
 
+#[cfg(test)]
 pub fn compare(old: &str, new: &str, ignore_ws: bool) -> Comparison {
-    let (old_lines, a) = keyed_lines(old, ignore_ws);
-    let (new_lines, b) = keyed_lines(new, ignore_ws);
+    compare_worktree(old, new, ignore_ws, false)
+}
+
+pub fn compare_worktree(old: &str, new: &str, ignore_ws: bool, normalize_worktree_crlf: bool) -> Comparison {
+    let (old_lines, a) = keyed_lines(old, ignore_ws, false);
+    let (new_lines, b) = keyed_lines(new, ignore_ws, normalize_worktree_crlf);
     let ops = similar::capture_diff_slices_deadline(similar::Algorithm::Myers, &a, &b, Some(std::time::Instant::now() + std::time::Duration::from_secs(2)));
     let mut rows = Vec::new();
     let mut split = Vec::new();
@@ -306,6 +311,17 @@ pub fn compare(old: &str, new: &str, ignore_ws: bool) -> Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalized_worktree_breaks_keep_unchanged_context() {
+        let old = "first\nold\nlast\n";
+        let working = "first\r\nnew\r\nlast\r\n";
+        let normalized = compare_worktree(old, working, false, true);
+        assert_eq!((normalized.added, normalized.removed), (1, 1));
+        assert_eq!(normalized.split.iter().map(|row| row.changed).collect::<Vec<_>>(), [false, true, false]);
+        let exact = compare(old, working, false);
+        assert_eq!((exact.added, exact.removed), (3, 3));
+    }
 
     fn line(kind: DiffLineKind, text: &str) -> DiffLine {
         DiffLine { kind, old_no: None, new_no: None, text: text.into() }
