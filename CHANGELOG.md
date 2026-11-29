@@ -20,6 +20,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Import a local editor workspace into GitCraft. The preview resolves relative folders and identifies missing, non-Git, and duplicate entries before saving your chosen repositories.
 - Choose which files to stash from the working changes panel, and see what will be included before making a commit.
 - See the target and time of a conflict prediction in the sidebar, and open a read-only comparison of each affected file at the two checked revisions.
+- Review the old and new commit IDs after a rebase and open a comparison from the repository view.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

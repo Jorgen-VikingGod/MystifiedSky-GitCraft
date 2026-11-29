@@ -1068,6 +1068,12 @@ impl App {
                         }
                         (result, false, false)
                     }
+                    DesktopActionResult::Rebased { result, review } => {
+                        if let Some(repo) = self.repo_mut(tab).filter(|repo| same_folder(&repo.path, &path)) {
+                            repo.rebase_review = Some(review);
+                        }
+                        (result, false, false)
+                    }
                     DesktopActionResult::WorktreeRemoved(result) => (result, true, false),
                     DesktopActionResult::PushRejected { result, review } => {
                         (result, false, !quiet && self.offer_rejected_push(tab, &path, review))

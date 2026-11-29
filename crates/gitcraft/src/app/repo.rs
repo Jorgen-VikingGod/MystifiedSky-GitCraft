@@ -423,6 +423,7 @@ pub struct RepoTab {
     pub loading: bool,
     pub last_fetch: Option<std::time::Instant>,
     pub(super) fetch_history: FetchHistory,
+    pub rebase_review: Option<gitcraft_core::actions::RebaseReview>,
     /// Bumped by every change that makes running reads stale.
     pub generation: u64,
     /// What the running full read asks for, and what the history shown was read with: loaded
@@ -488,6 +489,7 @@ impl RepoTab {
             loading: false,
             last_fetch: None,
             fetch_history: FetchHistory::default(),
+            rebase_review: None,
             generation: 0,
             requested: None,
             shown_query: None,
