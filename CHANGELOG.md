@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Drag a branch in the left panel onto another branch, there or in the graph, for the same actions as dragging branch labels in the graph: merge, rebase, fast-forward, push, or start a pull request. ([#133](https://github.com/MystifiedSky/GitCraft/pull/133))
+
 - The conflict editor can show the common ancestor alongside the two inputs and output. It explains when the file was added on both sides and has no base. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Activity Log can filter by repository, operation, and result. Copy Summary shares the matching timestamps and outcomes without command arguments, output, or repository paths. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 

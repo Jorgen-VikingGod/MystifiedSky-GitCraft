@@ -4,7 +4,7 @@
 
 use super::widgets::Tip;
 use super::App;
-use super::ctxmenu::{self, Entry, Later, item};
+use super::ctxmenu::{self, BranchDrag, Entry, Later, item};
 use super::icons::{self, Icon};
 use super::repo::{DiffTarget, RepoTab, Selection};
 use super::theme::{ACCENT, GOOD, WARN, p};
@@ -778,11 +778,23 @@ impl App {
         let is_head = r.kind == RefKind::Local && Some(r.name.as_str()) == head;
         let is_hidden = hidden.contains(&r.full);
         let width = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+        // Branches drag onto each other, or onto branch labels in the graph, for the same actions as there (see
+        // `ref_dropped`): merge, rebase, fast-forward, push or start a pull request.
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+        if resp.drag_started() {
+            resp.dnd_set_drag_payload(BranchDrag::new(tab, r));
+        }
         if is_head {
             ui.painter().rect_filled(rect, CornerRadius::ZERO, GOOD.gamma_multiply(0.2));
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::ZERO, c.hoverrow);
+        }
+        if resp.dnd_hover_payload::<BranchDrag>().is_some_and(|source| source.accepts(tab, r)) {
+            ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        }
+        if let Some(source) = resp.dnd_release_payload::<BranchDrag>().filter(|source| source.accepts(tab, r)) {
+            let target = r.clone();
+            later.push(Box::new(move |app| app.branch_dragged(tab, &source, target)));
         }
         let mut x = rect.left() + 12.0 + indent as f32 * 16.0;
         let icon = if is_head { Icon::Check } else if r.kind == RefKind::Local { Icon::Laptop } else { Icon::Cloud };

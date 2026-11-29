@@ -135,7 +135,32 @@ fn reset_menu(tab: u64, repo: &RepoView, sha: &str) -> Entry {
     )
 }
 
-/// Actions offered when `source` is dropped on `target`; `head` is the checked-out branch.
+/// Branch drags share a payload across sidebar rows and graph labels.
+#[derive(Clone)]
+pub(super) struct BranchDrag {
+    tab: u64,
+    reference: GitRef,
+}
+
+impl BranchDrag {
+    pub(super) fn new(tab: u64, reference: &GitRef) -> Self {
+        Self { tab, reference: reference.clone() }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.reference.name
+    }
+
+    pub(super) fn accepts(&self, tab: u64, target: &GitRef) -> bool {
+        self.tab == tab && self.reference.full != target.full && target.kind != RefKind::Tag
+    }
+}
+
+fn ref_is_current(view: &RepoView, reference: &GitRef) -> bool {
+    view.data.refs.iter().any(|current| current.full == reference.full && current.sha == reference.sha)
+}
+
+/// Actions offered when one branch is dropped on another.
 fn dropped_actions(v: &RepoView, source: &GitRef, target: &GitRef, head: Option<&str>) -> Vec<(String, Action)> {
     let is_head = |r: &GitRef| r.kind == RefKind::Local && head == Some(r.name.as_str());
     let (s, t) = (&source.name, &target.name);
@@ -241,9 +266,18 @@ impl App {
         }
     }
 
-    pub(crate) fn ref_dropped(&mut self, tab: u64, source: GitRef, target: GitRef) {
+    pub(super) fn branch_dragged(&mut self, tab: u64, source: &BranchDrag, target: GitRef) {
+        if source.accepts(tab, &target) {
+            self.ref_dropped(tab, source.reference.clone(), target);
+        }
+    }
+
+    fn ref_dropped(&mut self, tab: u64, source: GitRef, target: GitRef) {
         if source.full == target.full { return }
         let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
+        if !ref_is_current(v, &source) || !ref_is_current(v, &target) {
+            return self.toast(false, "One of the selected branches changed. Review the current branches and try again.");
+        }
         let (s, t) = (source.name.clone(), target.name.clone());
         let choices = dropped_actions(v, &source, &target, v.data.head_branch.as_deref());
         let pull_request = source.kind == RefKind::Local && target.kind != RefKind::Tag;
@@ -920,5 +954,41 @@ mod tests {
         assert!(choices.iter().any(|(_, action)| matches!(action, Action::FastForward { branch, to } if branch == "ff" && to == "refs/heads/dev")));
         assert!(choices.iter().any(|(_, action)| matches!(action, Action::Merge { branch, into: Some(into), .. } if branch == "refs/heads/ff" && into == "dev")));
         assert!(choices.iter().any(|(_, action)| matches!(action, Action::Rebase { onto, branch: Some(branch), .. } if branch == "ff" && onto == "refs/heads/dev")));
+        assert!(ref_is_current(&v, &refs[0]));
+        assert!(!ref_is_current(&v, &branch("ff", "elsewhere")));
+        assert!(!ref_is_current(&v, &branch("other", "a")));
+    }
+
+    #[test]
+    fn branch_drag_stays_in_its_source_tab_when_clones_have_identical_refs() {
+        let branch = |name: &str| GitRef {
+            name: name.into(), full: format!("refs/heads/{name}"), sha: "same-commit".into(),
+            kind: RefKind::Local, upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0,
+        };
+        let source = branch("topic");
+        let target = branch("main");
+        let view = RepoView {
+            path: "/clone-one".into(), name: "clone-one".into(),
+            data: gitcraft_core::git::RepoData {
+                refs: vec![source.clone(), target.clone()], head_branch: Some("main".into()), ..Default::default()
+            },
+            graph: Default::default(), history_cursor: None, undo: Default::default(),
+        };
+        let mut another_clone = view.clone();
+        another_clone.path = "/clone-two".into();
+        assert!(ref_is_current(&another_clone, &source));
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        for (tab, view) in [(12, view), (13, another_clone)] {
+            app.ensure_repo(tab, &view.path);
+            app.repo_mut(tab).unwrap().view = Some(view);
+        }
+        let drag = BranchDrag::new(12, &source);
+        app.branch_dragged(13, &drag, target.clone());
+        assert!(app.dialog.is_none());
+        app.branch_dragged(12, &drag, target);
+        assert_eq!(app.dialog.as_ref().map(|dialog| dialog.title.as_str()), Some("Branch Actions"));
     }
 }

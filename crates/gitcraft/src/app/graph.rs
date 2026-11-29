@@ -5,7 +5,7 @@
 
 use super::widgets::Tip;
 use super::App;
-use super::ctxmenu::{self, Entry, Later, item};
+use super::ctxmenu::{self, BranchDrag, Entry, Later, item};
 use super::icons::{self, Icon};
 use super::repo::{RepoTab, Selection};
 use super::theme::{ACCENT, BAD, WARN, p};
@@ -687,11 +687,11 @@ impl App {
         let cols = presentation.columns;
         let show_worktree_wip = self.settings.flag("worktreeWipInGraph", true) && v.data.worktrees.len() > 1;
         // The branch being dragged follows the pointer.
-        if let Some(dragged) = egui::DragAndDrop::payload::<GitRef>(ui.ctx())
+        if let Some(dragged) = egui::DragAndDrop::payload::<BranchDrag>(ui.ctx())
             && let Some(at) = ui.ctx().pointer_latest_pos()
         {
             let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("dragged_ref")));
-            let g = layer.layout_no_wrap(dragged.name.clone(), FontId::proportional(12.5), c.white(1.0));
+            let g = layer.layout_no_wrap(dragged.name().to_owned(), FontId::proportional(12.5), c.white(1.0));
             let r = Rect::from_min_size(at + vec2(14.0, 6.0), g.size() + vec2(14.0, 6.0));
             layer.rect_filled(r, CornerRadius::same(3), ACCENT.gamma_multiply(0.85));
             layer.galley(r.min + vec2(7.0, 3.0), g, c.white(1.0));
@@ -1266,18 +1266,17 @@ impl App {
                         let first_pr = open_pr(first, remote);
                         let (label_rect, lresp) = ref_label(ui, &painter, pos2(end_x, rect.center().y), max_w, first, remote, first_pr, v, fill, fade, ui.scope_id().with(("ref", tab, &first.full)), if draggable { Sense::click_and_drag() } else { Sense::click() });
                         if draggable && lresp.drag_started() {
-                            lresp.dnd_set_drag_payload(first.clone());
+                            lresp.dnd_set_drag_payload(BranchDrag::new(tab, first));
                         }
-                        if let Some(source) = lresp.dnd_hover_payload::<GitRef>().filter(|s| s.full != first.full && first.kind != RefKind::Tag) {
-                            let _ = source;
+                        if lresp.dnd_hover_payload::<BranchDrag>().is_some_and(|source| source.accepts(tab, first)) {
                             painter.rect_stroke(label_rect.expand(2.0), CornerRadius::same(4), Stroke::new(2.0, ACCENT), StrokeKind::Outside);
                         }
-                        if let Some(source) = lresp.dnd_release_payload::<GitRef>().filter(|s| s.full != first.full && first.kind != RefKind::Tag) {
-                            let (source, target) = ((*source).clone(), first.clone());
-                            later.push(Box::new(move |app| app.ref_dropped(tab, source, target)));
+                        if let Some(source) = lresp.dnd_release_payload::<BranchDrag>().filter(|source| source.accepts(tab, first)) {
+                            let target = first.clone();
+                            later.push(Box::new(move |app| app.branch_dragged(tab, &source, target)));
                         }
                         end_x = label_rect.right();
-                        if lresp.hovered() || lresp.dnd_hover_payload::<GitRef>().is_some_and(|source| source.full != first.full) {
+                        if lresp.hovered() || lresp.dnd_hover_payload::<BranchDrag>().is_some_and(|source| source.accepts(tab, first)) {
                             new_hover_ref = Some((i, first.kind == RefKind::Tag));
                             stack = Some((i, clock));
                         }
@@ -1314,7 +1313,7 @@ impl App {
                             painter.text(mr.center(), Align2::CENTER_CENTER, format!("+{more}"), FontId::proportional(11.0), c.fg);
                             let mresp = commit_row_target(ui, mr, ui.scope_id().with(("more_refs", tab, &commit.sha)), "Browse branches and tags on this commit", false);
                             end_x = mr.right();
-                            if mresp.hovered() || mresp.dnd_hover_payload::<GitRef>().is_some_and(|source| source.full != first.full) {
+                            if mresp.hovered() || mresp.dnd_hover_payload::<BranchDrag>().is_some_and(|source| source.accepts(tab, first)) {
                                 new_hover_ref = Some((i, first.kind == RefKind::Tag));
                                 stack = Some((i, clock));
                             }
@@ -1369,7 +1368,7 @@ impl App {
                             let screen = ui.ctx().content_rect();
                             let w = (widest + 16.0).max(end_x - label_rect.left()).min(320.0).min(screen.width() - 16.0);
                             let desired = shown as f32 * INNER;
-                            let dragging = egui::DragAndDrop::has_payload_of_type::<GitRef>(ui.ctx());
+                            let dragging = egui::DragAndDrop::has_payload_of_type::<BranchDrag>(ui.ctx());
                             // Keep the overflow button reachable while hovering the main label.
                             // During a drag use the original anchor so stationary drops still work.
                             let bottom_anchor = if dragging { label_rect.top() } else { label_rect.bottom() };
@@ -1392,15 +1391,14 @@ impl App {
                                         let draggable = g.kind != RefKind::Tag;
                                         let (row, rresp) = ui.allocate_exact_size(vec2(w, INNER), if draggable { Sense::click_and_drag() } else { Sense::click() });
                                         if draggable && rresp.drag_started() {
-                                            rresp.dnd_set_drag_payload((*g).clone());
+                                            rresp.dnd_set_drag_payload(BranchDrag::new(tab, g));
                                         }
-                                        let takes = |source: &GitRef| source.full != g.full && g.kind != RefKind::Tag;
-                                        if rresp.dnd_hover_payload::<GitRef>().filter(|source| takes(source)).is_some() {
+                                        if rresp.dnd_hover_payload::<BranchDrag>().is_some_and(|source| source.accepts(tab, g)) {
                                             ui.painter().rect_stroke(row, CornerRadius::ZERO, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
                                         }
-                                        if let Some(source) = rresp.dnd_release_payload::<GitRef>().filter(|source| takes(source)) {
-                                            let (source, target) = ((*source).clone(), (*g).clone());
-                                            later.push(Box::new(move |app| app.ref_dropped(tab, source, target)));
+                                        if let Some(source) = rresp.dnd_release_payload::<BranchDrag>().filter(|source| source.accepts(tab, g)) {
+                                            let target = (*g).clone();
+                                            later.push(Box::new(move |app| app.branch_dragged(tab, &source, target)));
                                         }
                                         if rresp.hovered() {
                                             ui.painter().rect_filled(row, CornerRadius::ZERO, c.white(0.1));
