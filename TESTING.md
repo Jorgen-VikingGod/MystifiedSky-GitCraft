@@ -122,6 +122,7 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 ### Repository, history, and diff workflows
 
 - In Launchpad with a connected GitHub account, verify review requests, requested changes, blocked checks, and ready PRs appear in their groups. Confirm missing check data appears under **Status unavailable**. Filter by provider, workspace, role, and label, then refresh. Rows should remain visible during refresh. Open a PR for an open matching repository and verify the native review view. Try a PR for a repository without an open tab and verify it opens in the browser.
+- Pull upstream changes with an overlapping local edit and choose **Stash and Pull**. In **Activity Log**, verify the stash, pull, and reapply steps appear in order. **Open Conflict** should open the unresolved file. After saving a resolution, reopen Activity Log and use **Review Stash** to open the retained stash.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
 - Select a commit, open the toolbar branch picker, and press Escape. The branch picker closes and the commit stays selected. Filter the picker and choose a branch. From the command palette, run **Go to HEAD** and check the selected row.

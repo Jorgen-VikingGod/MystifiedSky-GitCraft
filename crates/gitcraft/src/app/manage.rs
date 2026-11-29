@@ -666,10 +666,61 @@ impl App {
         });
     }
 
-    /// The activity log: every Git command GitCraft ran, newest first.
+    /// Human-readable pull steps and their underlying Git output, newest first.
     pub(crate) fn log_dialog(&mut self) {
-        let rows = self.engine.log_entries().into_iter().rev().take(500).map(|e| (e.time.clone(), format!("{}{}\n{}", if e.ok { "" } else { "✗ " }, e.command, e.output))).collect();
-        self.dialog = Some(Dialog::new("Activity Log", Body::List(rows)).width(720.0).cancel_label("Close"));
+        let rows = self.engine.log_entries();
+        let draw = move |app: &mut App, ui: &mut Ui| {
+            let c = p();
+            if rows.is_empty() {
+                ui.label(egui::RichText::new("No Git activity yet.").size(12.5).color(c.fg2));
+            }
+            for (index, entry) in rows.iter().enumerate().rev() {
+                let title = format!("{}  {}", entry.time, entry.command);
+                let color = if entry.ok { c.fg } else { REMOVED };
+                if ui.push_id(index, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(title).strong().size(12.5).color(color)).wrap());
+                    if !entry.output.is_empty() {
+                        ui.add(egui::Label::new(egui::RichText::new(&entry.output).size(12.5).color(c.fg2)).wrap());
+                    }
+                    let Some(link) = &entry.pull else { return false };
+                    let Some((tab, view)) = app.repos.iter().find_map(|(tab, repo)| {
+                        (repo.path == link.repo).then(|| repo.view.as_ref().map(|view| (*tab, view))).flatten()
+                    }) else { return false };
+                    let stash = link.stash.as_ref().filter(|oid| view.data.stashes.iter().any(|stash| stash.sha == **oid));
+                    let conflict = (link.conflicted && view.data.head_sha == link.head && view.data.head_branch.as_deref() == Some(link.branch.as_str()))
+                        .then(|| view.data.status.unstaged.iter().find(|file| file.status == 'U')).flatten();
+                    let mut target = None;
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(file) = conflict
+                            && widgets::small(ui, Kind::Primary, "Open Conflict").clicked()
+                        {
+                            target = Some((super::repo::Selection::Wip, Some(file.path.clone())));
+                        }
+                        if let Some(oid) = stash
+                            && widgets::small(ui, Kind::Default, "Review Stash").clicked()
+                        {
+                            target = Some((super::repo::Selection::Commit(oid.clone()), None));
+                        }
+                    });
+                    if let Some((selection, conflict)) = target {
+                        app.open_repo(&link.repo);
+                        if let Some(repo) = app.repo_mut(tab) {
+                            repo.ui.select(selection);
+                            repo.ui.conflict = conflict;
+                            repo.ui.issue = None;
+                            repo.ui.pr = None;
+                        }
+                        return true;
+                    }
+                    false
+                }).inner {
+                    return true;
+                }
+                ui.separator();
+            }
+            false
+        };
+        self.dialog = Some(Dialog::new("Activity Log", Body::Custom(Box::new(draw))).width(720.0).cancel_label("Close"));
     }
 
     pub(crate) fn plan_dialog(&mut self) {

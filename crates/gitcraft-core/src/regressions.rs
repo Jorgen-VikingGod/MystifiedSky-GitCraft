@@ -2169,10 +2169,16 @@ fn pull_rebase_autostash_restores_dirty_tracked_changes() {
     assert!(git::run(remote.path(), &["commit", "-qm", "incoming"]).ok);
     let edit = "local unstaged edit\n";
     std::fs::write(local.path().join("file.txt"), edit).unwrap();
-    let result = Engine::default().perform(&local.path().to_string_lossy(), Action::Pull { mode: "rebase".into(), autostash: Some(true) });
+    let engine = Engine::default();
+    let result = engine.perform(&local.path().to_string_lossy(), Action::Pull { mode: "rebase".into(), autostash: Some(true) });
     assert!(result.ok, "{}", result.message);
     assert_eq!(head(local.path()), head(remote.path()));
     assert_eq!(std::fs::read_to_string(local.path().join("file.txt")).unwrap(), edit);
+    let log = engine.log_entries();
+    let entry = log.iter().find(|entry| entry.pull.is_some()).unwrap();
+    assert!(entry.ok);
+    assert!(entry.output.contains("Reapply · Git restored the local changes."), "{}", entry.output);
+    assert!(entry.pull.as_ref().unwrap().stash.is_none());
 }
 
 #[test]
@@ -2250,6 +2256,13 @@ fn pull_autostash_conflict_advances_head_and_preserves_local_edits() {
         assert_eq!(recovery.stash_sha.as_deref(), Some(stash.trim()), "{mode}");
         assert_eq!(recovery.paths, ["file.txt"]);
         assert_eq!(git::run(dir, &["show", "stash@{0}:file.txt"]).stdout.trim(), "local edit");
+        let entry = engine.log_entries().into_iter().rev().find(|entry| entry.pull.is_some()).unwrap();
+        assert!(entry.output.contains("Stash · Git saved") && entry.output.contains("Pull · Updated")
+            && entry.output.contains("Reapply · Git hit conflicts"), "{}", entry.output);
+        let activity = entry.pull.unwrap();
+        assert_eq!(activity.stash.as_deref(), Some(stash.trim()));
+        assert_eq!(activity.head, head(dir));
+        assert!(activity.conflicted);
     }
 }
 

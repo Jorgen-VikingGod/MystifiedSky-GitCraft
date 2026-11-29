@@ -81,6 +81,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Activity Log shows when Git stashed local changes, updated the branch, and restored those changes during Pull. A pull that leaves conflicts can link to the conflict or the retained stash.
+
 - Explain what aborting a merge or rebase will do before running it, and report what remains in Working Changes afterward.
 - Offer to fetch the reviewed remote after a rejected push, guide users through a changed destination, and show the server's reason for a rejection.
 - Navigate to the next unresolved file from the conflict editor and keep file actions and output controls reachable in narrow windows.
