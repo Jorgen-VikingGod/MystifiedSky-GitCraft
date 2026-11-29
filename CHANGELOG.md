@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- See how GitCraft resolves the configured external editor and test it with a disposable sample file from Preferences.
+
 - Search Preferences by task, such as auto-fetch, signing, or checkout. Results link to the relevant application, profile, Git, or repository section and preserve pending edits.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
