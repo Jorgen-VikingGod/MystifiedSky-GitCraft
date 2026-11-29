@@ -920,10 +920,26 @@ impl App {
         }
     }
 
-    pub(crate) fn acted(&mut self, tab: u64, action: Action, quiet: bool, dialog_token: Option<u64>, result: ActionResult) {
+    pub(super) fn offer_rejected_push(&mut self, tab: u64, path: &str, review: gitcraft_core::actions::PushReview) -> bool {
+        if self.active != tab || self.dialog.is_some() || self.repo(tab).is_none_or(|r| r.path != path || !r.queue.is_empty()) {
+            return false;
+        }
+        let branch = review.branch.trim_start_matches("refs/heads/");
+        let destination = review.remote_ref.trim_start_matches("refs/heads/");
+        self.dialog = Some(super::dialogs::Dialog::confirm(
+            "Push rejected",
+            &format!("The remote branch has commits you don't have. Pull first, or force push {branch} to {}/{destination}. This replaces the reviewed remote tip and stops if the remote changes again.", review.remote),
+            "Force Push",
+            true,
+            super::dialogs::Then::Act(tab, Action::Push { force: true, lease: Some(true), review: Some(review) }),
+        ));
+        true
+    }
+
+    pub(crate) fn acted(&mut self, tab: u64, action: Action, quiet: bool, dialog_token: Option<u64>, result: ActionResult, push_prompt: bool) {
         let notify = self.settings.flag("notifySuccess", true);
         let dialog_handled = dialog_token.is_some_and(|token| self.finish_ref_dialog(token, &result));
-        let handled = self.after_action(tab, &action, &result, quiet) || dialog_handled;
+        let handled = self.after_action(tab, &action, &result, quiet) || dialog_handled || push_prompt;
         // A checkout that stashed or discarded local changes always says so (and where they went).
         let stashed = matches!(action, Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. }) && (result.message.contains("Your local changes are saved in the stash") || result.message.contains("Discarded changes."));
         if !handled && (!result.ok || (!quiet && (notify || stashed))) {
@@ -1040,16 +1056,6 @@ impl App {
                     "Add Remote",
                     false,
                     super::dialogs::Then::AddRemote(tab),
-                ));
-                true
-            }
-            Action::Push { force: false, .. } if msg.lines().any(|l| l.trim_start().starts_with("! [rejected]") && (l.contains("(non-fast-forward)") || l.contains("(fetch first)"))) => {
-                self.dialog = Some(Dialog::confirm(
-                    "Push rejected",
-                    "The remote branch has commits you don't have. Pull first, or force push to replace them (with lease, so other people's new work is not lost).",
-                    "Force Push",
-                    true,
-                    super::dialogs::Then::Act(tab, Action::Push { force: true, lease: Some(true), review: None }),
                 ));
                 true
             }
@@ -1368,4 +1374,37 @@ fn headless_busy_pull_fetch_dispatch_is_rejected() {
     repo.running = Some("pull".into());
     assert!(repo.queue_action(Action::StageAll, false, true, None));
     assert_eq!(repo.queue.len(), 1);
+}
+
+#[cfg(test)]
+#[test]
+fn headless_rejected_push_confirmation_submits_the_review_and_preserves_other_dialogs() {
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let path = std::env::temp_dir().join("gitcraft-force-push-confirmation");
+    let path = path.to_string_lossy().into_owned();
+    let tab = app.repo_tab_id(&path);
+    let review = gitcraft_core::actions::PushReview {
+        branch: "refs/heads/my-branch".into(), head: "local".into(),
+        remote: "origin".into(), remote_ref: "refs/heads/published".into(), url: "fixture".into(),
+        remote_oid: "remote".into(), tracking_oid: "tracking".into(), config: String::new(),
+    };
+    assert!(!app.offer_rejected_push(tab, &path, review.clone()));
+    app.active = tab;
+    app.dialog = Some(super::dialogs::Dialog::confirm_with("Another dialog", "", "OK", false, |_, _| {}));
+    assert!(!app.offer_rejected_push(tab, &path, review.clone()));
+    assert_eq!(app.dialog.take().unwrap().title, "Another dialog");
+
+    assert!(app.offer_rejected_push(tab, &path, review.clone()));
+    let mut dialog = app.dialog.take().unwrap();
+    assert_eq!(dialog.title, "Push rejected");
+    let super::dialogs::Body::Text(text) = dialog.body else { panic!("expected a push confirmation") };
+    assert!(text.contains("my-branch to origin/published"));
+    let choice = dialog.choices.pop().unwrap();
+    assert_eq!(choice.label, "Force Push");
+    // Keep the action in the queue so the test can inspect what the button submits.
+    app.repo_mut(tab).unwrap().running = Some("Test".into());
+    (choice.then)(&mut app, &dialog.values);
+    let (action, _, _) = app.repo_mut(tab).unwrap().queue.pop_front().unwrap();
+    assert!(matches!(action, Action::Push { force: true, review: Some(actual), .. } if actual == review));
 }

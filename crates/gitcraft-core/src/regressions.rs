@@ -1577,6 +1577,41 @@ fn creating_a_tracking_branch_protects_an_untracked_file_on_checkout() {
 }
 
 #[test]
+fn rejected_push_is_forced_with_a_review_read_after_the_rejection() {
+    let folder = fixture("gitcraft-rejected-force-");
+    let d = folder.path();
+    let bare = d.join("remote.git");
+    let bare = bare.to_string_lossy();
+    assert!(git::run(d, &["config", "push.default", "simple"]).ok);
+    assert!(git::run(d, &["init", "--bare", "-q", &bare]).ok);
+    assert!(git::run(d, &["remote", "add", "origin", &bare]).ok);
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published"]).ok);
+    assert!(git::run(d, &["push", "-qu", "origin", "main"]).ok);
+    let tracking = head(d);
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published by someone else"]).ok);
+    let remote = head(d);
+    assert!(git::run(d, &["push", "-q", &bare, "main"]).ok);
+    assert!(git::run(d, &["update-ref", "refs/remotes/origin/main", &tracking]).ok);
+    assert!(git::run(d, &["commit", "--amend", "--allow-empty", "-qm", "rewritten"]).ok);
+    let rewritten = head(d);
+    let engine = Engine::default();
+    let repo = d.to_string_lossy();
+    let result = engine.perform_for_desktop(&repo, Action::Push { force: false, lease: None, review: None });
+    let crate::actions::DesktopActionResult::PushRejected { result, review } = result else {
+        panic!("the desktop did not receive a force push review");
+    };
+    assert!(!result.ok);
+    assert_eq!(review.branch, "refs/heads/main");
+    assert_eq!(review.remote, "origin");
+    assert_eq!(review.remote_ref, "refs/heads/main");
+    assert_eq!(review.tracking_oid, tracking);
+    assert_eq!(review.remote_oid, remote);
+    let forced = engine.perform(&repo, Action::Push { force: true, lease: Some(true), review: Some(review) });
+    assert!(forced.ok, "{}", forced.message);
+    assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/main"]).stdout.trim(), rewritten);
+}
+
+#[test]
 fn reviewed_force_push_refuses_stale_branch_commit_destination_and_remote_state() {
     for lease in [true,false] {
         let folder=fixture("gitcraft-force-review-");let d=folder.path();let base=head(d);let bare=folder.path().join("remote.git");

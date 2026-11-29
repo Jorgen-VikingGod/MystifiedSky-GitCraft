@@ -1055,9 +1055,12 @@ impl App {
             Msg::Watching { tab, result } => self.watching(tab, result),
             Msg::Acted { tab, path, action, quiet, dialog_token, result } => {
                 self.finish_busy_repo(&path);
-                let (result, removed_worktree) = match result {
-                    DesktopActionResult::Performed(result) => (result, false),
-                    DesktopActionResult::WorktreeRemoved(result) => (result, true),
+                let (result, removed_worktree, push_prompt) = match result {
+                    DesktopActionResult::Performed(result) => (result, false, false),
+                    DesktopActionResult::WorktreeRemoved(result) => (result, true, false),
+                    DesktopActionResult::PushRejected { result, review } => {
+                        (result, false, !quiet && self.offer_rejected_push(tab, &path, review))
+                    }
                     DesktopActionResult::OpenWorktree { path, action } => {
                         self.checkout_opened_worktree(tab, &path);
                         if let Some(action) = action {
@@ -1117,7 +1120,7 @@ impl App {
                     self.take_side_done(tab, paths);
                 }
                 let worktree = (removed_worktree || matches!(*action, Action::WorktreeAdd { .. } | Action::WorktreeRemove { .. }) && result.ok).then(|| (*action).clone());
-                self.acted(tab, *action, quiet, dialog_token, result);
+                self.acted(tab, *action, quiet, dialog_token, result, push_prompt);
                 if let Some(action) = worktree {
                     self.worktree_done(tab, &action);
                 }

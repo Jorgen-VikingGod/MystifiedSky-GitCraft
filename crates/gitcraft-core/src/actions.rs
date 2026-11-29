@@ -16,11 +16,27 @@ pub struct PushReview {
     pub remote_ref: String,
     pub url: String,
     pub remote_oid: String,
+    #[serde(default)]
     pub tracking_oid: String,
     pub config: String,
 }
 
 pub fn push_review(dir: &Path) -> Result<PushReview, String> {
+    let mut review = push_target(dir)?;
+    let out = git::run(dir, &["ls-remote", "--refs", "--", &review.url, &review.remote_ref]);
+    if !out.ok {
+        return Err(out.message());
+    }
+    if push_target(dir)? != review {
+        return Err("The branch, commit or push destination changed while checking the remote.".into());
+    }
+    review.remote_oid = out.stdout.lines().filter_map(|line| line.split_once('\t'))
+        .find(|(_, reference)| *reference == review.remote_ref)
+        .map_or_else(String::new, |(oid, _)| oid.to_owned());
+    Ok(review)
+}
+
+fn push_target(dir: &Path) -> Result<PushReview, String> {
     let read = |args: &[&str]| { let out=git::run(dir,args); if out.ok {Ok(out.stdout.trim().to_string())} else {Err(out.message())} };
     let branch=read(&["symbolic-ref","-q","HEAD"])?;
     let head=read(&["rev-parse","--verify","HEAD"])?;
@@ -41,12 +57,28 @@ pub fn push_review(dir: &Path) -> Result<PushReview, String> {
     let urls=read(&["remote","get-url","--push","--all",&remote])?;
     if urls.lines().count()!=1 {return Err("Force push requires one explicitly reviewed push URL.".into());}
     let url=urls;
-    let remote_state=read(&["ls-remote","--refs","--",&url,&remote_ref])?;
-    let remote_oid=remote_state.lines().find_map(|line|line.split_once('\t').filter(|(_,reference)|*reference==remote_ref).map(|(oid,_)|oid.to_string())).unwrap_or_default();
     let tracking_oid=if fields[3].is_empty() {String::new()} else {read(&["rev-parse","--verify",fields[3]]).unwrap_or_default()};
     let config=read(&["config","--null","--list","--includes"])?;
     let config=crate::files::content_token(Some(config.as_bytes()));
-    Ok(PushReview {branch,head,remote,remote_ref,url,remote_oid,tracking_oid,config})
+    Ok(PushReview {branch,head,remote,remote_ref,url,remote_oid:String::new(),tracking_oid,config})
+}
+
+fn rejected_push_review(dir: &Path, mut target: PushReview, message: &str) -> Option<PushReview> {
+    let short_ref = |reference: &str| reference.strip_prefix("refs/heads/").unwrap_or(reference).to_owned();
+    let rejected_pair = format!("{} -> {}", short_ref(&target.branch), short_ref(&target.remote_ref));
+    let rejected = message.lines().any(|line| {
+        line.trim_start().strip_prefix("! [rejected]").is_some_and(|line| {
+            line.rsplit_once(" (").is_some_and(|(pair, reason)| {
+                matches!(reason, "non-fast-forward)" | "fetch first)") && pair.trim() == rejected_pair
+            })
+        })
+    });
+    if !rejected || push_target(dir).ok()? != target {
+        return None;
+    }
+    let review = push_review(dir).ok()?;
+    target.remote_oid.clone_from(&review.remote_oid);
+    (target == review && !review.remote_oid.is_empty()).then_some(review)
 }
 
 pub fn validate_ref_name(dir: &Path, kind: &str, name: &str) -> Result<(), String> {
@@ -292,6 +324,7 @@ pub enum DesktopActionResult {
     /// The worktree is gone even if a subsequent branch deletion failed.
     WorktreeRemoved(ActionResult),
     Performed(ActionResult),
+    PushRejected { result: ActionResult, review: PushReview },
     OpenWorktree { path: String, action: Option<Action> },
 }
 
@@ -860,9 +893,19 @@ impl Engine {
             Action::Checkout { changes: CheckoutChanges::Ask | CheckoutChanges::Carry, .. }
             | Action::CheckoutRemote { changes: CheckoutChanges::Ask | CheckoutChanges::Carry, stash_if_needed: false, .. });
         let retry_target = check_again.then(|| action.clone());
+        let push = if matches!(action, Action::Push { force: false, .. })
+            && git::run(dir, &["rev-parse", "--verify", "@{upstream}"]).ok
+        {
+            push_target(dir).ok()
+        } else {
+            None
+        };
         let result = self.perform_locked(repo, action);
         // A worktree can be added by another process while the checkout is in progress.
         if !result.ok {
+            if let Some(review) = push.and_then(|target| rejected_push_review(dir, target, &result.message)) {
+                return DesktopActionResult::PushRejected { result, review };
+            }
             if let Some(path) = retry_target.and_then(|action| self.checkout_worktree(dir, &action)) {
                 return DesktopActionResult::OpenWorktree { path, action: None };
             }
@@ -1181,13 +1224,12 @@ impl Engine {
                 }
                 done(out, message)
             }
-            Action::Push { force, lease, review } => {
+            Action::Push { force, review, .. } => {
                 if force {
                     let Some(review)=review else {return done(git::GitOut::failed("Review the branch and destination again before forcing a push."), "");};
                     let current=match push_review(dir) {Ok(current)=>current,Err(error)=>return done(git::GitOut::failed(&error), "")};
                     if current != review {return done(git::GitOut::failed("The branch, commit, push destination or remote tip changed after confirmation. Review the push again."), "");}
-                    let expected=if lease==Some(false) {&review.remote_oid} else {&review.tracking_oid};
-                    let guard=format!("--force-with-lease={}:{}",review.remote_ref,expected);
+                    let guard=format!("--force-with-lease={}:{}",review.remote_ref,review.remote_oid);
                     let refspec=format!("{}:{}",review.head,review.remote_ref);
                     // Push the reviewed object and URL even if an external process changes HEAD/config
                     // after validation. An explicit remote lease also protects the final network race.
