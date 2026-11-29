@@ -3,6 +3,7 @@
 Use automated tests on each OS, then test the installed app in a real desktop session. The release workflow builds packages for all three platforms; the test workflow runs the suites on each OS. Neither replaces interactive validation.
 
 For Git LFS cache cleanup, use a disposable repository with an old cached LFS object. Run **Review Git LFS Cache Cleanup** from the command palette and check the estimate. Cancel and confirm the object is still present. Reopen the review and confirm that a missing or unreachable backup leaves the cache intact. Repeat with a backed-up object and check that the working file is still present and older content can be downloaded again.
+To test saved history filters, open **Filter commit history** in a repository with several authors and enough commits for more than one page. Enter two authors on separate lines and a UTC date range, then save the filter. Check both date boundaries, clear the filter, reopen the app, and apply the saved filter again. Check that a reversed range keeps the input available for correction and that another repository has its own saved filters.
 
 ## Ubuntu on a Windows development machine
 

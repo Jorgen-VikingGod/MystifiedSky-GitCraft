@@ -3,12 +3,13 @@
 
 use super::App;
 use super::dialogs::{Body, Dialog, Field, FieldKind, Values};
+use super::prefs_ui::Target;
 use super::repo::{HistoryMode, HistoryTarget, Selection};
 use super::widgets::Kind;
 use gitcraft_core::actions::Action;
 use gitcraft_core::git::{HistoryFilter, RefKind};
 use gitcraft_core::worktrees::{self, CreationCheck, RemovalState};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 fn s(v: &Values, key: &str) -> String {
@@ -119,6 +120,17 @@ fn submodule_dialog(tab: u64, file: String, details: gitcraft_core::manage::Subm
             if url.is_empty() || url == original { return Some(String::new()); }
             gitcraft_core::manage::validate_submodule_url(&url).err()
         })
+}
+
+fn history_filter_from_fields(values: &Values) -> HistoryFilter {
+    HistoryFilter {
+        author: Some(s(values, "author")),
+        path: Some(s(values, "path")),
+        text: Some(values.text("text")),
+        mode: Some(s(values, "mode")),
+        from_date: Some(s(values, "from")),
+        through_date: Some(s(values, "through")),
+    }
 }
 
 impl App {
@@ -402,27 +414,96 @@ impl App {
 
     pub(crate) fn edit_history_filter(&mut self, tab: u64) {
         let current = self.repo(tab).and_then(|r| r.ui.history_filter.clone()).unwrap_or_default();
+        self.history_filter_form(tab, current);
+    }
+
+    fn history_filter_form(&mut self, tab: u64, current: HistoryFilter) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return; };
         let fields = vec![
-            Field::new("author", "Author name or email", FieldKind::Text),
+            Field::new("author", "Authors", FieldKind::Multiline(2)).placeholder("Name or email, one per line"),
+            Field::new("from", "Committed from (UTC)", FieldKind::Text).placeholder("YYYY-MM-DD"),
+            Field::new("through", "Committed through (UTC)", FieldKind::Text).placeholder("YYYY-MM-DD"),
             Field::new("path", "File or folder path", FieldKind::Text).placeholder("src/components"),
             Field::new("text", "Changes containing", FieldKind::Text),
             Field::new("mode", "Content search", FieldKind::Select(vec![("text".into(), "Added or removed text".into()), ("regex".into(), "Added or removed lines matching a regular expression".into())])),
-            Field::new("help", "", FieldKind::Note),
         ];
-        let mut fields = fields;
-        fields.pop();
-        let d = Dialog::new("Filter commit history", Body::Form { intro: "Filters apply to the selected branches across their full history.".into(), fields, grid: false })
+        let mut dialog = Dialog::new("Filter commit history", Body::Form { intro: "Search the selected branches across their full history. Enter one author per line to match any of them.".into(), fields, grid: false })
+            .width(510.0)
             .text_value("author", current.author.as_deref().unwrap_or_default())
+            .text_value("from", current.from_date.as_deref().unwrap_or_default())
+            .text_value("through", current.through_date.as_deref().unwrap_or_default())
             .text_value("path", current.path.as_deref().unwrap_or_default())
             .text_value("text", current.text.as_deref().unwrap_or_default())
             .text_value("mode", current.mode.as_deref().unwrap_or("text"))
+            .choice("Save filter…", Kind::Default, move |app, values| {
+                let filter = history_filter_from_fields(values);
+                if let Err(error) = filter.validate() {
+                    app.toast(false, error);
+                    return app.history_filter_form(tab, filter);
+                }
+                if !filter.is_active() {
+                    app.toast(false, "Enter at least one history filter before saving.");
+                    return app.history_filter_form(tab, filter);
+                }
+                app.save_history_filter_prompt(tab, filter);
+            })
             .choice("Apply filters", Kind::Primary, move |app, v| {
-                let (author, path, text) = (s(v, "author"), s(v, "path"), v.text("text"));
-                let mode = if v.text("mode") == "regex" { "regex" } else { "text" };
-                let filter = (!author.is_empty() || !path.is_empty() || !text.is_empty()).then(|| HistoryFilter { author: Some(author), path: Some(path), text: Some(text), mode: Some(mode.into()) });
-                app.set_history_filter(tab, filter);
+                let filter = history_filter_from_fields(v);
+                if let Err(error) = filter.validate() {
+                    app.toast(false, error);
+                    return app.history_filter_form(tab, filter);
+                }
+                app.set_history_filter(tab, filter.is_active().then_some(filter));
             });
-        self.dialog = Some(d);
+        if !self.saved_history_filters(&path).is_empty() {
+            dialog = dialog.choice("Saved filters…", Kind::Default, move |app, _| app.saved_history_filter_picker(tab));
+        }
+        self.dialog = Some(dialog);
+    }
+
+    fn saved_history_filters(&self, path: &str) -> BTreeMap<String, HistoryFilter> {
+        self.repo_pref(path, "historyFilters").and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
+    }
+
+    fn save_history_filter_prompt(&mut self, tab: u64, filter: HistoryFilter) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return; };
+        self.dialog = Some(Dialog::prompt("Save history filter", "Filter name", "", "Save and apply", move |app, values| {
+            let name = s(values, "value");
+            if name.is_empty() || name.chars().count() > 80 {
+                app.toast(false, "Enter a filter name of 1 to 80 characters.");
+                return app.save_history_filter_prompt(tab, filter);
+            }
+            let mut saved = app.saved_history_filters(&path);
+            if saved.contains_key(&name) {
+                app.toast(false, "That name already exists. Choose another name or remove the saved filter.");
+                return app.save_history_filter_prompt(tab, filter);
+            }
+            saved.insert(name, filter.clone());
+            app.set_pref(&Target::Repo(path, "historyFilters".into()), serde_json::json!(saved));
+            app.set_history_filter(tab, Some(filter));
+        }));
+    }
+
+    fn saved_history_filter_picker(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return; };
+        let saved = self.saved_history_filters(&path);
+        let Some(first) = saved.keys().next() else { return; };
+        let options = saved.keys().map(|name| (name.clone(), name.clone())).collect();
+        let field = Field::new("filter", "Saved filter", FieldKind::Select(options));
+        self.dialog = Some(Dialog::new("Saved history filters", Body::Form { intro: "Filters are saved for this repository.".into(), fields: vec![field], grid: false })
+            .text_value("filter", first)
+            .choice("Delete saved filter", Kind::Danger, move |app, values| {
+                let mut saved = app.saved_history_filters(&path);
+                saved.remove(&values.text("filter"));
+                app.set_pref(&Target::Repo(path, "historyFilters".into()), serde_json::json!(saved));
+                app.edit_history_filter(tab);
+            })
+            .choice("Apply filter", Kind::Primary, move |app, values| {
+                if let Some(filter) = saved.get(&values.text("filter")) {
+                    if let Err(error) = filter.validate() { return app.toast(false, error); }
+                    app.set_history_filter(tab, Some(filter.clone()));
+                }
+            }));
     }
 
     pub(crate) fn set_history_filter(&mut self, tab: u64, filter: Option<HistoryFilter>) {
