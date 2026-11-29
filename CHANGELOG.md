@@ -105,6 +105,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Keep branch names and commit messages readable in narrow graph panes when wide author, date, and other metadata columns are enabled. Scroll horizontally to reach the metadata.
+
 - Show only the actual line changes in inline and split diffs when Git normalizes CRLF line endings in tracked working files. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 
 - Force Push in the Push rejected dialog works again instead of failing with “Review the branch and destination again before forcing a push.” The dialog names the branch and destination it will force push to. ([#115](https://github.com/MystifiedSky/GitCraft/pull/115))

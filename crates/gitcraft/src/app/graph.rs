@@ -258,14 +258,18 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
         }
     }
     let extras_w: f32 = extras.iter().map(|e| e.1).sum();
-    let roomy = custom || pane - extras_w >= base_ref + base_graph + m::MESSAGE_ZONE_DEFAULT_WIDTH as f32;
-    let msg_reserve = preferred_msg.min((pane - extras_w - ref_min - graph_min).max(msg_min));
+    // Metadata columns can scroll horizontally when their saved widths exceed the pane.
+    // Reserve visible space for branch labels, lanes and messages before placing them.
+    let extras_budget = (pane - base_ref - base_graph - preferred_msg).max(0.0);
+    let primary_w = pane - extras_w.min(extras_budget);
+    let roomy = custom || primary_w >= base_ref + base_graph + m::MESSAGE_ZONE_DEFAULT_WIDTH as f32;
+    let msg_reserve = preferred_msg.min((primary_w - ref_min - graph_min).max(msg_min));
     let refs = if !cols.refs {
         0.0
     } else if roomy {
-        base_ref.min(pane - extras_w - graph_min - msg_reserve).max(ref_min)
+        base_ref.min(primary_w - graph_min - msg_reserve).max(ref_min)
     } else {
-        ref_min.max(base_ref.min((pane - extras_w) * 0.42).min(pane - extras_w - graph_min - msg_reserve)).round()
+        ref_min.max(base_ref.min(primary_w * 0.42).min(primary_w - graph_min - msg_reserve)).round()
     };
     let graph = if !cols.graph {
         0.0
@@ -274,10 +278,10 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
         let wanted = if custom_graph { base_graph } else { auto_graph.min(360.0) };
         // A width the user dragged can take the room up to the message minimum; the automatic
         // width keeps the larger message reserve.
-        let limit = if custom_graph { pane - extras_w - refs - msg_min } else { (pane * 0.5).min(pane - extras_w - refs - msg_reserve) };
+        let limit = if custom_graph { primary_w - refs - msg_min } else { (pane * 0.5).min(primary_w - refs - msg_reserve) };
         wanted.min(limit.max(graph_min)).max(graph_min)
     };
-    let msg = sized(Col::Message, msg_min.max(pane - refs - graph - extras_w));
+    let msg = sized(Col::Message, msg_min.max(primary_w - refs - graph));
     Layout { refs, graph, msg, extras, lanes_w }
 }
 
@@ -1821,6 +1825,20 @@ mod tests {
         let lay = layout(&Columns::default(), &HashMap::new(), 187, 900.0);
         assert!(lay.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
         assert_eq!(lay.graph, 360.0);
+    }
+
+    #[test]
+    fn saved_metadata_column_widths_keep_branch_labels_and_messages_readable() {
+        let cols = Columns { author: true, date: true, sha: true, changes: true, ..Columns::default() };
+        let widths = HashMap::from([("author".into(), 450.0), ("date".into(), 450.0)]);
+        for pane in [480.0, 900.0, 2500.0] {
+            let lay = layout(&cols, &widths, 187, pane);
+            let visible_message = (pane - lay.refs - lay.graph).min(lay.msg);
+            assert!(visible_message >= m::MESSAGE_ZONE_DEFAULT_WIDTH as f32 * 0.85, "{pane}: message width {visible_message}");
+            assert_eq!(lay.refs, m::REF_ZONE_DEFAULT_WIDTH as f32);
+            assert_eq!(lay.extras.len(), 4);
+            assert_eq!(lay.extras[0].1, 450.0);
+        }
     }
 
     #[test]
