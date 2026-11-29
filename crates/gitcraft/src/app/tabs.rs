@@ -183,7 +183,7 @@ impl App {
                         if icon_tab(ui, Icon::Settings, "Preferences", false).clicked() {
                             self.open_prefs(None);
                         }
-                        let unread = self.notices.iter().filter(|n| !n.read).count() + usize::from(self.update_row());
+                        let unread = self.notices.iter().filter(|n| !n.read && self.notice_enabled(n.category)).count() + usize::from(self.update_row());
                         let badge = if unread >= 50 { "50+".to_owned() } else { unread.to_string() };
                         let label = if unread > 0 { format!("Notifications ({badge} unread)") } else { "Notifications".to_owned() };
                         let bell = icons::slot(ui, SLOT_WIDTH, Icon::Bell, 15.0, c.white(0.8), c.white(1.0));

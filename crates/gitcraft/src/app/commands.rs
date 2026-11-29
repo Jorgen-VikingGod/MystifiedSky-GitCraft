@@ -25,9 +25,16 @@ impl App {
     }
 
     /// A failure also goes to the bell's list.
-    pub(crate) fn notify(&mut self, text: &str, repository: Option<(String, String)>, action: Option<&'static str>) {
+    pub(super) fn notice_enabled(&self, category: super::NoticeCategory) -> bool {
+        category.preference().is_none_or(|key| self.settings.flag(key, true))
+    }
+
+    pub(super) fn notify(&mut self, text: &str, repository: Option<(String, String)>, action: Option<&'static str>, category: super::NoticeCategory) {
+        if !self.notice_enabled(category) {
+            return;
+        }
         let title = action.zip(repository.as_ref()).map(|(action, (_, name))| format!("{action} in {name}"));
-        self.notices.push(super::Notice { text: text.to_owned(), repository, action, at: chrono::Local::now().timestamp(), read: false });
+        self.notices.push(super::Notice { text: text.to_owned(), repository, action, at: chrono::Local::now().timestamp(), read: false, category });
         if self.notices.len() > 100 {
             self.notices.remove(0);
         }

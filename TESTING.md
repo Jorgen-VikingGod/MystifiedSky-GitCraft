@@ -130,6 +130,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### General checks
 
+- Trigger a failed fetch in a disposable repository. Open the notification inbox and follow the error's **Activity Log** link. In Preferences, turn off Git job notices and verify the failure still appears beside the action. Check a hosting error and an update error with their respective categories enabled and disabled.
+
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 
 - Edit a tracked file with CRLF line endings and repeated identifiers. Fold a function, find text inside it, edit repeated selections, and undo once. Switch among File, Inline, and Split views, then save and check that the file contains only the intended edits.

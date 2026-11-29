@@ -90,6 +90,26 @@ pub struct Notice {
     pub action: Option<&'static str>,
     pub at: i64,
     pub read: bool,
+    pub category: NoticeCategory,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeCategory {
+    Git,
+    Hosting,
+    Updates,
+    Other,
+}
+
+impl NoticeCategory {
+    pub(super) fn preference(self) -> Option<&'static str> {
+        match self {
+            Self::Git => Some("notifyGitJobs"),
+            Self::Hosting => Some("notifyHosting"),
+            Self::Updates => Some("notifyUpdates"),
+            Self::Other => None,
+        }
+    }
 }
 
 /// A long job's progress (clone, fetch, pull, push).
@@ -777,13 +797,24 @@ impl App {
         self.toast_with_context(ok, text, None);
     }
 
+    pub(super) fn toast_category(&mut self, text: impl Into<String>, category: NoticeCategory) {
+        let text = text.into();
+        self.notify(&text, None, None, category);
+        self.push_toast(false, text);
+    }
+
     fn toast_with_context(&mut self, ok: bool, text: impl Into<String>, context: Option<(u64, &'static str)>) {
         let text = text.into();
         if !ok {
             let repository = context.and_then(|(tab, _)| self.tabs.iter().find(|t| t.id == tab))
                 .and_then(|t| t.path().map(|path| (path.to_owned(), t.title.clone())));
-            self.notify(&text, repository, context.map(|(_, operation)| operation));
+            let category = if context.is_some() { NoticeCategory::Git } else { NoticeCategory::Other };
+            self.notify(&text, repository, context.map(|(_, operation)| operation), category);
         }
+        self.push_toast(ok, text);
+    }
+
+    fn push_toast(&mut self, ok: bool, text: String) {
         self.toasts.push(Toast { ok, text, until: Instant::now() + Duration::from_secs(if ok { 4 } else { 8 }) });
         if self.toasts.len() > 5 {
             self.toasts.remove(0);

@@ -71,7 +71,7 @@ impl App {
         if let Err(e) = updates::can_install() {
             self.update.checked_at = Some(Instant::now());
             if manual {
-                self.toast(false, e);
+                self.toast_category(e, super::NoticeCategory::Updates);
             }
             return;
         }
@@ -101,7 +101,7 @@ impl App {
                     Err(e) => {
                         app.update.phase = Phase::Failed;
                         if manual {
-                            app.toast(false, format!("Could not check for updates: {e}"));
+                            app.toast_category(format!("Could not check for updates: {e}"), super::NoticeCategory::Updates);
                         }
                         app.update.error = Some(e);
                     }
@@ -131,7 +131,7 @@ impl App {
                     Err(e) => {
                         app.update.phase = Phase::Failed;
                         if manual {
-                            app.toast(false, format!("The update could not be downloaded: {e}"));
+                            app.toast_category(format!("The update could not be downloaded: {e}"), super::NoticeCategory::Updates);
                         }
                         app.update.error = Some(e);
                     }
@@ -156,7 +156,7 @@ impl App {
         }
         if let Err(e) = self.settings.flush() {
             self.discarding = false;
-            self.toast(false, format!("Could not save preferences before restarting: {e}"));
+            self.toast_category(format!("Could not save preferences before restarting: {e}"), super::NoticeCategory::Updates);
             return;
         }
         // Let the new version take the window over instead of handing its launch to this one.
@@ -168,7 +168,7 @@ impl App {
                 if let Err(e) = updates::relaunch() {
                     self.discarding = false;
                     self.resume_launches();
-                    self.toast(false, e);
+                    self.toast_category(e, super::NoticeCategory::Updates);
                     return;
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -178,7 +178,7 @@ impl App {
             Err(e) => {
                 self.discarding = false;
                 self.resume_launches();
-                self.toast(false, format!("The update could not be installed: {e}"));
+                self.toast_category(format!("The update could not be installed: {e}"), super::NoticeCategory::Updates);
             }
         }
     }
