@@ -986,6 +986,9 @@ impl App {
     /// Returns whether it showed something instead of the plain message.
     fn after_action(&mut self, tab: u64, action: &Action, result: &ActionResult, quiet: bool) -> bool {
         use super::dialogs::Dialog;
+        if result.ok && (network(action) || matches!(action, Action::AddRemote { .. } | Action::RemoteEdit { .. } | Action::RemoteRemove { .. } | Action::DeleteRemoteBranch { .. })) {
+            self.invalidate_open_prs(tab);
+        }
         if self.offer_force_worktree_removal(tab, action, result) {
             return true;
         }

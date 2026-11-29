@@ -525,6 +525,7 @@ impl App {
                         found_worktrees = !view.data.worktrees.is_empty();
                     }
                     refresh.push(path.clone());
+                    self.invalidate_open_prs(tab);
                 }
             }
             if result.error.is_some() {

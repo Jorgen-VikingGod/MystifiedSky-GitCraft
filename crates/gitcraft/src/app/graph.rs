@@ -382,6 +382,10 @@ impl App {
 
     fn graph_inner(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, later: &mut Vec<Later>) {
         let c = p();
+        let open_prs = (!v.data.remotes.is_empty()).then(|| self.graph_open_prs(tab, ui, later)).flatten();
+        let open_pr = |reference: &GitRef, paired: Option<&GitRef>| {
+            open_prs.and_then(|prs| prs.for_ref(v, reference).or_else(|| paired.and_then(|r| prs.for_ref(v, r))))
+        };
         let path = v.path.clone();
         let cols: Columns = self.settings.get("columns").unwrap_or_default();
         let show_worktree_wip = self.settings.flag("worktreeWipInGraph", true) && v.data.worktrees.len() > 1;
@@ -916,7 +920,8 @@ impl App {
                         // Branch labels can be dragged onto another branch label: merge, rebase, fast-forward, push or
                         // start a pull request (see `ref_dropped`).
                         let draggable = first.kind != RefKind::Tag;
-                        let (label_rect, lresp) = ref_label(ui, &painter, pos2(end_x, rect.center().y), max_w, first, remote, v, fill, fade, ui.scope_id().with(("ref", tab, &first.full)), if draggable { Sense::click_and_drag() } else { Sense::click() });
+                        let first_pr = open_pr(first, remote);
+                        let (label_rect, lresp) = ref_label(ui, &painter, pos2(end_x, rect.center().y), max_w, first, remote, first_pr, v, fill, fade, ui.scope_id().with(("ref", tab, &first.full)), if draggable { Sense::click_and_drag() } else { Sense::click() });
                         if draggable && lresp.drag_started() {
                             lresp.dnd_set_drag_payload(first.clone());
                         }
@@ -941,7 +946,7 @@ impl App {
                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                         }
                         let (f2, r2) = (first.clone(), remote.cloned());
-                        let lresp = lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default());
+                        let lresp = lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr));
                         ctxmenu::attach(&lresp, later, || {
                             let mut items = self.branch_menu(tab, v, &f2);
                             if let Some(rem) = &r2 {
@@ -995,7 +1000,7 @@ impl App {
                         }
                         if more > 0 && stack.is_some_and(|(row, _)| row == i) {
                             let shown = groups.len().min(m::REF_ZONE_MAX_REFS as usize);
-                            let widest = groups.iter().take(shown).map(|(g, rem)| ref_width(ui, g, *rem, v)).fold(0.0_f32, f32::max);
+                            let widest = groups.iter().take(shown).map(|(g, rem)| ref_width(ui, g, *rem, v, open_pr(g, *rem))).fold(0.0_f32, f32::max);
                             let screen = ui.ctx().content_rect();
                             let w = (widest + 16.0).max(end_x - label_rect.left()).min(320.0).min(screen.width() - 16.0);
                             let desired = shown as f32 * INNER;
@@ -1033,7 +1038,8 @@ impl App {
                                         }
                                         let chevron = if k == 0 { 14.0 } else { 0.0 };
                                         let painter = ui.painter().clone();
-                                        let (lr, _) = ref_label(ui, &painter, pos2(row.left(), row.center().y), w - chevron, g, *rem, v, Color32::TRANSPARENT, 1.0, ui.scope_id().with(("stack_label", &g.full)), Sense::hover());
+                                        let g_pr = open_pr(g, *rem);
+                                        let (lr, _) = ref_label(ui, &painter, pos2(row.left(), row.center().y), w - chevron, g, *rem, g_pr, v, Color32::TRANSPARENT, 1.0, ui.scope_id().with(("stack_label", &g.full)), Sense::hover());
                                         if k == 0 {
                                             icons::paint(ui, Rect::from_min_size(pos2(lr.right(), row.center().y - 5.5), Vec2::splat(11.0)), Icon::ChevronDown, 11.0, c.fg.gamma_multiply(0.6));
                                         }
@@ -1045,7 +1051,7 @@ impl App {
                                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                                         }
                                         let (g2, r2) = ((*g).clone(), rem.cloned());
-                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default());
+                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default() + &pr_note(g_pr));
                                         ctxmenu::attach(&rresp, later, || {
                                             let mut items = self.branch_menu(tab, v, &g2);
                                             if let Some(rem) = &r2 {
@@ -1457,6 +1463,11 @@ impl App {
     }
 }
 
+/// The tooltip's mention of a branch's open pull request.
+fn pr_note(pr: Option<u64>) -> String {
+    pr.map(|number| format!("; Pull request #{number}")).unwrap_or_default()
+}
+
 /// "v0.1.3 (Tag)", "main (Current Branch)".
 fn describe_ref(r: &GitRef, v: &RepoView) -> String {
     let kind = match r.kind {
@@ -1465,65 +1476,88 @@ fn describe_ref(r: &GitRef, v: &RepoView) -> String {
         RefKind::Local if Some(&r.name) == v.data.head_branch.as_ref() => "Current Branch",
         RefKind::Local => "Local Branch",
     };
-    format!("{} ({kind})", r.name)
+    let counts = ref_counts(r);
+    if counts.is_empty() { format!("{} ({kind})", r.name) } else { format!("{} ({kind}) · {counts}", r.name) }
 }
 
-/// One branch or tag label: check mark for the checked-out branch, the name, kind icons, ahead
-/// and behind counts. Returns its rect and response.
-#[allow(clippy::too_many_arguments)]
-/// How wide a label is with its whole name.
-fn ref_width(ui: &Ui, r: &GitRef, remote: Option<&GitRef>, v: &RepoView) -> f32 {
-    let head = r.kind == RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref();
-    let icons = match r.kind {
-        RefKind::Local if remote.is_some() => 2.0,
-        _ => 1.0,
-    } + if head { 1.0 } else { 0.0 };
-    let counts = if r.kind == RefKind::Local && (r.ahead > 0 || r.behind > 0) { format!("↑{}↓{}", r.ahead, r.behind) } else { String::new() };
-    let counts_w = if counts.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(counts, FontId::proportional(10.5), p().fg).size().x + 4.0 };
-    let name_w = ui.painter().layout_no_wrap(r.name.clone(), FontId::proportional(12.0), p().fg).size().x;
-    10.0 + icons * 17.0 + name_w + counts_w
-}
+const REF_LABEL_PAD: f32 = 5.0;
+const REF_LABEL_ICON: f32 = 17.0;
+const REF_LABEL_GAP: f32 = 4.0;
 
-#[allow(clippy::too_many_arguments)]
-fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32, r: &GitRef, remote: Option<&GitRef>, v: &RepoView, fill: Color32, fade: f32, id: egui::Id, sense: Sense) -> (Rect, egui::Response) {
-    let c = p();
-    let head = r.kind == RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref();
-    let mut icons_w = 0.0;
-    if head {
-        icons_w += 17.0;
+fn ref_counts(r: &GitRef) -> String {
+    let mut counts = String::new();
+    if r.kind == RefKind::Local {
+        if r.ahead > 0 { counts.push_str(&format!("↑{}", r.ahead)); }
+        if r.behind > 0 { counts.push_str(&format!("↓{}", r.behind)); }
     }
-    let kinds: Vec<Icon> = match r.kind {
+    counts
+}
+
+fn ref_icons(r: &GitRef, remote: Option<&GitRef>) -> Vec<Icon> {
+    match r.kind {
         RefKind::Tag => vec![Icon::Tag],
         RefKind::Local if remote.is_some() => vec![Icon::Laptop, Icon::Cloud],
         RefKind::Local => vec![Icon::Laptop],
         RefKind::Remote => vec![Icon::Cloud],
-    };
-    icons_w += kinds.len() as f32 * 17.0;
-    let counts = if r.kind == RefKind::Local && (r.ahead > 0 || r.behind > 0) {
-        format!("{}{}", if r.ahead > 0 { format!("↑{}", r.ahead) } else { String::new() }, if r.behind > 0 { format!("↓{}", r.behind) } else { String::new() })
-    } else {
-        String::new()
-    };
-    let counts_w = if counts.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(counts.clone(), FontId::proportional(10.5), c.fg).size().x + 4.0 };
-    let name = widgets::fit(ui, &r.name, FontId::proportional(12.0), c.fg.gamma_multiply(fade), (max_w - 10.0 - icons_w - counts_w).max(10.0));
-    let w = (10.0 + icons_w + name.size().x + counts_w).min(max_w);
-    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - INNER / 2.0), vec2(w, INNER));
-    let resp = ui.interact(rect, id, sense);
-    painter.rect_filled(rect, CornerRadius::same(2), fill.gamma_multiply(fade));
-    let mut x = rect.left() + 5.0;
+    }
+}
+
+fn ref_width(ui: &Ui, r: &GitRef, remote: Option<&GitRef>, v: &RepoView, pr: Option<u64>) -> f32 {
+    let head = r.kind == RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref();
+    let icons = ref_icons(r, remote).len() + usize::from(head) + usize::from(pr.is_some());
+    let counts = ref_counts(r);
+    let counts_w = ui.painter().layout_no_wrap(counts, FontId::proportional(10.5), p().fg).size().x;
+    let name_w = ui.painter().layout_no_wrap(r.name.clone(), FontId::proportional(12.0), p().fg).size().x;
+    2.0 * REF_LABEL_PAD + REF_LABEL_GAP + icons as f32 * REF_LABEL_ICON + name_w + counts_w
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32, r: &GitRef, remote: Option<&GitRef>, pr: Option<u64>, v: &RepoView, fill: Color32, fade: f32, id: egui::Id, sense: Sense) -> (Rect, egui::Response) {
+    let c = p();
     let ink = c.fg.gamma_multiply(fade);
-    if head {
+    let head = r.kind == RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref();
+    let font = FontId::proportional(12.0);
+    let full_name = painter.layout_no_wrap(r.name.clone(), font.clone(), ink);
+    // Keep enough room for a short branch name before adding the optional badges.
+    let name_floor = full_name.size().x.min(30.0);
+    let room = (max_w - 2.0 * REF_LABEL_PAD - name_floor - REF_LABEL_GAP).max(0.0);
+    let show_head = head && room >= REF_LABEL_ICON;
+    let head_w = if show_head { REF_LABEL_ICON } else { 0.0 };
+    let show_pr = pr.is_some() && room - head_w >= REF_LABEL_ICON;
+    let pr_w = if show_pr { REF_LABEL_ICON } else { 0.0 };
+    let mut kinds = ref_icons(r, remote);
+    kinds.truncate(((room - head_w - pr_w) / REF_LABEL_ICON) as usize);
+    if show_pr {
+        kinds.push(Icon::GitPullRequest);
+    }
+    let icons_w = kinds.len() as f32 * REF_LABEL_ICON;
+    let counts = ref_counts(r);
+    let counts = (!counts.is_empty()).then(|| painter.layout_no_wrap(counts, FontId::proportional(10.5), ink));
+    let counts = counts.filter(|count| room - head_w - icons_w >= count.size().x);
+    let counts_w = counts.as_ref().map_or(0.0, |count| count.size().x);
+    let gap = if kinds.is_empty() && counts.is_none() { 0.0 } else { REF_LABEL_GAP };
+    let fixed_w = 2.0 * REF_LABEL_PAD + head_w + gap + icons_w + counts_w;
+    let name_space = (max_w - fixed_w).max(0.0);
+    let name = if full_name.size().x <= name_space { full_name } else { widgets::fit(ui, &r.name, font, ink, name_space) };
+    let name_w = name.size().x.min(name_space);
+    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - INNER / 2.0), vec2((fixed_w + name_w).min(max_w), INNER));
+    let resp = ui.interact(rect, id, sense);
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    painter.rect_filled(rect, CornerRadius::same(2), fill.gamma_multiply(fade));
+    let mut x = rect.left() + REF_LABEL_PAD;
+    if show_head {
         icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), Icon::Check, 13.0, ink);
-        x += 17.0;
+        x += head_w;
     }
-    painter.galley(pos2(x, rect.center().y - name.size().y / 2.0), name.clone(), ink);
-    x += name.size().x + 4.0;
-    for k in kinds {
-        icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), k, 12.0, ink.gamma_multiply(0.9));
-        x += 17.0;
+    let name_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(name_w, rect.height()));
+    painter.with_clip_rect(name_rect.intersect(painter.clip_rect())).galley(pos2(x, rect.center().y - name.size().y / 2.0), name, ink);
+    x += name_w + gap;
+    for icon in kinds {
+        icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), icon, 12.0, ink.gamma_multiply(0.9));
+        x += REF_LABEL_ICON;
     }
-    if !counts.is_empty() {
-        painter.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, counts, FontId::proportional(10.5), ink);
+    if let Some(counts) = counts {
+        painter.galley(pos2(x, rect.center().y - counts.size().y / 2.0), counts, ink);
     }
     (rect, resp)
 }
@@ -1657,6 +1691,34 @@ fn marker_ticks(rows: &MarkerRows, total: usize, height: f32) -> Vec<Tick> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn headless_pr_marker_keeps_the_branch_name_readable_in_a_narrow_label() {
+        let ctx = egui::Context::default();
+        let view = RepoView {
+            path: String::new(), name: String::new(),
+            data: gitcraft_core::git::RepoData { head_branch: Some("main".into()), ..Default::default() },
+            graph: gitcraft_core::graph::GraphLayout { width: 0, rows: Vec::new() },
+            history_cursor: None, undo: Default::default(),
+        };
+        let branch = GitRef {
+            name: "main".into(), full: "refs/heads/main".into(), sha: String::new(),
+            kind: RefKind::Local, upstream: String::new(), upstream_gone: false, ahead: 21, behind: 12,
+        };
+        for (width, counts_visible) in [(95.0, false), (150.0, true)] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let (rect, _) = ref_label(ui, &ui.painter().clone(), pos2(16.0, 24.0), width, &branch, None, Some(116), &view, Color32::GRAY, 1.0, ui.scope_id().with("ref"), Sense::hover());
+                assert!(rect.width() <= width);
+            });
+            output.textures_delta.clear();
+            let text = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert!(text.contains(&"main"));
+            assert_eq!(text.contains(&"↑21↓12"), counts_visible, "{text:?}");
+        }
+    }
+
     #[test]
     fn marker_ticks_sit_at_their_rows() {
         let rows = MarkerRows { head: vec![0], tags: vec![50], matches: vec![99], selection: vec![50], ..Default::default() };

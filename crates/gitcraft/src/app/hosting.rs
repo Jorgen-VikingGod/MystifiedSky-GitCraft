@@ -12,9 +12,12 @@ use super::theme::{BAD, GOOD, p};
 use super::widgets::{self, Kind, REMOVED};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
+use gitcraft_core::git::{self, GitRef, RefKind};
+use gitcraft_core::hosting::{self, RemoteRepo};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// A list read page by page.
 #[derive(Default, Clone)]
@@ -43,6 +46,56 @@ pub struct Hosted {
     pub review_sha: HashMap<u64, String>,
     /// Recently merged pull requests (number, source branch, source commit, URL), for the Merged pills.
     pub merged: Option<Loaded<Vec<MergedPr>>>,
+    /// Open pull requests used by graph branch labels.
+    open: Option<OpenPrCache>,
+}
+
+enum OpenPrCache {
+    Loading(u64),
+    Cached { until: Instant, list: Option<OpenPrList> },
+}
+
+#[derive(Default)]
+pub(super) struct OpenPrList {
+    items: Vec<OpenPr>,
+    remotes: HashMap<String, RemoteRepo>,
+}
+
+struct OpenPr {
+    number: u64,
+    branch: String,
+    sha: String,
+    remote: Option<RemoteRepo>,
+}
+
+impl OpenPrList {
+    pub(super) fn for_ref(&self, view: &gitcraft_core::session::RepoView, reference: &GitRef) -> Option<u64> {
+        let tracking = match reference.kind {
+            RefKind::Remote => Some(reference.name.as_str()),
+            RefKind::Local if !reference.upstream_gone && !reference.upstream.is_empty() => Some(reference.upstream.as_str()),
+            RefKind::Local => None,
+            RefKind::Tag => return None,
+        };
+        let route = tracking.and_then(|name| ctxmenu::split_remote(view, name));
+        let (remote, branch) = route.as_ref().map_or((None, reference.name.as_str()), |(name, branch)| {
+            (self.remotes.get(name), branch.as_str())
+        });
+        let same_branch = |pr: &&OpenPr| pr.branch == branch;
+        if let Some(remote) = remote
+            && let Some(pr) = self.items.iter().filter(same_branch).find(|pr| {
+                pr.remote.as_ref().is_some_and(|source| source == remote)
+            })
+        {
+            return Some(pr.number);
+        }
+        // Some hosting APIs omit the source clone URL. Use the exact tip when the
+        // source repository is unknown and omit ambiguous matches.
+        let mut candidates = self.items.iter().filter(same_branch).filter(|pr| {
+            !pr.sha.is_empty() && pr.sha == reference.sha && (remote.is_none() || pr.remote.is_none())
+        });
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first.number)
+    }
 }
 
 /// A merged pull request: its number, source branch, source commit and URL.
@@ -165,6 +218,66 @@ impl App {
                 });
             }))
         });
+    }
+
+    fn want_open_prs(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
+        let gitlab = self.gitlab();
+        let h = self.hosted_mut(tab);
+        match &h.open {
+            Some(OpenPrCache::Loading(_)) => return,
+            Some(OpenPrCache::Cached { until, .. }) if *until > Instant::now() => return,
+            _ => {}
+        }
+        let request = super::unique_id();
+        h.open = Some(OpenPrCache::Loading(request));
+        self.spawn(move || {
+            let list = (|| {
+                let repo = gitcraft_core::session::remote_of(&path, &gitlab).ok()?;
+                let page = hosting::pull_requests_page(&repo, None, hosting::PullFilter::Open).ok()?;
+                let remotes = git::run(Path::new(&path), &["remote", "-v"]).stdout.lines()
+                    .filter_map(|line| line.split_once('\t'))
+                    .filter_map(|(name, url)| {
+                        let remote = hosting::parse_remote(url.strip_suffix(" (fetch)")?, &gitlab)?;
+                        Some((name.to_owned(), remote))
+                    }).collect();
+                let items = page.items.into_iter().map(|pr| OpenPr {
+                    number: pr.number,
+                    branch: pr.source,
+                    sha: pr.source_sha,
+                    remote: hosting::parse_remote(&pr.source_url, &gitlab),
+                }).collect();
+                Some(OpenPrList { items, remotes })
+            })();
+            super::Msg::Apply(Box::new(move |app: &mut App| app.open_prs_loaded(tab, request, list)))
+        });
+    }
+
+    fn open_prs_loaded(&mut self, tab: u64, request: u64, list: Option<OpenPrList>) {
+        let Some(h) = self.hosted.get_mut(&tab) else { return };
+        if matches!(h.open, Some(OpenPrCache::Loading(current)) if current == request) {
+            h.open = Some(OpenPrCache::Cached { until: Instant::now() + Duration::from_secs(300), list });
+        }
+    }
+
+    pub(super) fn invalidate_open_prs(&mut self, tab: u64) {
+        if let Some(h) = self.hosted.get_mut(&tab) {
+            h.open = None;
+        }
+    }
+
+    pub(super) fn graph_open_prs(&self, tab: u64, ui: &Ui, later: &mut Vec<Later>) -> Option<&OpenPrList> {
+        match self.hosted.get(&tab).and_then(|h| h.open.as_ref()) {
+            Some(OpenPrCache::Loading(_)) => None,
+            Some(OpenPrCache::Cached { until, list }) if *until > Instant::now() => {
+                ui.ctx().request_repaint_after(until.saturating_duration_since(Instant::now()));
+                list.as_ref()
+            }
+            _ => {
+                later.push(Box::new(move |app| app.want_open_prs(tab)));
+                None
+            }
+        }
     }
 
     /// The merged pull request whose source was `branch` or ended at commit `sha`: its number and URL. Asks for the
@@ -1132,6 +1245,7 @@ impl App {
                         let h = app.hosted_mut(tab);
                         h.prs = List::default();
                         h.pr.remove(&number);
+                        app.invalidate_open_prs(tab);
                         app.reset_launchpad();
                         app.act_quiet(tab, Action::Fetch, true);
                     }
@@ -1434,6 +1548,7 @@ impl App {
                     Ok(pr) => {
                         app.toast(true, format!("Created #{}: {}", pr.number, pr.title));
                         app.hosted_mut(tab).prs = List::default();
+                        app.invalidate_open_prs(tab);
                         app.open_pr(tab, pr.number);
                     }
                     Err(e) => app.toast(false, e),
@@ -1695,7 +1810,51 @@ impl App {
 
 #[cfg(test)]
 mod review_tests {
-    use super::review_lines;
+    use super::*;
+
+    #[test]
+    fn open_pr_uses_the_tracking_branch_and_distinguishes_forks() {
+        let fork = |owner| hosting::parse_remote(&format!("https://github.com/{owner}/app.git"), "").unwrap();
+        let list = OpenPrList {
+            items: vec![
+                OpenPr { number: 2, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("other")) },
+                OpenPr { number: 3, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("mine")) },
+                OpenPr { number: 4, branch: "merge-request".into(), sha: "exact".into(), remote: None },
+            ],
+            remotes: HashMap::from([("team".into(), fork("other")), ("team/fork".into(), fork("mine"))]),
+        };
+        let view = gitcraft_core::session::RepoView {
+            path: String::new(), name: String::new(),
+            data: git::RepoData { remotes: vec!["team".into(), "team/fork".into()], ..Default::default() },
+            graph: gitcraft_core::graph::GraphLayout { width: 0, rows: Vec::new() },
+            history_cursor: None, undo: Default::default(),
+        };
+        let reference = |kind, name: &str, sha: &str, upstream: &str| GitRef {
+            name: name.into(), full: String::new(), sha: sha.into(), kind,
+            upstream: upstream.into(), upstream_gone: false, ahead: 0, behind: 0,
+        };
+        assert_eq!(list.for_ref(&view, &reference(RefKind::Remote, "team/fork/topic", "shared", "")), Some(3));
+        assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "local-topic", "ahead", "team/fork/topic")), Some(3));
+        assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "topic", "shared", "")), None);
+        assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "merge-request", "exact", "")), Some(4));
+        assert_eq!(list.for_ref(&view, &reference(RefKind::Tag, "merge-request", "exact", "")), None);
+    }
+
+    #[test]
+    fn open_pr_cache_ignores_invalidated_requests() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        let tab = 12;
+        app.hosted_mut(tab).open = Some(OpenPrCache::Loading(1));
+        app.invalidate_open_prs(tab);
+        app.open_prs_loaded(tab, 1, Some(OpenPrList::default()));
+        assert!(app.hosted_mut(tab).open.is_none());
+        app.hosted_mut(tab).open = Some(OpenPrCache::Loading(2));
+        app.open_prs_loaded(tab, 1, Some(OpenPrList::default()));
+        assert!(matches!(app.hosted_mut(tab).open, Some(OpenPrCache::Loading(2))));
+        app.open_prs_loaded(tab, 2, Some(OpenPrList::default()));
+        assert!(matches!(app.hosted_mut(tab).open, Some(OpenPrCache::Cached { list: Some(_), .. })));
+    }
 
     #[test]
     fn patch_lines_get_their_side_and_number() {

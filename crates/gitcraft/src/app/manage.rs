@@ -592,13 +592,17 @@ impl App {
                 std::thread::spawn(move || loop {
                     let Some((path, (mode, autostash))) = q.lock().unwrap_or_else(|e| e.into_inner()).pop() else { break };
                     let action = if pull { Action::Pull { mode, autostash } } else { Action::Fetch };
-                    if !engine.perform(&path, action).ok {
+                    let ok = engine.perform(&path, action).ok;
+                    if !ok {
                         failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     // Counts arrive from several workers: only a higher count of this batch shows.
                     inbox.post(super::Msg::Apply(Box::new(move |app: &mut App| {
                         app.finish_busy_repo(&path);
+                        if ok && let Some(tab) = app.tab_of(&path) {
+                            app.invalidate_open_prs(tab);
+                        }
                         if let Some((b, shown)) = app.bulk.as_mut()
                             && *b == batch
                             && n > *shown
