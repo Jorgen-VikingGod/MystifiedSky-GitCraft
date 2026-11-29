@@ -297,6 +297,39 @@ impl Default for Columns {
     }
 }
 
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+struct GraphPresentation {
+    columns: Columns,
+    widths: HashMap<String, f32>,
+    smart: bool,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct RepositoryGraphLayouts {
+    active: Option<GraphPresentation>,
+    named: std::collections::BTreeMap<String, GraphPresentation>,
+}
+
+fn graph_layout_key(path: &str) -> String {
+    format!("graphLayout:{path}")
+}
+
+impl GraphPresentation {
+    fn profile(settings: &crate::settings::Store) -> Self {
+        Self {
+            columns: settings.get("columns").unwrap_or_default(),
+            widths: settings.get("graphColumnWidths").unwrap_or_default(),
+            smart: settings.flag("smartBranches", false),
+        }
+    }
+}
+
+pub(super) fn smart_branches(settings: &crate::settings::Store, path: &str) -> bool {
+    settings.get::<RepositoryGraphLayouts>(&graph_layout_key(path))
+        .and_then(|layouts| layouts.active)
+        .map_or_else(|| settings.flag("smartBranches", false), |layout| layout.smart)
+}
+
 /// Branch and tag labels per commit, the checked-out branch first, then local, remote, tags.
 pub fn refs_by_commit<'a>(refs: &'a [GitRef], head: Option<&str>, hidden: &[String]) -> HashMap<&'a str, Vec<&'a GitRef>> {
     let mut out: HashMap<&str, Vec<&GitRef>> = HashMap::new();
@@ -552,6 +585,59 @@ fn dashed_circle(painter: &egui::Painter, c: Pos2, r: f32, stroke: Stroke) {
 }
 
 impl App {
+    fn change_graph_presentation(&mut self, path: &str, edit: impl FnOnce(&mut GraphPresentation)) {
+        let key = graph_layout_key(path);
+        let mut layouts: RepositoryGraphLayouts = self.settings.get(&key).unwrap_or_default();
+        if let Some(active) = &mut layouts.active {
+            edit(active);
+            self.settings.set(&key, layouts);
+        } else {
+            let mut presentation = GraphPresentation::profile(&self.settings);
+            edit(&mut presentation);
+            self.settings.set("columns", presentation.columns);
+            self.settings.set("graphColumnWidths", presentation.widths);
+        }
+    }
+
+    fn choose_graph_preset(&mut self, tab: u64, name: Option<&str>) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let key = graph_layout_key(&path);
+        let mut layouts: RepositoryGraphLayouts = self.settings.get(&key).unwrap_or_default();
+        let before = smart_branches(&self.settings, &path);
+        layouts.active = match name {
+            Some(name) => {
+                let Some(layout) = layouts.named.get(name) else { return };
+                Some(layout.clone())
+            }
+            None => None,
+        };
+        self.settings.set(&key, layouts);
+        if smart_branches(&self.settings, &path) != before {
+            self.load_repo(tab);
+        }
+    }
+
+    fn save_graph_preset(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        self.dialog = Some(super::dialogs::Dialog::prompt(
+            "Save graph preset", "Preset name", "", "Save Preset",
+            move |app, values| {
+                let key = graph_layout_key(&path);
+                let mut layouts: RepositoryGraphLayouts = app.settings.get(&key).unwrap_or_default();
+                let input = values.text("value");
+                let name = input.trim();
+                if layouts.named.keys().any(|existing| existing.eq_ignore_ascii_case(name)) {
+                    app.toast(false, "A graph preset already uses that name.");
+                    return;
+                }
+                let current = layouts.active.clone().unwrap_or_else(|| GraphPresentation::profile(&app.settings));
+                layouts.named.insert(name.to_owned(), current.clone());
+                layouts.active = Some(current);
+                app.settings.set(&key, layouts);
+            },
+        ).checked(|values| values.text("value").trim().is_empty().then(String::new)));
+    }
+
     pub(crate) fn graph_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, later: &mut Vec<Later>) {
         let ctx = ui.ctx().clone();
         keyboard(r, &ctx);
@@ -567,7 +653,10 @@ impl App {
             open_prs.and_then(|prs| prs.for_ref(v, reference).or_else(|| paired.and_then(|r| prs.for_ref(v, r))))
         };
         let path = v.path.clone();
-        let cols: Columns = self.settings.get("columns").unwrap_or_default();
+        let layout_path = r.path.clone();
+        let layouts: RepositoryGraphLayouts = self.settings.get(&graph_layout_key(&layout_path)).unwrap_or_default();
+        let presentation = layouts.active.clone().unwrap_or_else(|| GraphPresentation::profile(&self.settings));
+        let cols = presentation.columns;
         let show_worktree_wip = self.settings.flag("worktreeWipInGraph", true) && v.data.worktrees.len() > 1;
         // The branch being dragged follows the pointer.
         if let Some(dragged) = egui::DragAndDrop::payload::<GitRef>(ui.ctx())
@@ -579,7 +668,7 @@ impl App {
             layer.rect_filled(r, CornerRadius::same(3), ACCENT.gamma_multiply(0.85));
             layer.galley(r.min + vec2(7.0, 3.0), g, c.white(1.0));
         }
-        let widths: HashMap<String, f32> = self.settings.get("graphColumnWidths").unwrap_or_default();
+        let widths = &presentation.widths;
         let lazy = self.settings.flag("lazyLoad", true);
         let ghost_on = self.settings.flag("ghostRefs", true);
         let highlight_hover = self.settings.flag("highlightRowsOnHover", true);
@@ -618,7 +707,7 @@ impl App {
 
         // ---- Header row (and the bars under it) ----
         let pane_w = ui.available_width();
-        let lay = layout(&cols, &widths, v.graph.width.saturating_add(lanes.extra()), pane_w - 12.0);
+        let lay = layout(&cols, widths, v.graph.width.saturating_add(lanes.extra()), pane_w - 12.0);
         let scroll_id = ui.scope_id().with(("graph_scroll", tab));
         let scroll_x = ui.data(|d| d.get_temp::<f32>(scroll_id.with("x"))).unwrap_or(0.0);
         let (head_rect, _) = ui.allocate_exact_size(vec2(pane_w, HEADER), Sense::hover());
@@ -707,30 +796,62 @@ impl App {
         egui::Popup::menu(&gear_resp).show(|ui| {
             let mut entries = vec![Entry::Heading("Columns".into())];
             for (key, label, on) in [("refs", "Branch / Tag", cols.refs), ("graph", "Graph", cols.graph), ("description", "Commit Description", cols.description), ("author", "Author", cols.author), ("date", "Commit Date / Time", cols.date), ("sha", "Sha", cols.sha), ("changes", "Changes", cols.changes)] {
+                let path = layout_path.clone();
                 entries.push(item(format!("{}{label}", if on { "✓ " } else { "   " }), move |app| {
-                    let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
-                    match key {
-                        "refs" => cols.refs = !on,
-                        "graph" => cols.graph = !on,
-                        "description" => cols.description = !on,
-                        "author" => cols.author = !on,
-                        "date" => cols.date = !on,
-                        "sha" => cols.sha = !on,
-                        _ => cols.changes = !on,
-                    }
-                    app.settings.set("columns", cols);
+                    app.change_graph_presentation(&path, |layout| {
+                        match key {
+                            "refs" => layout.columns.refs = !on,
+                            "graph" => layout.columns.graph = !on,
+                            "description" => layout.columns.description = !on,
+                            "author" => layout.columns.author = !on,
+                            "date" => layout.columns.date = !on,
+                            "sha" => layout.columns.sha = !on,
+                            _ => layout.columns.changes = !on,
+                        }
+                    });
                 }));
             }
             entries.push(Entry::Separator);
-            entries.push(item("Reset column widths", |app| app.settings.set("graphColumnWidths", serde_json::json!({}))));
-            entries.push(item("Reset columns to default layout", |app| {
-                app.settings.set("columns", Columns::default());
-                app.settings.set("graphColumnWidths", serde_json::json!({}));
-            }));
-            entries.push(item("Reset columns to compact layout", |app| {
-                app.settings.set("columns", Columns { description: false, ..Columns::default() });
-                app.settings.set("graphColumnWidths", serde_json::json!({}));
-            }));
+            for (label, columns) in [
+                ("Reset column widths", None),
+                ("Reset columns to default layout", Some(Columns::default())),
+                ("Reset columns to compact layout", Some(Columns { description: false, ..Columns::default() })),
+            ] {
+                let path = layout_path.clone();
+                entries.push(item(label, move |app| app.change_graph_presentation(&path, |layout| {
+                    if let Some(columns) = columns {
+                        layout.columns = columns;
+                    }
+                    layout.widths.clear();
+                })));
+            }
+            let mut presets = Vec::new();
+            if layouts.active.is_none() {
+                let path = layout_path.clone();
+                presets.push(item("Customize this repository", move |app| {
+                    let key = graph_layout_key(&path);
+                    let mut layouts: RepositoryGraphLayouts = app.settings.get(&key).unwrap_or_default();
+                    layouts.active = Some(GraphPresentation::profile(&app.settings));
+                    app.settings.set(&key, layouts);
+                }));
+            } else {
+                let path = layout_path.clone();
+                presets.push(item(if presentation.smart { "✓ Smart Branch Visibility" } else { "Smart Branch Visibility" }, move |app| {
+                    app.change_graph_presentation(&path, |layout| layout.smart = !layout.smart);
+                    app.load_repo(tab);
+                }));
+            }
+            presets.push(item("Save current layout…", move |app| app.save_graph_preset(tab)));
+            for (name, preset) in &layouts.named {
+                let label = if layouts.active.as_ref() == Some(preset) { format!("✓ {name}") } else { name.clone() };
+                let name = name.clone();
+                presets.push(item(label, move |app| app.choose_graph_preset(tab, Some(&name))));
+            }
+            if layouts.active.is_some() {
+                presets.push(Entry::Separator);
+                presets.push(item("Use profile defaults", move |app| app.choose_graph_preset(tab, None)));
+            }
+            entries.push(ctxmenu::sub("Repository graph presets", presets));
             entries.push(Entry::Separator);
             entries.push(item(format!("{}Lazy Load Commits in Graph", if lazy { "✓ " } else { "   " }), move |app| app.settings.set("lazyLoad", !lazy)));
             ctxmenu::show(ui, entries, later);
@@ -741,11 +862,10 @@ impl App {
             let desc_resp = ui.interact(desc, ui.scope_id().with("desc_toggle"), Sense::click()).tip("Show commit description in graph");
             icons::paint(ui, desc, Icon::MessageSquare, 13.0, if cols.description || desc_resp.hovered() { c.white(1.0) } else { c.white(0.5) });
             if desc_resp.clicked() {
-                later.push(Box::new(move |app| {
-                    let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
-                    cols.description = !cols.description;
-                    app.settings.set("columns", cols);
-                }));
+                let path = layout_path.clone();
+                later.push(Box::new(move |app| app.change_graph_presentation(&path, |layout| {
+                    layout.columns.description = !layout.columns.description;
+                })));
             }
         }
         let hidden_refs: Vec<&GitRef> = v.data.refs.iter().filter(|r| hidden.contains(&r.full)).collect();
@@ -796,8 +916,9 @@ impl App {
                 Col::Sha => 60.0,
                 Col::Changes => 80.0,
             };
-            later.push(Box::new(move |app| {
-                let mut w: HashMap<String, f32> = app.settings.get("graphColumnWidths").unwrap_or_default();
+            let path = layout_path;
+            later.push(Box::new(move |app| app.change_graph_presentation(&path, |layout| {
+                let w = &mut layout.widths;
                 match value {
                     None => {
                         w.remove(col.key());
@@ -814,8 +935,7 @@ impl App {
                         w.insert(col.key().into(), value.clamp(min, if col == Col::Message { 10000.0 } else { 1600.0_f32.max(min) }).round());
                     }
                 }
-                app.settings.set("graphColumnWidths", w);
-            }));
+            })));
         }
         let _ = msg_left;
 
@@ -1949,6 +2069,25 @@ fn marker_ticks(rows: &MarkerRows, total: usize, height: f32) -> Vec<Tick> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn graph_presets_use_repository_settings_without_changing_width_rules() {
+        let mut settings = crate::settings::Store::in_memory();
+        let mut active = GraphPresentation::profile(&settings);
+        active.smart = true;
+        active.columns.author = true;
+        active.widths.insert("graph".into(), 1500.0);
+        let layouts = RepositoryGraphLayouts { active: Some(active), named: Default::default() };
+        settings.set(&graph_layout_key("repo-a"), layouts);
+        assert!(smart_branches(&settings, "repo-a"));
+        assert!(!smart_branches(&settings, "repo-b"));
+        assert!(!GraphPresentation::profile(&settings).columns.author);
+        let recovered: RepositoryGraphLayouts = settings.get(&graph_layout_key("repo-a")).unwrap();
+        let recovered = recovered.active.unwrap();
+        assert_eq!(recovered.widths.get("graph"), Some(&1500.0));
+        let narrow = layout(&recovered.columns, &recovered.widths, 100, 450.0);
+        assert!(narrow.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
+    }
+
     #[test]
     fn headless_pr_marker_keeps_the_branch_name_readable_in_a_narrow_label() {
         let ctx = egui::Context::default();

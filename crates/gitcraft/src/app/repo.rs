@@ -1262,7 +1262,7 @@ fn saved_view(settings: &crate::settings::Store, path: &str) -> RefView {
         hidden: per("hidden"),
         solo: per("solo"),
         pinned: settings.get::<HashMap<String, String>>("pinned").and_then(|m| m.get(path).cloned()),
-        smart: settings.flag("smartBranches", false),
+        smart: super::graph::smart_branches(settings, path),
         filter: Default::default(),
     }
 }
