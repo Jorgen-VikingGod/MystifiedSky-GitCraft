@@ -79,6 +79,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Renamed files show separate previous and current paths in comparisons and file history. You can copy either path.
+
 - File diffs keep previous and next change above file actions. Narrow panes move view modes, word wrap, and whitespace options into a Display menu and keep a back button on the file header.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))

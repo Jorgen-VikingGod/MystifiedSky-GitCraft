@@ -190,6 +190,32 @@ pub fn source_label(src: &DiffSource) -> String {
     }
 }
 
+pub(super) fn rename_paths(ui: &mut Ui, previous: &str, current: &str, later: &mut Vec<Later>) {
+    let c = p();
+    egui::Frame::new().fill(c.panel).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (label, path, copy_tip) in [
+            ("Previous path", previous, "Copy previous path"),
+            ("Current path", current, "Copy current path"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.add_sized([85.0, 20.0], egui::Label::new(egui::RichText::new(label).size(11.5).color(c.fg3)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Copy, 13.0, copy_tip).clicked() {
+                        let path = path.to_owned();
+                        later.push(Box::new(move |app| app.copy(&path)));
+                    }
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(0.0), 20.0), Sense::hover());
+                    let path_text = widgets::fit_path(ui, path, FontId::monospace(12.0), c.fg, rect.width());
+                    ui.painter().galley(pos2(rect.left(), rect.center().y - path_text.size().y / 2.0), path_text, c.fg);
+                    response.tip(path);
+                });
+            });
+        }
+    });
+}
+
 pub fn diff_key(t: &DiffTarget, allow_large: bool) -> String {
     format!("{:?}|{}|{}|{:?}|{}", t.source, t.file, t.untracked, t.parent, allow_large)
 }
@@ -476,17 +502,13 @@ impl App {
         }
         let rest = bar_ui.available_width();
         let mut job = egui::text::LayoutJob::default();
-        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) {
-            job.append(&format!("{old} → "), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.fg2));
-        }
         job.append(dir, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.fg2));
         job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), c.white(1.0)));
         job.wrap = egui::text::TextWrapping::truncate_at_width(rest);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(bar.left() + 34.0, bar.center().y - g.size().y / 2.0), g, c.fg);
-        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) && rest > 2.0 {
-            let path_rect = Rect::from_min_size(pos2(bar.left() + 34.0, bar.top()), vec2(rest - 2.0, bar.height()));
-            ui.interact(path_rect, ui.scope_id().with("diff_renamed_path"), Sense::hover()).tip(format!("{old} → {}", target.file));
+        if let Some(old) = v.and_then(|v| v.original_path.as_deref()) {
+            rename_paths(ui, old, &target.file, later);
         }
         let compact = w < 550.0;
         let popup_was_open = egui::Popup::is_any_open(ui.ctx());

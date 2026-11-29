@@ -2067,9 +2067,12 @@ fn file_history_keeps_its_tip_and_follows_renames_between_pages() {
     assert!(git::run(dir, &["commit", "-qam", "two"]).ok);
     let second = crate::files::file_history_page(dir, "renamed.txt", first.cursor, 1).unwrap();
     assert_eq!(second.entries[0].commit.sha, renamed);
+    assert_eq!(second.entries[0].original_path.as_deref(), Some("file.txt"));
+    assert_eq!(second.entries[0].path, "renamed.txt");
     let last = crate::files::file_history_page(dir, "renamed.txt", second.cursor, 1).unwrap();
     assert_eq!(last.entries[0].commit.sha, base);
     assert_eq!(last.entries[0].path, "file.txt");
+    assert_eq!(last.entries[0].original_path, None);
     assert!(last.cursor.is_none());
 }
 

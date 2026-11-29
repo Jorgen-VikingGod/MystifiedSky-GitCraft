@@ -111,7 +111,7 @@ impl App {
         }
         let h = &mut r.history_ui;
         let selected = target.sha.as_ref().and_then(|s| h.entries.iter().find(|e| e.commit.sha == *s));
-        let current = selected.or(h.entries.first()).map(|e| (e.commit.sha.clone(), e.path.clone(), e.commit.parents.first().cloned()));
+        let current = selected.or(h.entries.first()).map(|e| (e.commit.sha.clone(), e.path.clone(), e.original_path.clone(), e.commit.parents.first().cloned()));
         let blame_file = if target.sha == target.start || target.sha.is_none() { Some(target.file.clone()) } else { selected.map(|e| e.path.clone()) };
         let w = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
@@ -197,8 +197,13 @@ impl App {
             }
             let current_sha = current.as_ref().map(|c| c.0.clone());
             for e in &h.entries {
-                let renamed = e.path != target.file;
-                let height = if renamed { 62.0 } else { 48.0 };
+                let path_label = if let Some(previous) = &e.original_path {
+                    let verb = if e.status == 'C' { "Copied from" } else { "Renamed from" };
+                    Some(format!("{verb} {previous}"))
+                } else {
+                    (e.path != target.file).then(|| format!("Path then: {}", e.path))
+                };
+                let height = if path_label.is_some() { 62.0 } else { 48.0 };
                 let (row, resp) = ui.allocate_exact_size(vec2(250.0, height), Sense::click());
                 let on = Some(&e.commit.sha) == current_sha.as_ref() && (target.mode == HistoryMode::History || target.sha.is_some());
                 ui.painter().rect_filled(row, CornerRadius::ZERO, if on { c.selrow } else if resp.hovered() { c.hoverrow } else { Color32::TRANSPARENT });
@@ -217,11 +222,14 @@ impl App {
                 job.wrap = egui::text::TextWrapping::truncate_at_width(row.right() - x - 8.0);
                 let g = ui.painter().layout_job(job);
                 ui.painter().galley(pos2(x, row.top() + 26.0), g, c.fg3);
-                if renamed {
-                    let g = widgets::fit(ui, &format!("was {}", e.path), FontId::proportional(10.5), c.fg3, row.right() - x - 8.0);
+                if let Some(path_label) = &path_label {
+                    let g = widgets::fit(ui, path_label, FontId::proportional(10.5), c.fg3, row.right() - x - 8.0);
                     ui.painter().galley(pos2(x, row.top() + 42.0), g, c.fg3);
                 }
-                let resp = resp.tip("Double-click to view on the graph");
+                let tip = e.original_path.as_ref().map_or("Double-click to view on the graph".into(), |previous| {
+                    format!("{previous} → {}\nDouble-click to view on the graph", e.path)
+                });
+                let resp = resp.tip(tip);
                 if resp.double_clicked() {
                     on_graph = Some(e.commit.sha.clone());
                 } else if resp.clicked() {
@@ -243,15 +251,18 @@ impl App {
         dui.set_clip_rect(detail);
         match target.mode {
             HistoryMode::History => {
-                if let Some((sha, file, parent)) = current {
+                if let Some((sha, file, previous, parent)) = current {
                     let (bar, _) = dui.allocate_exact_size(vec2(detail.width(), 26.0), Sense::hover());
                     dui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, c.white(0.05)));
                     let link_r = dui.painter().text(pos2(bar.right() - 12.0, bar.center().y), Align2::RIGHT_CENTER, "View on graph", FontId::proportional(11.5), c.link);
                     if dui.interact(link_r, dui.scope_id().with("on_graph"), Sense::click()).clicked() {
                         on_graph = Some(sha.clone());
                     }
-                    let g = widgets::fit(&dui, &file, FontId::proportional(11.5), c.fg2, link_r.left() - bar.left() - 24.0);
+                    let g = widgets::fit_path(&dui, &file, FontId::proportional(11.5), c.fg2, link_r.left() - bar.left() - 24.0);
                     dui.painter().galley(pos2(bar.left() + 12.0, bar.center().y - g.size().y / 2.0), g, c.fg2);
+                    if let Some(previous) = previous.as_deref() {
+                        super::diff::rename_paths(&mut dui, previous, &file, later);
+                    }
                     let t = DiffTarget { source: DiffSource::Commit(sha.clone()), file: file.clone(), untracked: false, parent: parent.clone() };
                     self.history_diff(&mut dui, tab, r, &t, later);
                 }
