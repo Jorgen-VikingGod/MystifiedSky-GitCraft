@@ -2137,6 +2137,29 @@ fn range_diff_compares_patches_and_maintenance_writes_graph() {
 }
 
 #[test]
+fn blame_retains_the_prior_name_across_a_rename() {
+    let example = fixture("gitcraft-blame-across-rename-");
+    let dir = example.path();
+    let previous = "draft résumé.txt";
+    assert!(git::run(dir, &["mv", "file.txt", previous]).ok);
+    let text: String = (1..=24).map(|line| format!("Line {line}\n")).collect();
+    std::fs::write(dir.join(previous), &text).unwrap();
+    assert!(git::run(dir, &["add", "--", previous]).ok);
+    assert!(git::run(dir, &["commit", "-qm", "draft"]).ok);
+    let revision = head(dir);
+    assert!(git::run(dir, &["mv", previous, "ready.txt"]).ok);
+    std::fs::write(dir.join("ready.txt"), format!("{text}Ready to publish\n")).unwrap();
+    assert!(git::run(dir, &["commit", "-qam", "publish"]).ok);
+    let rows = crate::files::blame(dir, "ready.txt", None, false).unwrap();
+    let last = rows.last().unwrap();
+    assert_eq!(last.sha, head(dir));
+    let prior = last.previous.as_ref().unwrap();
+    assert_eq!(prior.sha, revision);
+    assert_eq!(prior.path, previous);
+    assert_eq!(crate::files::blame(dir, &prior.path, Some(&prior.sha), false).unwrap().len(), 24);
+}
+
+#[test]
 fn blame_can_ignore_a_revision_and_respects_mailmap() {
     let fixture = fixture("gitcraft-blame-options-");
     let dir = fixture.path();
