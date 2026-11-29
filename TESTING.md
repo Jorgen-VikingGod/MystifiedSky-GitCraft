@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Open **Add a remote**. Attach an existing disposable bare repository and confirm Git only adds its URL. Select an unlinked hosting service and verify it offers **Connect Account**. With a connected test account, review the namespace, visibility, branch and exact commit before creation. Change the branch tip after opening the review and verify the create request is refused.
+
 - Open Clone and Create at a narrow window size using a long parent path. Verify the path ends stay visible and hovering shows the full destination. In Clone, switch Shallow Clone between Commit depth and Since date, try a zero depth, then enable Blobless clone with Sparse Checkout off. Verify the fields, Browse button, and Clone Repository stay reachable.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
