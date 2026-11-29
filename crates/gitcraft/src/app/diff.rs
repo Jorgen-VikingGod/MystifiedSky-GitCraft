@@ -266,9 +266,10 @@ impl App {
         e.comparing = Some(wanted);
         let generation = e.generation;
         let old_unicode = e.unicode.as_ref().map(|reports| reports[0].clone());
+        let normalize_crlf = matches!(&e.versions, Some(Loaded::Ready(v)) if v.normalize_worktree_crlf);
         self.spawn(move || {
             let (ignore_ws, edits, dark) = wanted;
-            let cmp = textdiff::compare(&old, &new, ignore_ws);
+            let cmp = textdiff::compare_worktree(&old, &new, ignore_ws, normalize_crlf);
             let hl_old = highlight::whole(&file, &old, dark);
             let hl_new = highlight::whole(&file, &new, dark);
             let unicode = [

@@ -311,7 +311,7 @@ impl App {
             "repo:pop" => self.act(tab, Action::StashPop { index: 0, expected: None, without_index: false }),
             "repo:stageAll" => self.act_quiet(tab, Action::StageAll, true),
             "repo:unstageAll" => self.act_quiet(tab, Action::UnstageAll, true),
-            "repo:discardAll" => self.confirm_act(tab, "Discard all changes?", "All uncommitted changes will be discarded. You can bring them back with Undo.", "Discard All", Action::DiscardAll),
+            "repo:discardAll" => self.confirm_discard_all(tab),
             "repo:undo" => self.act(tab, Action::Undo),
             "repo:redo" => self.act(tab, Action::Redo),
             "repo:focusCommit" => self.focus_commit_summary(tab),

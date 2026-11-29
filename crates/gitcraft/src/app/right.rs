@@ -23,6 +23,7 @@ pub struct WorkUi {
     pub options_open: bool,
     pub unstaged_closed: bool,
     pub staged_closed: bool,
+    file_filter: String,
     pub stash_message: String,
     pub skip_hooks: Option<bool>,
     pub sign_off: bool,
@@ -64,6 +65,24 @@ pub fn working_changes(s: &WorkStatus) -> (usize, usize, usize, usize) {
     let added = files.values().filter(|f| f.status == 'A' || f.status == '?').count();
     let deleted = files.values().filter(|f| f.status == 'D').count();
     (total, added, deleted, total - added - deleted)
+}
+
+fn discard_summary(status: &WorkStatus) -> String {
+    let untracked = status.unstaged.iter().filter(|f| f.status == '?').count();
+    let staged = status.staged.len();
+    let unstaged = status.unstaged.len() - untracked;
+    let (total, ..) = working_changes(status);
+    let overlap = if total < staged + unstaged + untracked {
+        "\nA file with staged and unstaged changes appears in both counts."
+    } else {
+        ""
+    };
+    format!("{total} file{} affected\n\nStaged  {staged}\nUnstaged  {unstaged}\nUntracked  {untracked}{overlap}\n\nUse Undo or the discard backup in Actions to recover the files.", if total == 1 { "" } else { "s" })
+}
+
+fn file_matches(file: &FileChange, search: &str) -> bool {
+    search.is_empty() || file.path.to_lowercase().contains(search)
+        || file.original_path.as_ref().is_some_and(|path| path.to_lowercase().contains(search))
 }
 
 /// Add Co-authored-by trailers for each `Name <email>` in the comma-separated list.
@@ -165,17 +184,19 @@ impl App {
             let mut right = rect.right() - 8.0;
             let mut button_hit = false;
             if let Some((label, kind)) = rows.button
-                && ui.rect_contains_pointer(rect)
+                && (ui.rect_contains_pointer(rect) || rows.active == Some(f.path.as_str()))
             {
                 let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.0), c.fg);
                 let bw = galley.size().x + 12.0;
-                let br = Rect::from_min_size(pos2(right - bw, rect.center().y - 10.0), vec2(bw, 20.0));
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br));
-                if widgets::button(&mut child, kind, None, label, 20.0, true).clicked() {
-                    button_hit = true;
-                    *event = Some(FileEvent::Button(f.clone()));
+                if right - bw - x >= 46.0 {
+                    let br = Rect::from_min_size(pos2(right - bw, rect.center().y - 10.0), vec2(bw, 20.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br));
+                    if widgets::button(&mut child, kind, None, label, 20.0, true).clicked() {
+                        button_hit = true;
+                        *event = Some(FileEvent::Button(f.clone()));
+                    }
+                    right -= bw + 6.0;
                 }
-                right -= bw + 6.0;
             }
             let g = widgets::fit(ui, label, FontId::proportional(12.5), c.white(0.85), right - x - 20.0);
             ui.painter().galley(pos2(x + 20.0, rect.center().y - g.size().y / 2.0), g, c.fg);
@@ -394,6 +415,18 @@ impl App {
         }
     }
 
+    pub(super) fn confirm_discard_all(&mut self, tab: u64) {
+        let Some(view) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
+        let status = &view.data.status;
+        if status.conflicted {
+            self.toast(false, "Resolve the conflicts or abort the operation before discarding changes.");
+        } else if !status.staged.is_empty() || !status.unstaged.is_empty() {
+            let head = if matches!(view.data.head_sha.len(), 40 | 64) { view.data.head_sha.clone() } else { String::new() };
+            let branch = view.data.head_branch.as_ref().map_or_else(String::new, |name| format!("refs/heads/{name}"));
+            self.confirm_act(tab, "Discard all changes?", &discard_summary(status), "Discard All", Action::DiscardReviewed { head, branch, status: status.clone() });
+        }
+    }
+
     fn work_panel(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, later: &mut Vec<Later>) {
         let c = p();
         let v = r.view.as_ref().expect("view");
@@ -402,8 +435,9 @@ impl App {
         let mut draft_changed = false;
         let status = &v.data.status;
         let conflicted: Vec<&FileChange> = status.unstaged.iter().filter(|f| f.status == 'U').collect();
-        let unstaged: Vec<FileChange> = status.unstaged.iter().filter(|f| f.status != 'U').cloned().collect();
-        let staged = status.staged.clone();
+        let mut unstaged: Vec<FileChange> = status.unstaged.iter().filter(|f| f.status != 'U').cloned().collect();
+        let mut staged = status.staged.clone();
+        let (unstaged_count, staged_count) = (unstaged.len(), staged.len());
         let (total, ..) = working_changes(status);
         let merging = v.data.state_note.as_deref() == Some("merging");
         let (cur, inc) = v.data.conflict_labels.clone().unwrap_or_else(|| (v.data.head_branch.clone().unwrap_or_else(|| "HEAD".into()), "incoming".into()));
@@ -433,7 +467,7 @@ impl App {
             ui.painter().rect(rect, CornerRadius::same(3), if resp.hovered() { BAD.gamma_multiply(0.15) } else { egui::Color32::TRANSPARENT }, Stroke::new(1.0, BAD.gamma_multiply(fade)), StrokeKind::Inside);
             icons::paint(ui, rect, Icon::Trash2, 12.0, REMOVED.gamma_multiply(fade));
             if resp.tip("Discard all changes").clicked() {
-                later.push(Box::new(move |app| app.confirm_act(tab, "Discard all changes?", "All uncommitted changes will be discarded. You can bring them back with Undo.", "Discard All", Action::DiscardAll)));
+                later.push(Box::new(move |app| app.confirm_discard_all(tab)));
             }
             let right_w = 26.0;
             let mid = ui.available_width() - right_w - 8.0;
@@ -550,8 +584,27 @@ impl App {
                     }
                 });
             }
-            let resp = widgets::section_head(ui, !wu.unstaged_closed, FILE_SECTION_HEIGHT, &format!("Unstaged Files ({})", unstaged.len()), |ui| {
-                if !unstaged.is_empty() && widgets::small(ui, Kind::Success, "Stage All Changes").tip(format!("{}+Shift+S", super::menu::MOD)).clicked() {
+            if total > 1 || !wu.file_filter.is_empty() {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut wu.file_filter).hint_text("Filter changed files").desired_width((ui.available_width() - 52.0).max(30.0)));
+                        if !wu.file_filter.is_empty() && widgets::link(ui, "Clear", 12.0).clicked() {
+                            wu.file_filter.clear();
+                        }
+                    });
+                });
+            }
+            let search = wu.file_filter.trim().to_lowercase();
+            let filtered = !search.is_empty();
+            if filtered {
+                unstaged.retain(|f| file_matches(f, &search));
+                staged.retain(|f| file_matches(f, &search));
+            }
+            let title = |label: &str, shown, count| if filtered { format!("{label} ({shown} of {count})") } else { format!("{label} ({count})") };
+            let compact = ui.available_width() < 290.0;
+            let resp = widgets::section_head(ui, !wu.unstaged_closed, FILE_SECTION_HEIGHT, &title("Unstaged Files", unstaged.len(), unstaged_count), |ui| {
+                let tip = if filtered { "Stage all changes, including files hidden by the filter".into() } else { format!("{}+Shift+S", super::menu::MOD) };
+                if unstaged_count > 0 && widgets::small(ui, Kind::Success, if compact { "Stage All" } else { "Stage All Changes" }).tip(tip).clicked() {
                     later.push(Box::new(move |app| app.act_quiet(tab, Action::StageAll, true)));
                 }
             });
@@ -562,7 +615,7 @@ impl App {
                 if unstaged.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
-                        ui.label(egui::RichText::new(if total == 0 { "Working directory clean" } else { "No unstaged changes" }).size(12.0).color(c.fg3));
+                        ui.label(egui::RichText::new(if filtered && unstaged_count > 0 { "No unstaged files match the filter" } else if total == 0 { "Working directory clean" } else { "No unstaged changes" }).size(12.0).color(c.fg3));
                     });
                     ui.add_space(8.0);
                 }
@@ -571,8 +624,9 @@ impl App {
                     events.push((false, e));
                 }
             }
-            let resp = widgets::section_head(ui, !wu.staged_closed, FILE_SECTION_HEIGHT, &format!("Staged Files ({})", staged.len()), |ui| {
-                if !staged.is_empty() && widgets::small(ui, Kind::Danger, "Unstage All Changes").tip(format!("{}+Shift+U", super::menu::MOD)).clicked() {
+            let resp = widgets::section_head(ui, !wu.staged_closed, FILE_SECTION_HEIGHT, &title("Staged Files", staged.len(), staged_count), |ui| {
+                let tip = if filtered { "Unstage all changes, including files hidden by the filter".into() } else { format!("{}+Shift+U", super::menu::MOD) };
+                if staged_count > 0 && widgets::small(ui, Kind::Danger, if compact { "Unstage All" } else { "Unstage All Changes" }).tip(tip).clicked() {
                     later.push(Box::new(move |app| app.act_quiet(tab, Action::UnstageAll, true)));
                 }
             });
@@ -584,6 +638,11 @@ impl App {
                 if let Some(e) = self.file_list(ui, ui.scope_id().with("staged"), FileRows { files: &staged, active: active_staged.as_deref(), button: Some(("Unstage File", Kind::Danger)) }, &mut wu.closed, &menu, later) {
                     events.push((true, e));
                 }
+            } else if !wu.staged_closed && filtered && staged_count > 0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("No staged files match the filter").size(12.0).color(c.fg3));
+                });
             }
         });
         for (is_staged, e) in events {
@@ -807,16 +866,18 @@ impl App {
                 }
             }
             let (label, enabled) = match wu.tab {
+                _ if r.running.is_some() => ("Waiting for Git".to_owned(), false),
                 WorkTab::Patch if total == 0 => ("No Changes for a Patch".to_owned(), false),
                 WorkTab::Patch => (format!("Save {total} File Change{} as a Patch", if total == 1 { "" } else { "s" }), true),
                 WorkTab::Stash if total == 0 => ("No Changes to Stash".to_owned(), false),
                 WorkTab::Stash => (format!("Stash Changes to {total} File{}", if total == 1 { "" } else { "s" }), true),
                 _ if !conflicted.is_empty() => (format!("Resolve {} Conflict{} to Commit", conflicted.len(), if conflicted.len() == 1 { "" } else { "s" }), false),
                 _ if merging && !draft.summary.trim().is_empty() => ("Commit and Merge".to_owned(), true),
-                _ if staged.is_empty() && !draft.amend => ("Stage Changes to Commit".to_owned(), false),
+                _ if total == 0 && !draft.amend => ("No Changes to Commit".to_owned(), false),
+                _ if staged_count == 0 && !draft.amend => ("Stage Files to Commit".to_owned(), false),
                 _ if draft.summary.trim().is_empty() => ("Type a Message to Commit".to_owned(), false),
                 _ if draft.amend => (format!("Amend Previous Commit{}", if push { " and Push" } else { "" }), true),
-                _ => (format!("Commit Changes to {} File{}{}", staged.len(), if staged.len() == 1 { "" } else { "s" }, if push { " and Push" } else { "" }), true),
+                _ => (format!("Commit Changes to {staged_count} File{}{}", if staged_count == 1 { "" } else { "s" }, if push { " and Push" } else { "" }), true),
             };
             let w = ui.available_width();
             let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -826,7 +887,8 @@ impl App {
                 (GOOD.gamma_multiply(0.1), GOOD.gamma_multiply(0.25), c.white(0.45))
             };
             ui.painter().rect(rect, CornerRadius::same(3), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
-            let g = ui.painter().layout_no_wrap(label, super::fonts::semibold(13.5), ink);
+            let resp = resp.tip(&label);
+            let g = widgets::fit(ui, &label, super::fonts::semibold(13.5), ink, (w - 36.0).max(0.0));
             let x0 = rect.center().x - (g.size().x + 23.0) / 2.0;
             icons::paint(ui, Rect::from_min_size(pos2(x0, rect.center().y - 7.5), Vec2::splat(15.0)), Icon::GitCommitHorizontal, 15.0, ink);
             ui.painter().galley(pos2(x0 + 23.0, rect.center().y - g.size().y / 2.0), g, ink);
@@ -1354,6 +1416,23 @@ fn m_counter() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discard_summary_distinguishes_unique_files_from_overlapping_changes() {
+        let file = |path: &str, status| super::FileChange { path: path.into(), original_path: None, status };
+        let changes = super::WorkStatus { staged: vec![file("both", 'M')], unstaged: vec![file("both", 'M'), file("new", '?')], conflicted: false };
+        let summary = super::discard_summary(&changes);
+        assert!(summary.starts_with("2 files affected"));
+        assert!(summary.contains("Staged  1\nUnstaged  1\nUntracked  1"));
+        assert!(summary.contains("both counts"));
+    }
+
+    #[test]
+    fn changed_file_search_matches_both_paths_of_a_rename() {
+        let file = super::FileChange { path: "Docs/New.md".into(), original_path: Some("archive/OLD.md".into()), status: 'R' };
+        assert!(super::file_matches(&file, "docs/"));
+        assert!(super::file_matches(&file, "old.md"));
+        assert!(!super::file_matches(&file, "missing"));
+    }
     use super::*;
 
     #[test]

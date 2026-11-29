@@ -347,7 +347,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::StashPop { .. } => "Pop stash",
         Action::StashApply { .. } => "Apply stash",
         Action::StashBranch { .. } => "Create branch from stash",
-        Action::Discard { .. } | Action::DiscardAll => "Discard changes",
+        Action::Discard { .. } | Action::DiscardAll | Action::DiscardReviewed { .. } => "Discard changes",
         Action::DeleteWorkingFile { .. } => "Delete file",
         _ => "Git operation",
     }
