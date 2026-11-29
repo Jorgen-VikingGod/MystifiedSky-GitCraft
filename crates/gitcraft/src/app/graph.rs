@@ -687,11 +687,11 @@ impl App {
         let cols = presentation.columns;
         let show_worktree_wip = self.settings.flag("worktreeWipInGraph", true) && v.data.worktrees.len() > 1;
         // The branch being dragged follows the pointer.
-        if let Some(dragged) = egui::DragAndDrop::payload::<GitRef>(ui.ctx())
+        if let Some(dragged) = egui::DragAndDrop::payload::<BranchDrag>(ui.ctx())
             && let Some(at) = ui.ctx().pointer_latest_pos()
         {
             let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("dragged_ref")));
-            let g = layer.layout_no_wrap(dragged.name.clone(), FontId::proportional(12.5), c.white(1.0));
+            let g = layer.layout_no_wrap(dragged.name().to_owned(), FontId::proportional(12.5), c.white(1.0));
             let r = Rect::from_min_size(at + vec2(14.0, 6.0), g.size() + vec2(14.0, 6.0));
             layer.rect_filled(r, CornerRadius::same(3), ACCENT.gamma_multiply(0.85));
             layer.galley(r.min + vec2(7.0, 3.0), g, c.white(1.0));
@@ -1368,7 +1368,7 @@ impl App {
                             let screen = ui.ctx().content_rect();
                             let w = (widest + 16.0).max(end_x - label_rect.left()).min(320.0).min(screen.width() - 16.0);
                             let desired = shown as f32 * INNER;
-                            let dragging = egui::DragAndDrop::has_payload_of_type::<GitRef>(ui.ctx());
+                            let dragging = egui::DragAndDrop::has_payload_of_type::<BranchDrag>(ui.ctx());
                             // Keep the overflow button reachable while hovering the main label.
                             // During a drag use the original anchor so stationary drops still work.
                             let bottom_anchor = if dragging { label_rect.top() } else { label_rect.bottom() };

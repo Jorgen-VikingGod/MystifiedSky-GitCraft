@@ -147,6 +147,10 @@ impl BranchDrag {
         Self { tab, reference: reference.clone() }
     }
 
+    pub(super) fn name(&self) -> &str {
+        &self.reference.name
+    }
+
     pub(super) fn accepts(&self, tab: u64, target: &GitRef) -> bool {
         self.tab == tab && self.reference.full != target.full && target.kind != RefKind::Tag
     }
