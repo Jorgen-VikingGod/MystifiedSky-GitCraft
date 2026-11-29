@@ -564,36 +564,40 @@ impl App {
             entries.push(item(format!("{}Lazy Load Commits in Graph", if lazy { "✓ " } else { "   " }), move |app| app.settings.set("lazyLoad", !lazy)));
             ctxmenu::show(ui, entries, later);
         });
-        let desc = Rect::from_min_size(pos2(tx - 22.0, head_rect.top()), vec2(22.0, HEADER));
-        tx -= 22.0;
-        let desc_resp = ui.interact(desc, ui.scope_id().with("desc_toggle"), Sense::click()).tip("Show commit description in graph");
-        icons::paint(ui, desc, Icon::MessageSquare, 13.0, if cols.description || desc_resp.hovered() { c.white(1.0) } else { c.white(0.5) });
-        if desc_resp.clicked() {
-            later.push(Box::new(move |app| {
-                let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
-                cols.description = !cols.description;
-                app.settings.set("columns", cols);
-            }));
+        if tx - 22.0 >= msg_left + 4.0 {
+            let desc = Rect::from_min_size(pos2(tx - 22.0, head_rect.top()), vec2(22.0, HEADER));
+            tx -= 22.0;
+            let desc_resp = ui.interact(desc, ui.scope_id().with("desc_toggle"), Sense::click()).tip("Show commit description in graph");
+            icons::paint(ui, desc, Icon::MessageSquare, 13.0, if cols.description || desc_resp.hovered() { c.white(1.0) } else { c.white(0.5) });
+            if desc_resp.clicked() {
+                later.push(Box::new(move |app| {
+                    let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
+                    cols.description = !cols.description;
+                    app.settings.set("columns", cols);
+                }));
+            }
         }
         let hidden_refs: Vec<&GitRef> = v.data.refs.iter().filter(|r| hidden.contains(&r.full)).collect();
         if !hidden_refs.is_empty() {
             let label = format!("{}", hidden_refs.len());
             let w = 30.0 + label.len() as f32 * 6.0;
-            let eye = Rect::from_min_size(pos2(tx - w, head_rect.top()), vec2(w, HEADER));
-            let eye_resp = ui.interact(eye, ui.scope_id().with("hidden_menu"), Sense::click()).tip("Hidden Branches / Tags");
-            let ink = if eye_resp.hovered() { c.white(1.0) } else { WARN };
-            icons::paint(ui, Rect::from_min_size(pos2(eye.left() + 4.0, eye.center().y - 6.5), Vec2::splat(13.0)), Icon::EyeOff, 13.0, ink);
-            ui.painter().text(pos2(eye.left() + 21.0, eye.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), ink);
-            egui::Popup::menu(&eye_resp).show(|ui| {
-                let mut entries = vec![Entry::Heading("Hidden Branches / Tags".into())];
-                for h in &hidden_refs {
-                    let full = h.full.clone();
-                    entries.push(item(format!("Show {}", h.name), move |app| app.toggle_ref_list(tab, "hidden", &full)));
-                }
-                entries.push(Entry::Separator);
-                entries.push(item("Show all", move |app| app.clear_list(tab, "hidden")));
-                ctxmenu::show(ui, entries, later);
-            });
+            if tx - w >= msg_left + 4.0 {
+                let eye = Rect::from_min_size(pos2(tx - w, head_rect.top()), vec2(w, HEADER));
+                let eye_resp = ui.interact(eye, ui.scope_id().with("hidden_menu"), Sense::click()).tip("Hidden Branches / Tags");
+                let ink = if eye_resp.hovered() { c.white(1.0) } else { WARN };
+                icons::paint(ui, Rect::from_min_size(pos2(eye.left() + 4.0, eye.center().y - 6.5), Vec2::splat(13.0)), Icon::EyeOff, 13.0, ink);
+                ui.painter().text(pos2(eye.left() + 21.0, eye.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), ink);
+                egui::Popup::menu(&eye_resp).show(|ui| {
+                    let mut entries = vec![Entry::Heading("Hidden Branches / Tags".into())];
+                    for h in &hidden_refs {
+                        let full = h.full.clone();
+                        entries.push(item(format!("Show {}", h.name), move |app| app.toggle_ref_list(tab, "hidden", &full)));
+                    }
+                    entries.push(Entry::Separator);
+                    entries.push(item("Show all", move |app| app.clear_list(tab, "hidden")));
+                    ctxmenu::show(ui, entries, later);
+                });
+            }
         }
         handle(ui, Col::Message, x, lay.msg);
         for (col, w) in &lay.extras {
@@ -819,6 +823,10 @@ impl App {
                     let text_w = ui.painter().layout_no_wrap(text.clone(), font.clone(), c.fg).size().x;
                     let room = (lay.msg - SUMMARY_MARGIN - m::WIP_BOX_STATS_SPACE as f32).max(100.0);
                     let box_w = (text_w + 35.0).clamp(100.0, room);
+                    // Keep the whole input and its counts in the scrollable extent, even when
+                    // the message column is narrower than the WIP controls.
+                    let wip_w = 3.0 + box_w + 10.0 + m::WIP_BOX_STATS_SPACE as f32;
+                    ui.allocate_rect(Rect::from_min_size(pos2(left, rect.top()), vec2(wip_w, ROW)), Sense::hover());
                     let box_rect = Rect::from_min_size(pos2(left + 3.0, rect.center().y - 11.0), vec2(box_w, 22.0));
                     let id = ui.scope_id().with(("wip_input", tab));
                     let focused = ui.memory(|mem| mem.has_focus(id));
@@ -1169,6 +1177,7 @@ impl App {
             if lay.graph > 0.0 {
                 let zone = Rect::from_min_max(pos2(origin.x + lay.refs, origin.y + viewport.top()), pos2(origin.x + lay.refs + lay.graph, origin.y + viewport.bottom()));
                 let gp = painter.with_clip_rect(zone.intersect(ui.clip_rect()));
+                let visible = gp.clip_rect().expand(2.0);
                 let mut pts: Vec<Pos2> = Vec::new();
                 let lx = |l: usize| origin.x + lanes_x(l, lay.refs);
                 let (graph_left, graph_right) = (origin.x + lay.refs, origin.x + lay.refs + lay.graph);
@@ -1203,6 +1212,8 @@ impl App {
                     let _ = dim;
                     // A stash's line to its commit is dashed.
                     let line = |pts: &[Pos2], stroke: Stroke, dashed: bool| {
+                        let (a, b) = (pts[0].x, pts[pts.len() - 1].x);
+                        if a.max(b) < visible.left() || a.min(b) > visible.right() { return; }
                         if dashed { gp.extend(egui::Shape::dashed_line(pts, stroke, 3.0, 3.0)) } else { gp.add(egui::Shape::line(pts.to_vec(), stroke)); }
                     };
                     // Lanes enter the row where the row above drew them and leave where this
