@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Open **Customize sidebar sections** beside the branch count. Move Remote above Local, hide Patches and Issues, and verify the layout is saved for the current profile. Focus Worktrees and restore the section view. A predicted conflict still exposes the Teams section when hidden. Reset to Default restores the original order.
+
 - Open Local and Remote in a repository with enough branches to scroll. Use the focus button on the Local header and scroll its branch list. Keep the other section headers in view, switch focus to Remote, and exit focus to confirm the original expanded sections and scroll position return.
 
 - Create two local branches with different committed edits to the same line. Set the other branch as a base in the repository conflict-prevention preferences. Open **Teams**, check the merge target and time, and select the predicted conflict. Confirm the preview compares the two committed versions while the checked-out branch, index, and working file stay unchanged.
