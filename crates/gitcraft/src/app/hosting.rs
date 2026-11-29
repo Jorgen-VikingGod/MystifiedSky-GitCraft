@@ -64,6 +64,14 @@ impl OpenPrCache {
             Self::Cached { list, .. } => list.as_ref(),
         }
     }
+
+    fn expire(self) -> Option<Self> {
+        let list = match self {
+            Self::Loading { previous, .. } => previous,
+            Self::Cached { list, .. } => list,
+        }?;
+        Some(Self::Cached { until: Instant::now(), list: Some(list) })
+    }
 }
 
 #[derive(Default)]
@@ -89,7 +97,21 @@ const OPEN_PR_RETRY: Duration = Duration::from_secs(30);
 struct OpenPrQueryResult {
     until: Instant,
     items: Option<Arc<[OpenPr]>>,
-    cursor: Option<String>,
+    cursor: Option<OpenPrCursor>,
+    resume_failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OpenPrCursor {
+    next: String,
+    visited: std::collections::HashSet<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpenPrNext {
+    Complete,
+    Resume(OpenPrCursor),
+    Restart,
 }
 
 type OpenPrSlot = Arc<Mutex<Option<OpenPrQueryResult>>>;
@@ -107,7 +129,7 @@ pub(super) struct OpenPrQueries {
 }
 
 impl OpenPrQueries {
-    fn read(&self, key: &str, request: u64, fetch: impl FnOnce(Option<&str>) -> Option<(Vec<OpenPr>, Option<String>)>) -> Option<OpenPrQueryResult> {
+    fn read(&self, key: &str, request: u64, fetch: impl FnOnce(Option<&OpenPrCursor>) -> Option<(Vec<OpenPr>, OpenPrNext)>) -> Option<OpenPrQueryResult> {
         let slot = {
             let mut queries = self.queries.lock().unwrap_or_else(|err| err.into_inner());
             if !queries.is_current(request, Some(key)) { return None; }
@@ -124,9 +146,10 @@ impl OpenPrQueries {
         if let Some(cached) = slot.as_ref().filter(|cached| cached.until > Instant::now()) {
             return Some(cached.clone());
         }
-        let previous_cursor = slot.as_ref().and_then(|previous| previous.cursor.as_deref());
+        let previous_cursor = slot.as_ref().and_then(|previous| previous.cursor.as_ref());
+        let mut resume_failed = false;
         let (items, cursor, complete) = match fetch(previous_cursor) {
-            Some((page, cursor)) => {
+            Some((page, next)) => {
                 let mut items = if previous_cursor.is_some() {
                     slot.as_ref().and_then(|previous| previous.items.as_ref()).map_or_else(Vec::new, |items| items.to_vec())
                 } else {
@@ -134,15 +157,29 @@ impl OpenPrQueries {
                 };
                 let mut seen: std::collections::HashSet<_> = items.iter().map(|pr| pr.number).collect();
                 items.extend(page.into_iter().filter(|pr| seen.insert(pr.number)));
-                let complete = cursor.is_none();
+                let complete = next == OpenPrNext::Complete;
+                let cursor = match next {
+                    OpenPrNext::Resume(cursor) => Some(cursor),
+                    _ => None,
+                };
                 (Some(items.into()), cursor, complete)
             }
-            None => (slot.as_ref().and_then(|previous| previous.items.clone()), previous_cursor.map(str::to_owned), false),
+            None => {
+                // Give a transient continuation failure one retry. A persistently
+                // unusable cursor must eventually yield to a fresh scan.
+                resume_failed = previous_cursor.is_some() && !slot.as_ref().is_some_and(|previous| previous.resume_failed);
+                let cursor = previous_cursor.filter(|_| resume_failed).cloned();
+                (slot.as_ref().and_then(|previous| previous.items.clone()), cursor, false)
+            }
         };
         let until = Instant::now() + if complete { OPEN_PR_REFRESH } else { OPEN_PR_RETRY };
-        let resolved = OpenPrQueryResult { until, items, cursor };
+        let resolved = OpenPrQueryResult { until, items, cursor, resume_failed };
         *slot = Some(resolved.clone());
         Some(resolved)
+    }
+
+    fn has_queries(&self) -> bool {
+        !self.queries.lock().unwrap_or_else(|err| err.into_inner()).slots.is_empty()
     }
 
     fn invalidate(&self, key: Option<&str>) {
@@ -175,26 +212,30 @@ impl OpenPrQueryCache {
 }
 
 fn open_pr_pages(
-    start: Option<&str>,
+    start: Option<&OpenPrCursor>,
     mut page: impl FnMut(Option<&str>) -> Result<gitcraft_core::pagination::Page<Vec<hosting::PullRequest>>, String>,
-) -> Option<(Vec<hosting::PullRequest>, Option<String>)> {
-    let mut cursor = start.map(str::to_owned);
+) -> Option<(Vec<hosting::PullRequest>, OpenPrNext)> {
+    let mut cursor = start.map(|cursor| cursor.next.clone());
     let mut items = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut seen_cursors = std::collections::HashSet::new();
+    let mut visited = start.map_or_else(Default::default, |cursor| cursor.visited.clone());
     for index in 0..OPEN_PR_PAGES {
-        seen_cursors.insert(cursor.clone());
         match page(cursor.as_deref()) {
             Ok(page) => {
+                visited.extend(cursor.take());
                 items.extend(page.items.into_iter().filter(|pr| seen.insert(pr.number)));
-                if page.cursor.is_none() || seen_cursors.contains(&page.cursor) { return Some((items, None)); }
-                cursor = page.cursor;
+                let Some(next) = page.cursor else { return Some((items, OpenPrNext::Complete)); };
+                if visited.contains(&next) { return Some((items, OpenPrNext::Restart)); }
+                cursor = Some(next);
+            }
+            Err(error) if cursor.is_some() && matches!(error.split_once(':').map(|(status, _)| status), Some("400" | "404" | "410" | "422")) => {
+                return Some((items, OpenPrNext::Restart));
             }
             Err(_) if index == 0 => return None,
-            Err(_) => return Some((items, cursor)),
+            Err(_) => return Some((items, OpenPrNext::Resume(OpenPrCursor { next: cursor?, visited }))),
         }
     }
-    Some((items, cursor))
+    Some((items, OpenPrNext::Resume(OpenPrCursor { next: cursor?, visited })))
 }
 
 fn open_pr_query_key(remote: &RemoteRepo) -> String {
@@ -312,7 +353,7 @@ pub struct Launchpad {
     provider: String,
     role: String,
     workspace: String,
-    workspace_remotes: Option<Loaded<Vec<RemoteRepo>>>,
+    workspace_remotes: Option<Loaded<WorkspaceRemotes>>,
     workspace_request: u64,
     opening_pr: Option<u64>,
     pub(super) show_local_work: bool,
@@ -322,6 +363,11 @@ pub struct Launchpad {
     density: LaunchpadDensity,
     selected_view: Option<String>,
     show_snoozed: bool,
+}
+
+struct WorkspaceRemotes {
+    remotes: Vec<RemoteRepo>,
+    errors: Vec<String>,
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -917,7 +963,7 @@ impl App {
             return;
         }
         let previous = match h.open.take() {
-            Some(OpenPrCache::Loading { previous, .. }) => previous.filter(|list| query.is_none_or(|query| list.query == query)),
+            Some(OpenPrCache::Loading { previous, .. }) => previous.filter(|list| query.is_some_and(|query| list.query == query)),
             _ => None,
         };
         h.open = Some(if current_query {
@@ -928,28 +974,36 @@ impl App {
     }
 
     pub(super) fn invalidate_open_prs(&mut self, tab: u64) {
-        let Some(hosted) = self.hosted.get_mut(&tab) else { return };
-        let Some(cache) = hosted.open.take() else { return };
-        let query = cache.list().map(|list| list.query.clone()).or_else(|| {
-            let Some(Loaded::Ready(Some(remote))) = &hosted.remote else { return None; };
-            Some(format!("{}\0{}\0{}", remote["service"].as_str()?, remote["host"].as_str()?, remote["path"].as_str()?))
+        let query = self.hosted.get(&tab).and_then(|hosted| {
+            hosted.open.as_ref().and_then(OpenPrCache::list).map(|list| list.query.clone()).or_else(|| {
+                let Some(Loaded::Ready(Some(remote))) = &hosted.remote else { return None; };
+                Some(format!("{}\0{}\0{}", remote["service"].as_str()?, remote["host"].as_str()?, remote["path"].as_str()?))
+            })
         });
-        let expire = |cache| match cache {
-            OpenPrCache::Loading { previous: list, .. } | OpenPrCache::Cached { list, .. } => {
-                list.map(|list| OpenPrCache::Cached { until: Instant::now(), list: Some(list) })
-            }
-        };
-        hosted.open = expire(cache);
-        let query = query.or_else(|| {
-            let path = &self.repo(tab)?.path;
-            gitcraft_core::session::try_remote_of(path, &self.gitlab()).ok().flatten().as_ref().map(open_pr_query_key)
-        });
+        if let Some(hosted) = self.hosted.get_mut(&tab) {
+            hosted.open = hosted.open.take().and_then(OpenPrCache::expire);
+        }
         if let Some(query) = query {
-            self.open_pr_queries.invalidate(Some(&query));
-            for hosted in self.hosted.values_mut() {
-                if hosted.open.as_ref().and_then(OpenPrCache::list).is_some_and(|list| list.query == query) {
-                    hosted.open = hosted.open.take().and_then(expire);
-                }
+            self.invalidate_open_pr_query(&query);
+        } else if self.open_pr_queries.has_queries() || self.hosted.values().any(|hosted| hosted.open.is_some()) {
+            let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return; };
+            let gitlab = self.gitlab();
+            self.spawn(move || {
+                let remote = gitcraft_core::session::try_remote_of(&path, &gitlab).ok().flatten();
+                super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if let Some(remote) = remote {
+                        app.invalidate_open_pr_query(&open_pr_query_key(&remote));
+                    }
+                }))
+            });
+        }
+    }
+
+    fn invalidate_open_pr_query(&mut self, query: &str) {
+        self.open_pr_queries.invalidate(Some(query));
+        for hosted in self.hosted.values_mut() {
+            if hosted.open.as_ref().and_then(OpenPrCache::list).is_some_and(|list| list.query == query) {
+                hosted.open = hosted.open.take().and_then(OpenPrCache::expire);
             }
         }
     }
@@ -2443,16 +2497,24 @@ impl App {
         let generation = self.launchpad_generation;
         let gitlab = self.gitlab();
         self.spawn(move || {
-            let remotes = paths.iter().map(|path| gitcraft_core::session::try_remote_of(path, &gitlab))
-                .collect::<Result<Vec<_>, _>>().map(|remotes| remotes.into_iter().flatten().collect());
+            let mut result = WorkspaceRemotes { remotes: Vec::new(), errors: Vec::new() };
+            for path in &paths {
+                match gitcraft_core::session::try_remote_of(path, &gitlab) {
+                    Ok(Some(remote)) => result.remotes.push(remote),
+                    Ok(None) => {}
+                    Err(error) => result.errors.push(format!("{path}: {error}")),
+                }
+            }
+            let state = if !paths.is_empty() && result.errors.len() == paths.len() {
+                Loaded::Failed(result.errors.join("\n"))
+            } else {
+                Loaded::Ready(result)
+            };
             super::Msg::Apply(Box::new(move |app: &mut App| {
                 if app.launchpad_generation == generation && app.launchpad.workspace == workspace
                     && app.launchpad.workspace_request == request
                 {
-                    app.launchpad.workspace_remotes = Some(match remotes {
-                        Ok(remotes) => Loaded::Ready(remotes),
-                        Err(error) => Loaded::Failed(error),
-                    });
+                    app.launchpad.workspace_remotes = Some(state);
                 }
             }))
         });
@@ -2591,7 +2653,7 @@ impl App {
                     let provider = &self.launchpad.provider;
                     let role = &self.launchpad.role;
                     let workspace = match &self.launchpad.workspace_remotes {
-                        Some(Loaded::Ready(remotes)) if !self.launchpad.workspace.is_empty() => Some(remotes.as_slice()),
+                        Some(Loaded::Ready(result)) if !self.launchpad.workspace.is_empty() => Some(result.remotes.as_slice()),
                         _ => None,
                     };
                     let filtered = !needle.is_empty() || !provider.is_empty() || !role.is_empty() || workspace.is_some();
@@ -2601,6 +2663,10 @@ impl App {
                         LaunchpadScope::Issues => issues,
                     };
                     let loaded_total = count(prs.len(), issues.len());
+                    if !self.launchpad.workspace.is_empty() && workspace.is_none() {
+                        prs.clear();
+                        issues.clear();
+                    }
                     if filtered {
                         let matches = |row: &Value| launchpad_matches(row, &needle)
                             && (provider.is_empty() || row["provider"] == provider.as_str())
@@ -2630,7 +2696,12 @@ impl App {
                     }
                     prs.retain(|row| snoozed(row) == self.launchpad.show_snoozed);
                     issues.retain(|row| snoozed(row) == self.launchpad.show_snoozed);
-                    if !self.launchpad.workspace.is_empty() && workspace.is_none() {
+                    if let Some(Loaded::Ready(result)) = &self.launchpad.workspace_remotes
+                        && !self.launchpad.workspace.is_empty() && !result.errors.is_empty()
+                    {
+                        ui.label(egui::RichText::new("Some workspace repositories could not be read. Refresh to retry.").size(12.0).color(super::theme::WARN))
+                            .tip(result.errors.join("\n"));
+                    } else if !self.launchpad.workspace.is_empty() && workspace.is_none() {
                         if let Some(Loaded::Failed(error)) = &self.launchpad.workspace_remotes {
                             ui.label(egui::RichText::new("Could not read this workspace. Refresh to retry.").size(12.0).color(super::theme::WARN)).tip(error);
                         } else {
@@ -2965,8 +3036,12 @@ impl App {
             }
             None => {}
         }
-        if refresh && matches!(self.launchpad.workspace_remotes, Some(Loaded::Failed(_))) {
-            self.launchpad.workspace_remotes = None;
+        if refresh {
+            match &self.launchpad.workspace_remotes {
+                Some(Loaded::Failed(_)) => self.launchpad.workspace_remotes = None,
+                Some(Loaded::Ready(result)) if !result.errors.is_empty() => self.launchpad.workspace_remotes = None,
+                _ => {}
+            }
         }
         self.want_launchpad_workspace(&workspaces);
         if let Some((service, connection)) = retry_provider {
@@ -3382,6 +3457,14 @@ mod review_tests {
         app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: failed, previous });
         app.open_prs_loaded(tab, failed, expires, Some("example/other"), None);
         assert_eq!(app.hosted_mut(tab).open.as_ref().unwrap().list().unwrap().items.len(), 1);
+        let unresolved = super::super::unique_id();
+        let previous = app.hosted_mut(tab).open.take().and_then(|cache| match cache {
+            OpenPrCache::Cached { list, .. } => list,
+            _ => None,
+        });
+        app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: unresolved, previous });
+        app.open_prs_loaded(tab, unresolved, expires, None, None);
+        assert!(app.hosted_mut(tab).open.as_ref().unwrap().list().is_none());
     }
 
     #[test]
@@ -3402,11 +3485,18 @@ mod review_tests {
                 cursor: Some(read.to_string()),
             })
         }).unwrap();
-        assert_eq!(next.as_deref(), Some("4"));
-        assert_eq!(open_pr_pages(next.as_deref(), |cursor| {
+        let OpenPrNext::Resume(next) = next else { panic!("Four pages should leave a continuation"); };
+        assert_eq!(next.next, "4");
+        assert_eq!(open_pr_pages(Some(&next), |cursor| {
             assert_eq!(cursor, Some("4"));
             Ok(gitcraft_core::pagination::Page { items: Vec::new(), cursor: None })
-        }).unwrap().1, None);
+        }).unwrap().1, OpenPrNext::Complete);
+        let expired = open_pr_pages(Some(&next), |_| Err("410: Continuation expired".into())).unwrap();
+        assert_eq!(expired.1, OpenPrNext::Restart);
+        let looping = open_pr_pages(Some(&next), |_| {
+            Ok(gitcraft_core::pagination::Page { items: Vec::new(), cursor: Some("1".into()) })
+        }).unwrap();
+        assert_eq!(looping.1, OpenPrNext::Restart);
         assert_eq!(read, OPEN_PR_PAGES);
         assert_eq!(items.iter().map(|pr| pr.number).collect::<Vec<_>>(), [1, 11, 12, 13, 14]);
         let early = open_pr_pages(None, |cursor| if cursor.is_some() { Err("Unavailable".into()) } else {
@@ -3416,7 +3506,7 @@ mod review_tests {
             })
         }).unwrap();
         assert_eq!(early.0.len(), 1);
-        assert_eq!(early.1.as_deref(), Some("next"));
+        assert!(matches!(early.1, OpenPrNext::Resume(cursor) if cursor.next == "next"));
     }
 
     #[test]
@@ -3426,7 +3516,7 @@ mod review_tests {
         let calls = AtomicUsize::new(0);
         let read = || queries.read("github\0github.com\0owner/repo", super::super::unique_id(), |_| {
             calls.fetch_add(1, Ordering::Relaxed);
-            Some((Vec::new(), None))
+            Some((Vec::new(), OpenPrNext::Complete))
         }).unwrap();
         std::thread::scope(|scope| {
             let linked = scope.spawn(read);

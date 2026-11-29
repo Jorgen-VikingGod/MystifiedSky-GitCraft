@@ -67,6 +67,7 @@ impl DiffCache {
 /// What the open diff shows: the view, the edit in progress, picked lines.
 #[derive(Default)]
 pub struct DiffUi {
+    pub(super) format_preview: Option<u64>,
     pub key: String,
     /// The file this view is of, which a save writes to.
     pub target: Option<DiffTarget>,
@@ -447,8 +448,10 @@ impl App {
     fn choose_file_format(&mut self, tab: u64, text: String, token: String) {
         use super::dialogs::{Dialog, Field, FieldKind};
         use gitcraft_core::files::{LineEnding, SaveFormat};
-        let Some(repo) = self.repo(tab) else { return };
+        let Some(repo) = self.repo_mut(tab) else { return };
         let Some(target) = &repo.diff_ui.target else { return };
+        let request = super::unique_id();
+        repo.diff_ui.format_preview = Some(request);
         let (path, file, editor, edits) = (repo.path.clone(), target.file.clone(), repo.diff_ui.editor, repo.diff_ui.edits);
         let fields = vec![
             Field::new("encoding", "Encoding", FieldKind::Select(vec![
@@ -477,6 +480,7 @@ impl App {
                     let is_current = move |app: &App| app.active == tab && app.repo(tab).is_some_and(|repo| {
                         let diff = &repo.diff_ui;
                         diff.editing && !diff.saving && diff.editor == editor && diff.edits == edits
+                            && diff.format_preview == Some(request)
                             && diff.token.as_deref() == Some(token.as_str())
                             && repo.ui.diff.as_ref().is_some_and(|target| target.file == current_file)
                     });

@@ -144,6 +144,7 @@ pub struct RepoData {
     pub bisect: Option<BisectProgress>,
     pub state_note: Option<String>, // "merging", "rebasing" ...
     pub merge_head: Option<String>,
+    pub abort_token: Option<String>,
     /// More commits exist beyond the ones loaded (lazy loading in the graph).
     pub has_more: bool,
     /// Message git prepared for a merge commit (MERGE_MSG), to prefill the commit box.
@@ -175,6 +176,49 @@ pub(crate) fn read_merge_head(git_dir: &Path) -> Option<String> {
     let contents = std::fs::read_to_string(git_dir.join("MERGE_HEAD")).ok()?;
     let contents = contents.trim_end();
     (!contents.is_empty()).then(|| contents.to_owned())
+}
+
+/// Snapshot of the Git state shown in an abort confirmation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AbortGuard {
+    pub head: String,
+    pub token: String,
+}
+
+pub(crate) fn read_abort_token(git_dir: &Path, operation: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let paths: &[&str] = match operation {
+        "rebasing" if git_dir.join("rebase-merge").is_dir() => &[
+            "rebase-merge/head-name", "rebase-merge/orig-head", "rebase-merge/onto",
+            "rebase-merge/stopped-sha", "rebase-merge/msgnum", "rebase-merge/git-rebase-todo",
+        ],
+        "rebasing" | "applying-mailbox" => &[
+            "rebase-apply/next", "rebase-apply/last", "rebase-apply/orig-head",
+            "rebase-apply/onto", "rebase-apply/original-commit", "rebase-apply/abort-safety",
+        ],
+        "cherry-picking" => &["CHERRY_PICK_HEAD", "sequencer/head", "sequencer/todo"],
+        "reverting" => &["REVERT_HEAD", "sequencer/head", "sequencer/todo"],
+        _ => return None,
+    };
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    operation.hash(&mut hash);
+    let mut found = false;
+    for name in paths {
+        let path = git_dir.join(name);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        found = true;
+        name.hash(&mut hash);
+        metadata.len().hash(&mut hash);
+        metadata.modified().ok().hash(&mut hash);
+        if metadata.len() <= 64 * 1024 {
+            std::fs::read(path).ok()?.hash(&mut hash);
+        }
+    }
+    found.then(|| format!("{:016x}", hash.finish()))
 }
 
 pub fn bisect_progress(gitdir: &Path) -> Option<BisectProgress> {
@@ -823,6 +867,8 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
     if d.state_note.as_deref() == Some("merging") {
         d.merge_head = read_merge_head(&gd);
         d.merge_msg = crate::rewrite::merge_message(dir);
+    } else if let Some(operation) = &d.state_note {
+        d.abort_token = read_abort_token(&gd, operation);
     }
     if d.state_note.is_some() {
         d.conflict_labels = Some(crate::rewrite::conflict_labels(dir));

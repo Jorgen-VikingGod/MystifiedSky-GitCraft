@@ -492,14 +492,18 @@ impl App {
         groups
     }
 
+    fn auto_fetch_interval(&self) -> Duration {
+        let minutes = self.settings.num("autoFetchMin", DEFAULT_AUTO_FETCH_MINUTES).clamp(0.0, 60.0) as u64;
+        Duration::from_secs(minutes * 60)
+    }
+
     /// Fetch each open repository when it first loads and later at its configured interval.
     /// Only one batch runs at a time, and busy repositories keep their original due time.
     fn auto_fetch(&mut self, ctx: &egui::Context) {
-        let minutes = self.settings.num("autoFetchMin", DEFAULT_AUTO_FETCH_MINUTES).clamp(0.0, 60.0) as u64;
-        if minutes == 0 || self.screenshot.is_some() || self.fetching {
+        let every = self.auto_fetch_interval();
+        if every.is_zero() || self.screenshot.is_some() || self.fetching {
             return;
         }
-        let every = std::time::Duration::from_secs(minutes * 60);
         let (paths, next) = self.due_fetches(std::time::Instant::now(), every);
         if let Some(next) = next {
             ctx.request_repaint_after(next);

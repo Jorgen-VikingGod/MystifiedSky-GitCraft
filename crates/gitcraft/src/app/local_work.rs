@@ -145,8 +145,7 @@ impl App {
     pub(super) fn local_work_dashboard(&mut self, ui: &mut Ui) {
         let c = p();
         let now = Instant::now();
-        let minutes = self.settings.num("autoFetchMin", 1.0);
-        let interval = Duration::from_secs_f64(minutes.clamp(0.0, 60.0) * 60.0);
+        let interval = self.auto_fetch_interval();
         self.refresh_local_work(now);
         let mut open = None;
         let mut browse = false;

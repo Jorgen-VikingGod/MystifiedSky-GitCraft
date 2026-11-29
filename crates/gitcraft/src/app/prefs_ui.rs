@@ -241,19 +241,26 @@ fn pull_mode_label(mode: &str) -> &str {
     PULL_MODES.iter().find_map(|(value, label)| (*value == mode).then_some(*label)).unwrap_or(PULL_MODES[0].1)
 }
 
-fn inherited_autostash(pull: &str, rebase: &str) -> (&'static str, &'static str) {
-    let (setting, source) = if !pull.is_empty() { (pull, "Git · pull.autoStash") }
-        else if !rebase.is_empty() { (rebase, "Git · rebase.autoStash") }
+fn inherited_autostash(pull: Option<&str>, rebase: Option<&str>) -> (&'static str, &'static str) {
+    let (setting, source) = if let Some(pull) = pull { (pull, "Git · pull.autoStash") }
+        else if let Some(rebase) = rebase { (rebase, "Git · rebase.autoStash") }
         else { return ("Disabled", "Git default") };
     let value = match setting.to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" => "Enabled",
-        "false" | "no" | "off" => "Disabled",
+        "" | "false" | "no" | "off" => "Disabled",
         number => match number.parse::<i64>() {
             Ok(number) => enabled_label(number != 0),
             Err(_) => "Check Git configuration",
         },
     };
     (value, source)
+}
+
+#[cfg(test)]
+#[test]
+fn a_present_empty_pull_autostash_overrides_rebase_autostash() {
+    assert_eq!(inherited_autostash(Some(""), Some("true")), ("Disabled", "Git \u{b7} pull.autoStash"));
+    assert_eq!(inherited_autostash(None, Some("true")), ("Enabled", "Git \u{b7} rebase.autoStash"));
 }
 
 impl App {
@@ -2194,7 +2201,7 @@ impl App {
                         if let Some(override_value) = self.repo_pref(&dir, "pullAutostash").and_then(|value| value.as_bool()) {
                             effective_preference(ui, enabled_label(override_value), "Repository override");
                         } else if let Some(Loaded::Ready(values)) = self.prefs_data.config.get(&format!("|{dir}")) {
-                            let get = |key| values.get(key).map_or("", String::as_str);
+                            let get = |key| values.get(key).map(String::as_str);
                             let (value, source) = inherited_autostash(get("pull.autoStash"), get("rebase.autoStash"));
                             effective_preference(ui, value, source);
                         } else {

@@ -144,18 +144,24 @@ pub fn config_get(dir: Option<&Path>, scope: &str, keys: &[String]) -> HashMap<S
         if let Some((key, value)) = record.split_once('\n') { values.insert(key.to_lowercase(), value.trim().to_owned()); }
         else if !record.is_empty() { values.insert(record.to_lowercase(), "true".into()); }
     }
-    keys.iter().map(|key| {
+    keys.iter().filter_map(|key| {
         let lower=key.to_lowercase();
+        if matches!(lower.as_str(), "pull.autostash" | "rebase.autostash") && !values.contains_key(&lower) {
+            return None;
+        }
         let mut value=values.get(&lower).cloned().unwrap_or_default();
-        if matches!(lower.as_str(), "commit.gpgsign" | "tag.gpgsign" | "tag.forcesignannotated") {
+        if matches!(lower.as_str(), "commit.gpgsign" | "tag.gpgsign" | "tag.forcesignannotated" | "pull.autostash" | "rebase.autostash") {
             let mut args = vec!["config", "--type=bool", "--includes"];
             args.extend(scope_option);
             args.extend(["--get", &lower]);
             let result = git::run(&d, &args);
-            let enabled = result.ok && result.stdout.trim() == "true";
-            value=enabled.to_string();
+            if result.ok {
+                value = result.stdout.trim().to_owned();
+            } else if !matches!(lower.as_str(), "pull.autostash" | "rebase.autostash") {
+                value = "false".into();
+            }
         }
-        (key.clone(),value)
+        Some((key.clone(), value))
     }).collect()
 }
 

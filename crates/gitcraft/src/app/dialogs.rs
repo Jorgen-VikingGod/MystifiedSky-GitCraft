@@ -116,6 +116,13 @@ pub enum Body {
     Custom(Box<dyn FnMut(&mut App, &mut Ui) -> bool>),
 }
 
+struct CloneSuggestion {
+    url: String,
+    parent: String,
+    request: u64,
+    folder: Option<Result<String, String>>,
+}
+
 pub struct Dialog {
     /// This dialog among all dialogs shown.
     pub token: u64,
@@ -136,6 +143,7 @@ pub struct Dialog {
     /// Keep the dialog open after a choice (it sets `busy` and closes itself).
     pub stay_open: bool,
     hosted_init: Option<HostedInit>,
+    clone_suggestion: Option<CloneSuggestion>,
     first_frame: bool,
     picked: Option<(std::rc::Rc<dyn Fn(&mut App, usize)>, usize)>,
 }
@@ -189,6 +197,7 @@ impl Dialog {
             check: None,
             stay_open: false,
             hosted_init: None,
+            clone_suggestion: None,
             first_frame: true,
             picked: None,
         }
@@ -1090,7 +1099,38 @@ impl App {
             return;
         }
         self.update_init_source(&mut dialog);
+        self.update_clone_suggestion(&mut dialog);
         self.dialog = Some(dialog);
+    }
+
+    fn update_clone_suggestion(&mut self, dialog: &mut Dialog) {
+        if !matches!(&dialog.body, Body::Form { fields, .. } if fields.iter().any(|field|
+            matches!(field.kind, FieldKind::Destination { suggest_from_url: true })))
+        {
+            return;
+        }
+        let url = dialog.values.text("url").trim().to_owned();
+        let parent = dialog.values.text("dir");
+        if url.is_empty() || parent.trim().is_empty() || !dialog.values.text("folder").trim().is_empty() {
+            dialog.clone_suggestion = None;
+            return;
+        }
+        if dialog.clone_suggestion.as_ref().is_some_and(|current| current.url == url && current.parent == parent) {
+            return;
+        }
+        let token = dialog.token;
+        let request = super::unique_id();
+        dialog.clone_suggestion = Some(CloneSuggestion { url: url.clone(), parent: parent.clone(), request, folder: None });
+        self.spawn(move || {
+            let folder = gitcraft_core::session::suggest_clone_folder(&url, &parent);
+            super::Msg::Apply(Box::new(move |app| {
+                if let Some(suggestion) = app.dialog.as_mut().filter(|dialog| dialog.token == token)
+                    .and_then(|dialog| dialog.clone_suggestion.as_mut()).filter(|suggestion| suggestion.request == request)
+                {
+                    suggestion.folder = Some(folder);
+                }
+            }))
+        });
     }
 }
 
@@ -1317,8 +1357,14 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                                 let typed = values.text("folder");
                                 if typed.trim().is_empty() {
                                     let url = values.text("url");
-                                    if url.trim().is_empty() || dir.trim().is_empty() { Ok(String::new()) }
-                                    else { gitcraft_core::session::suggest_clone_folder(url.trim(), &dir) }
+                                    if url.trim().is_empty() || dir.trim().is_empty() {
+                                        Ok(String::new())
+                                    } else {
+                                        dialog.clone_suggestion.as_ref()
+                                            .filter(|suggestion| suggestion.url == url.trim() && suggestion.parent == dir)
+                                            .and_then(|suggestion| suggestion.folder.clone())
+                                            .unwrap_or_else(|| Err("Checking destination...".into()))
+                                    }
                                 } else {
                                     Ok(typed.trim().to_owned())
                                 }

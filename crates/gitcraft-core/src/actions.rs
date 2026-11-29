@@ -219,8 +219,8 @@ pub enum Action {
     /// Rebase the checked-out branch, or `branch` after checking it out, onto `onto`.
     Rebase { onto: String, #[serde(default)] branch: Option<String>, #[serde(default)] changes: CheckoutChanges },
     AbortMerge { head: String, merge_head: String },
-    Sequencer { operation: String, command: String },
-    AbortRebase,
+    Sequencer { operation: String, command: String, #[serde(default)] expected: Option<git::AbortGuard> },
+    AbortRebase { expected: git::AbortGuard },
     ContinueRebase,
     SkipRebase,
     /// Interactive rebase onto `base` ("--root" for the whole history) with our own todo list.
@@ -1099,7 +1099,6 @@ impl Engine {
             _ => {},
         }
         if matches!(&action, Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. } | Action::CherryPick { .. } | Action::CherryPickMany { .. } | Action::InteractiveRebase { .. }) { crate::prefs::begin_orig_cleanup(dir); }
-        if matches!(&action, Action::AbortMerge { .. } | Action::AbortRebase) { crate::prefs::cancel_orig_cleanup(dir); }
         let deleting_tag = matches!(&action, Action::DeleteRemoteTag { .. });
         match action {
             Action::Stage { paths } => {
@@ -1551,16 +1550,31 @@ impl Engine {
                 {
                     return ActionResult { ok: false, message: "The Git operation changed. Review the current state before aborting.".into() };
                 }
+                crate::prefs::cancel_orig_cleanup(dir);
                 self.abort_result(dir, self.git(dir, &["merge", "--abort"]), "Merge aborted")
             }
-            Action::Sequencer { operation, command } => {
+            Action::Sequencer { operation, command, expected } => {
                 if !["cherry-pick", "revert", "am"].contains(&operation.as_str()) || !["continue", "skip", "abort"].contains(&command.as_str()) {
                     return done(git::GitOut::failed("Unsupported recovery command."), "");
+                }
+                if command == "abort" {
+                    let state = match operation.as_str() {
+                        "cherry-pick" => "cherry-picking",
+                        "revert" => "reverting",
+                        _ => "applying-mailbox",
+                    };
+                    if !expected.as_ref().is_some_and(|expected| self.matches_abort_guard(dir, state, expected)) {
+                        return done(git::GitOut::failed("The Git operation changed. Review the current state before aborting."), "");
+                    }
                 }
                 let flag = format!("--{command}");
                 done(self.git(dir, &["-c", "core.editor=true", &operation, &flag]), "Git operation updated")
             },
-            Action::AbortRebase => {
+            Action::AbortRebase { expected } => {
+                if !self.matches_abort_guard(dir, "rebasing", &expected) {
+                    return done(git::GitOut::failed("The Git operation changed. Review the current state before aborting."), "");
+                }
+                crate::prefs::cancel_orig_cleanup(dir);
                 let result = self.git(dir, &["rebase", "--abort"]);
                 crate::rewrite::cleanup_replay_files(dir);
                 self.abort_result(dir, result, "Rebase aborted")
@@ -2399,6 +2413,16 @@ impl Engine {
     fn has_unmerged_files(&self, dir: &Path) -> bool {
         let unmerged = git::run(dir, &["ls-files", "--unmerged", "-z"]);
         unmerged.ok && !unmerged.stdout.is_empty()
+    }
+
+    fn matches_abort_guard(&self, dir: &Path, operation: &str, expected: &git::AbortGuard) -> bool {
+        let result = git::run(dir, &["rev-parse", "--git-dir"]);
+        if !result.ok || self.rev(dir, "HEAD") != expected.head {
+            return false;
+        }
+        let git_dir = dir.join(result.stdout.trim());
+        git::state_note(&git_dir).as_deref() == Some(operation)
+            && git::read_abort_token(&git_dir, operation).as_deref() == Some(expected.token.as_str())
     }
 
     fn abort_result(&self, dir: &Path, out: git::GitOut, operation: &str) -> ActionResult {

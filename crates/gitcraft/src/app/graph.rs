@@ -2065,12 +2065,9 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
     } + if v.data.status.conflicted { " — merge conflicts detected" } else { "" };
     let recovery = move |command: &'static str| -> Action {
         match sequencer {
-            Some(op) => Action::Sequencer { operation: op.into(), command: command.into() },
-            None => match command {
-                "continue" => Action::ContinueRebase,
-                "skip" => Action::SkipRebase,
-                _ => Action::AbortRebase,
-            },
+            Some(op) => Action::Sequencer { operation: op.into(), command: command.into(), expected: None },
+            None if command == "skip" => Action::SkipRebase,
+            None => Action::ContinueRebase,
         }
     };
     bar(ui, 34.0, WARN.gamma_multiply(0.25), |ui| {
@@ -2087,10 +2084,20 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
                         return;
                     };
                     Action::AbortMerge { head: v.data.head_sha.clone(), merge_head }
-                } else { recovery("abort") };
+                } else {
+                    let Some(token) = v.data.abort_token.clone() else {
+                        later.push(Box::new(|app| app.toast(false, "Git could not verify the operation. Refresh the repository and try again.")));
+                        return;
+                    };
+                    let expected = gitcraft_core::git::AbortGuard { head: v.data.head_sha.clone(), token };
+                    match sequencer {
+                        Some(op) => Action::Sequencer { operation: op.into(), command: "abort".into(), expected: Some(expected) },
+                        None => Action::AbortRebase { expected },
+                    }
+                };
                 let text = match a {
                     Action::AbortMerge { .. } => "Git will try to restore the index and working tree from before the merge. Review Working Changes afterward, especially if the merge started with local edits.",
-                    Action::AbortRebase => "Git will return the branch to its pre-rebase tip. Edits made during the rebase can be lost. Review Working Changes afterward for any reapplied autostash.",
+                    Action::AbortRebase { .. } => "Git will return the branch to its pre-rebase tip. Edits made during the rebase can be lost. Review Working Changes afterward for any reapplied autostash.",
                     _ => "Git will stop this operation and try to restore its starting state. Conflict resolutions made during the operation can be lost.",
                 };
                 let guard = (v.data.head_sha.clone(), note.to_owned());

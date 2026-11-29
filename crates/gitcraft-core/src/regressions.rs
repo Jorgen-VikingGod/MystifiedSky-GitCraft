@@ -2565,3 +2565,55 @@ fn abort_merge_reports_what_remains_in_working_changes() {
     assert_eq!(std::fs::read_to_string(dir.join("keep.txt")).unwrap(), "untracked\n");
     assert!(!git::status(dir).conflicted);
 }
+
+#[test]
+fn aborting_a_rebase_or_cherry_pick_requires_the_reviewed_operation() {
+    for rebase in [false, true] {
+        let fixture = fixture("gitcraft-reviewed-abort-");
+        let dir = fixture.path();
+        let run = |args: &[&str]| assert!(git::run(dir, args).ok, "{args:?}");
+        run(&["switch", "-qc", "topic"]);
+        std::fs::write(dir.join("file.txt"), "from topic\n").unwrap();
+        run(&["commit", "-qam", "Topic edit"]);
+        run(&["switch", "main"]);
+        std::fs::write(dir.join("file.txt"), "from main\n").unwrap();
+        run(&["commit", "-qam", "Main edit"]);
+        let operation = if rebase {
+            run(&["switch", "topic"]);
+            assert!(!git::run(dir, &["rebase", "main"]).ok);
+            "rebasing"
+        } else {
+            assert!(!git::run(dir, &["cherry-pick", "topic"]).ok);
+            "cherry-picking"
+        };
+        let git_dir = git::run(dir, &["rev-parse", "--git-dir"]);
+        let token = git::read_abort_token(&dir.join(git_dir.stdout.trim()), operation).unwrap();
+        let current_head = head(dir);
+        let action = |token: String| {
+            let expected = git::AbortGuard { head: current_head.clone(), token };
+            if rebase { Action::AbortRebase { expected } }
+            else { Action::Sequencer { operation: "cherry-pick".into(), command: "abort".into(), expected: Some(expected) } }
+        };
+        let engine = Engine::default();
+        let path = dir.to_str().unwrap();
+        let stale = engine.perform(path, action("stale operation".into()));
+        assert!(!stale.ok && stale.message.contains("operation changed"));
+        assert!(git::status(dir).conflicted);
+        let same = engine.perform(path, action(token));
+        assert!(same.ok, "{}", same.message);
+        assert!(!git::status(dir).conflicted);
+    }
+}
+
+#[test]
+fn typed_pull_autostash_distinguishes_an_empty_value_from_an_absent_key() {
+    let fixture = fixture("gitcraft-autostash-config-");
+    let dir = fixture.path();
+    let keys = ["pull.autoStash".into(), "rebase.autoStash".into()];
+    assert!(git::run(dir, &["config", "rebase.autoStash", "true"]).ok);
+    assert!(!crate::prefs::config_get(Some(dir), "local", &keys).contains_key("pull.autoStash"));
+    assert!(git::run(dir, &["config", "pull.autoStash", ""]).ok);
+    let values = crate::prefs::config_get(Some(dir), "local", &keys);
+    assert_eq!(values["pull.autoStash"], "false");
+    assert_eq!(values["rebase.autoStash"], "true");
+}
