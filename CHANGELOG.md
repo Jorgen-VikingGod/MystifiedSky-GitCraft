@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Choose whether Tab moves focus out of the in-app terminal or goes to your shell for completion. Shell-native key handling remains the default.
+
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
 - Browse the full file tree at a selected commit, expand folders in place, filter visible files, and read files as they existed at that commit. Retry failed folder reads and distinguish unsupported paths and unchanged files. File View, Diff View, Blame, and History share a toolbar. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))

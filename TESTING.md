@@ -2,6 +2,8 @@
 
 Use automated tests on each OS, then test the installed app in a real desktop session. The release workflow builds packages for all three platforms; the test workflow runs the suites on each OS. Neither replaces interactive validation.
 
+In the in-app terminal, type a unique filename prefix and press Tab to complete it with the selected shell. Repeat with PowerShell and Git Bash on Windows. Enable **Tab moves focus out of the terminal** in terminal preferences and check that Tab stops editing the command line, Shift+Tab moves backward, and returning focus preserves the typed command.
+
 ## Ubuntu on a Windows development machine
 
 For quick Linux development, use a separate Ubuntu 24.04 WSL 2 distribution with WSLg. From an administrator PowerShell terminal:
