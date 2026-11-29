@@ -139,11 +139,12 @@ pub fn commit_files(path: &str, sha: &str) -> Vec<git::CommitFile> {
     git::commit_file_entries(&dir, &c)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum TreeKind {
     Directory,
     File,
     Submodule,
+    UnsupportedPath,
 }
 
 pub struct TreeEntry {
@@ -159,15 +160,18 @@ pub fn commit_directory(path: &str, sha: &str, folder: &str) -> Result<Vec<TreeE
     }
     let tree = if folder.is_empty() { sha.to_owned() } else { format!("{sha}:{folder}") };
     let command = git::git_command(Path::new(path), &["ls-tree", "-z", &tree]);
-    let output = read_jobs::run_bytes(command, 8 * 1024 * 1024, None);
+    let output = read_jobs::run_bytes(command, 64 * 1024 * 1024, None);
     if !output.ok {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    let stdout = std::str::from_utf8(&output.stdout)
-        .map_err(|_| "This directory contains a path that cannot be displayed as UTF-8.")?;
-    let mut entries: Vec<TreeEntry> = stdout.split_terminator('\0').filter_map(|row| {
-        let (metadata, name) = row.split_once('\t')?;
-        let mut fields = metadata.split_whitespace();
+    Ok(parse_commit_directory(&output.stdout))
+}
+
+fn parse_commit_directory(stdout: &[u8]) -> Vec<TreeEntry> {
+    let mut entries: Vec<TreeEntry> = stdout.split(|byte| *byte == 0).filter_map(|row| {
+        let tab = row.iter().position(|byte| *byte == b'\t')?;
+        let (metadata, name) = (&row[..tab], &row[tab + 1..]);
+        let mut fields = std::str::from_utf8(metadata).ok()?.split_whitespace();
         let _mode = fields.next()?;
         let kind = match fields.next()? {
             "tree" => TreeKind::Directory,
@@ -175,10 +179,25 @@ pub fn commit_directory(path: &str, sha: &str, folder: &str) -> Result<Vec<TreeE
             "commit" => TreeKind::Submodule,
             _ => return None,
         };
-        Some(TreeEntry { name: name.into(), kind, oid: fields.next()?.into() })
+        let (name, kind) = match std::str::from_utf8(name) {
+            Ok(name) => (name.to_owned(), kind),
+            Err(_) => (name.escape_ascii().to_string(), TreeKind::UnsupportedPath),
+        };
+        Some(TreeEntry { name, kind, oid: fields.next()?.into() })
     }).collect();
     entries.sort_by(|a, b| (a.kind != TreeKind::Directory).cmp(&(b.kind != TreeKind::Directory)).then(a.name.cmp(&b.name)));
-    Ok(entries)
+    entries
+}
+
+#[cfg(test)]
+#[test]
+fn historical_directory_keeps_valid_entries_beside_unsupported_paths() {
+    let entries = parse_commit_directory(b"100644 blob abc\tbroken\xff.txt\0100644 blob def\tvalid.txt\0");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].kind, TreeKind::UnsupportedPath);
+    assert_eq!(entries[0].name, "broken\\xff.txt");
+    assert_eq!(entries[1].kind, TreeKind::File);
+    assert_eq!(entries[1].name, "valid.txt");
 }
 
 /// The signature state of a commit (`%G?`: G good, B bad, N none ...).

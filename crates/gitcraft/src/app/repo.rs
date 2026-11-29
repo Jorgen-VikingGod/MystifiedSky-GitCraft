@@ -55,6 +55,7 @@ pub struct TabUi {
     pub selection: Option<Selection>,
     pub multi: Vec<String>,
     pub diff: Option<DiffTarget>,
+    pub(super) commit_tree_preview: Option<DiffTarget>,
     pub search: String,
     pub search_open: bool,
     pub focus_search: bool,
@@ -80,6 +81,7 @@ impl TabUi {
     pub fn select(&mut self, sel: Selection) {
         self.selection = Some(sel);
         self.diff = None;
+        self.commit_tree_preview = None;
         self.multi.clear();
         self.compare_workdir = None;
         self.comparison_order = None;

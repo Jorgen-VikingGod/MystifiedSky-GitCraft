@@ -287,6 +287,29 @@ fn historical_tree_reads_one_directory_at_the_selected_commit() {
 }
 
 #[test]
+fn historical_tree_reads_a_listing_larger_than_eight_mebibytes() {
+    use std::fmt::Write;
+
+    let folder = fixture("gitcraft-large-commit-tree-");
+    let dir = folder.path();
+    let blob = git::run(dir, &["rev-parse", "HEAD:file.txt"]).stdout.trim().to_owned();
+    let suffix = "x".repeat(192);
+    let count = 36_000;
+    let mut listing = String::new();
+    for i in 0..count {
+        write!(listing, "100644 blob {blob}\t{i:05}-{suffix}\0").unwrap();
+    }
+    assert!(listing.len() > 8 * 1024 * 1024);
+    let tree = crate::read_jobs::run(git::git_command(dir, &["mktree", "-z"]), 1024, Some(listing.into_bytes()));
+    assert!(tree.ok, "{}", tree.message());
+    let commit = git::run(dir, &["commit-tree", tree.stdout.trim(), "-m", "Wide directory"]);
+    assert!(commit.ok, "{}", commit.message());
+    let entries = crate::session::commit_directory(dir.to_str().unwrap(), commit.stdout.trim(), "").unwrap();
+    assert_eq!(entries.len(), count);
+    assert_eq!(entries[count - 1].name, format!("{:05}-{suffix}", count - 1));
+}
+
+#[test]
 fn normalized_worktree_diff_keeps_raw_bytes_and_stages_selected_lines() {
     let folder = fixture("gitcraft-eol-diff-");
     let dir = folder.path();

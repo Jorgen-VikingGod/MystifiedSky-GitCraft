@@ -366,7 +366,7 @@ impl App {
             if super::guard::file_dirty(&r.diff_ui) {
                 return;
             }
-            let file_view = r.commit_tree.preview_target(target);
+            let file_view = r.ui.commit_tree_preview.as_ref() == Some(target);
             r.diff_ui = DiffUi { key: key0, target: Some(target.clone()), file_view, editor: super::unique_id(), ..Default::default() };
         }
         let key = diff_key(target, r.diff_ui.allow_large);
@@ -398,7 +398,9 @@ impl App {
         let in_list = status_list.is_some_and(|l| l.iter().any(|f| f.path == target.file));
         let can_stage = target.source == DiffSource::Unstaged && in_list;
         let can_unstage = target.source == DiffSource::Staged && in_list;
-        let status = status_list.and_then(|l| l.iter().find(|f| f.path == target.file)).map(|f| f.status).or(commit_status).unwrap_or(if target.untracked { '?' } else { 'M' });
+        let status = status_list.and_then(|l| l.iter().find(|f| f.path == target.file)).map(|f| f.status).or(commit_status).unwrap_or_else(|| {
+            if r.ui.commit_tree_preview.as_ref() == Some(target) { ' ' } else if target.untracked { '?' } else { 'M' }
+        });
         let (dir, name) = match target.file.rfind('/') {
             Some(i) => (&target.file[..=i], &target.file[i + 1..]),
             None => ("", target.file.as_str()),
@@ -426,7 +428,12 @@ impl App {
         let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
         ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, c.black(0.3)));
-        widgets::status_mark(ui, Rect::from_min_size(pos2(bar.left() + 12.0, bar.center().y - 7.0), Vec2::splat(14.0)), status);
+        let path_icon = Rect::from_min_size(pos2(bar.left() + 12.0, bar.center().y - 7.0), Vec2::splat(14.0));
+        if status == ' ' {
+            icons::paint(ui, path_icon, Icon::FileText, 14.0, c.fg2);
+        } else {
+            widgets::status_mark(ui, path_icon, status);
+        }
         let mut right = bar.right() - 8.0;
         let close = Rect::from_min_size(pos2(right - 24.0, bar.center().y - 12.0), Vec2::splat(24.0));
         let xr = ui.interact(close, ui.scope_id().with("diff_close"), Sense::click()).tip("Close (Esc)");
