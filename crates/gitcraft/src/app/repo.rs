@@ -56,8 +56,16 @@ pub(super) struct HistorySelection {
     diff: Option<DiffTarget>,
     commit_tree_preview: Option<DiffTarget>,
     compare_workdir: Option<String>,
+    upstream_comparison: Option<UpstreamComparison>,
     comparison_order: Option<[String; 2]>,
     history: Option<HistoryTarget>,
+}
+
+#[derive(Clone)]
+pub(super) struct UpstreamComparison {
+    pub local: (String, String),
+    pub upstream: (String, String),
+    pub remote: Option<String>,
 }
 
 #[derive(Default)]
@@ -140,6 +148,7 @@ pub struct TabUi {
     pub(super) search_advance: Option<super::graph::SearchAdvance>,
     pub history_filter: Option<HistoryFilter>,
     pub compare_workdir: Option<String>,
+    pub(super) upstream_comparison: Option<UpstreamComparison>,
     pub comparison_order: Option<[String; 2]>,
     pub history: Option<HistoryTarget>,
     pub conflict: Option<String>,
@@ -177,6 +186,7 @@ impl TabUi {
         self.commit_tree_preview = None;
         self.multi.clear();
         self.compare_workdir = None;
+        self.upstream_comparison = None;
         self.comparison_order = None;
         self.history = None;
         self.reveal = true;
@@ -199,6 +209,7 @@ impl TabUi {
             diff: self.diff.take(),
             commit_tree_preview: self.commit_tree_preview.take(),
             compare_workdir: self.compare_workdir.take(),
+            upstream_comparison: self.upstream_comparison.take(),
             comparison_order: self.comparison_order.take(),
             history: self.history.take(),
         }
@@ -223,10 +234,19 @@ impl TabUi {
         self.set_comparison(Selection::Commit(sha.clone()), Vec::new(), Some(sha));
     }
 
+    pub(super) fn compare_with_upstream(&mut self, comparison: UpstreamComparison) {
+        if self.comparison_return.is_none() {
+            self.comparison_return = Some(self.take_history_selection());
+        }
+        self.set_comparison(Selection::Commit(comparison.local.1.clone()), Vec::new(), None);
+        self.upstream_comparison = Some(comparison);
+    }
+
     fn set_comparison(&mut self, selection: Selection, multi: Vec<String>, workdir: Option<String>) {
         self.selection = Some(selection);
         self.multi = multi;
         self.compare_workdir = workdir;
+        self.upstream_comparison = None;
         self.comparison_order = None;
         self.commit_tree_preview = None;
         self.diff = None;
@@ -234,7 +254,7 @@ impl TabUi {
     }
 
     pub(super) fn close_comparison(&mut self) -> bool {
-        if self.compare_workdir.is_none() && self.multi.len() < 2 {
+        if self.compare_workdir.is_none() && self.upstream_comparison.is_none() && self.multi.len() < 2 {
             return false;
         }
         if let Some(previous) = self.comparison_return.take() {
@@ -261,6 +281,7 @@ impl TabUi {
         self.diff = previous.diff;
         self.commit_tree_preview = previous.commit_tree_preview;
         self.compare_workdir = previous.compare_workdir;
+        self.upstream_comparison = previous.upstream_comparison;
         self.comparison_order = previous.comparison_order;
         self.history = previous.history;
         self.conflict = None;
@@ -309,6 +330,15 @@ fn closing_comparison_restores_its_original_selection() {
     ui.compare_with_workdir("elsewhere".into());
     assert!(ui.close_comparison());
     assert_eq!(ui.selection(), Selection::Commit("first".into()));
+    assert_eq!(ui.diff, Some(diff.clone()));
+    ui.compare_with_upstream(UpstreamComparison {
+        local: ("feature".into(), "local-tip".into()),
+        upstream: ("origin/feature".into(), "remote-tip".into()),
+        remote: Some("origin".into()),
+    });
+    assert_eq!(ui.selection(), Selection::Commit("local-tip".into()));
+    assert!(ui.close_comparison());
+    assert!(ui.upstream_comparison.is_none());
     assert_eq!(ui.diff, Some(diff));
     assert!(!ui.close_comparison());
 }

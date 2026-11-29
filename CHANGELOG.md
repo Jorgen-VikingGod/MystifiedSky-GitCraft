@@ -14,6 +14,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Applying a patch now previews affected files, patch hunks, and any direct apply errors. GitCraft checks that the patch still matches the preview before applying.
 - Remote details show the effective fetch and push destinations and the local branches that track the remote. Editing the remote keeps unchanged URL aliases and additional push destinations.
 - Blame's revision actions can open the prior revision at its historical file path, show the originating commit, or copy its SHA.
+- A branch's context menu opens a comparison with its upstream, showing both commit IDs and the remote's latest fetch status.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
@@ -112,6 +113,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - File diffs keep previous and next change above file actions. Narrow panes move view modes, word wrap, and whitespace options into a Display menu and keep a back button on the file header.
 - The tag dialog shows the exact target commit and Git's tag signing settings, with room for a multiline annotation. Annotated tags honor Git's signing preference, and when Git rejects a tag, your name and annotation stay in the dialog.
+
+- Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

@@ -306,6 +306,9 @@ impl App {
             items.push(item(format!("Push {name}"), act(tab, Action::PushBranch { branch: name.clone() })));
         }
         if r.kind == RefKind::Local && !r.upstream.is_empty() {
+            let branch = name.clone();
+            let compare = item(format!("Compare with upstream · {}", r.upstream), move |app| app.compare_branch_upstream(tab, branch));
+            items.push(off(compare, !r.upstream_gone));
             let pull = item(format!("Pull {name} (fast-forward only)"), act(tab, Action::PullBranch { branch: name.clone() }));
             items.push(off(pull, in_worktree.is_none()));
         }
