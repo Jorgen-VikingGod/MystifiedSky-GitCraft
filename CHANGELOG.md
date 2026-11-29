@@ -48,6 +48,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Save named instructions for each AI feature, preview a commit message’s request locally, and choose whether to review the suggestion before replacing the draft.
 - Preview Git LFS cache cleanup before freeing disk space. GitCraft shows the estimated savings and asks Git LFS to verify that every candidate is backed up before removing its local copy.
 - Filter commit history by several authors and an inclusive commit date range. Save named filters per repository and reuse them from the history filter dialog.
+- Compare image changes with linked zoom and panning, pixel dimensions, and an adjustable overlay.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
