@@ -79,6 +79,9 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Review a worktree's status before removing it. See whether GitCraft will delete the folder or only remove a stale registration. Branch deletion is optional and starts unchecked.
+- When adding a worktree, see where a branch is already checked out and open it. Fix an invalid branch or destination without re-entering the form.
+
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
 - Keep the View Changes button in reach when the commit details pane is narrow. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))
