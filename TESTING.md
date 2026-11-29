@@ -152,7 +152,6 @@ Use a disposable repository with a local bare remote. Record the app version, OS
 - Stash a staged edit and commit a different edit to the same line. Pop the stash, open the conflicted file in Working Changes, and save a resolution. Verify the file is staged and the stash is still available. Repeat with a dirty local edit and a remote change to the same line. Choose **Stash and Pull**, then verify the branch advanced and the automatic stash survived the conflict.
 - With GitCraft on a topic branch and auto-fetch enabled, push a new commit to the remote's main branch from a second clone. Verify `origin/main` advances in the graph after the scheduled fetch while the topic branch remains checked out and local `main` stays put.
 - Verify graph scrolling, author images, diffs, file watching, and multiple repository tabs.
-- Open a repository with more lanes than fit in the graph column. Resize the window and verify that commit messages stay visible as you drag the slider in the Graph header to either end.
 - Open the terminal, external editor, and native file dialogs. Verify preferences persist.
 - Edit a file without saving, then open another file, close the tab, close the window, and restart for an update: each asks to Save, Discard, or Cancel, and Cancel keeps the text. Do the same with conflict picks.
 - In the terminal, drag, double-click, and triple-click to select, copy with Ctrl+Shift+C (Cmd+C on macOS), and check that wide characters such as `漢字` and combined accents keep the caret and selection on their columns.

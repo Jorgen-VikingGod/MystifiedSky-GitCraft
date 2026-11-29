@@ -10,6 +10,7 @@ pub const GRAPH_LANE_WIDTH: u32 = 22;
 pub const GRAPH_GUTTER_WIDTH: u32 = 28;
 pub const GRAPH_ZONE_PADDING: u32 = 3;
 pub const GRAPH_ZONE_DEFAULT_WIDTH: u32 = 150;
+pub const GRAPH_ZONE_MIN_WIDTH: u32 = 34;
 pub const REF_ZONE_DEFAULT_WIDTH: u32 = 130;
 pub const REF_ZONE_MIN_WIDTH: u32 = 32;
 pub const REF_ZONE_MARGIN_LEFT: u32 = 2;
@@ -94,6 +95,7 @@ pub struct Metrics {
     pub gutter: u32,
     pub pad: u32,
     pub graph_zone: u32,
+    pub graph_zone_min: u32,
     pub ref_zone: u32,
     pub ref_zone_min: u32,
     pub ref_margin_left: u32,
@@ -140,6 +142,7 @@ pub fn metrics() -> Metrics {
         gutter: GRAPH_GUTTER_WIDTH,
         pad: GRAPH_ZONE_PADDING,
         graph_zone: GRAPH_ZONE_DEFAULT_WIDTH,
+        graph_zone_min: GRAPH_ZONE_MIN_WIDTH,
         ref_zone: REF_ZONE_DEFAULT_WIDTH,
         ref_zone_min: REF_ZONE_MIN_WIDTH,
         ref_margin_left: REF_ZONE_MARGIN_LEFT + LEFT_PANEL_TO_GRAPH_GAP,
