@@ -1582,6 +1582,7 @@ fn rejected_push_is_forced_with_a_review_read_after_the_rejection() {
     let d = folder.path();
     let bare = d.join("remote.git");
     let bare = bare.to_string_lossy();
+    assert!(git::run(d, &["config", "push.default", "simple"]).ok);
     assert!(git::run(d, &["init", "--bare", "-q", &bare]).ok);
     assert!(git::run(d, &["remote", "add", "origin", &bare]).ok);
     assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published"]).ok);
@@ -1590,6 +1591,7 @@ fn rejected_push_is_forced_with_a_review_read_after_the_rejection() {
     assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published by someone else"]).ok);
     let remote = head(d);
     assert!(git::run(d, &["push", "-q", &bare, "main"]).ok);
+    assert!(git::run(d, &["update-ref", "refs/remotes/origin/main", &tracking]).ok);
     assert!(git::run(d, &["commit", "--amend", "--allow-empty", "-qm", "rewritten"]).ok);
     let rewritten = head(d);
     let engine = Engine::default();
