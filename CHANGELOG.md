@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- The conflict editor can show the common ancestor alongside the two inputs and output. It explains when the file was added on both sides and has no base.
+
 - Identify stash and pull-autostash conflicts in Working Changes. Review the retained stash and see which affected paths are unresolved, staged, or unstaged before deciding whether to delete the saved copy.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))

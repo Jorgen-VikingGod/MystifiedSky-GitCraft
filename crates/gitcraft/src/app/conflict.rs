@@ -42,6 +42,7 @@ pub struct ConflictUi {
     /// Bumped by every edit; an AI answer for an older edit is dropped.
     pub revision: u64,
     pub saving: bool,
+    pub show_base: bool,
     /// The latest read of the file's conflict (a run-wide id), so an earlier read, also one from
     /// before the editor opened again, doesn't replace it.
     pub request: u64,
@@ -162,6 +163,42 @@ fn next_conflict_file<'a>(files: &[&'a str], current: &str) -> Option<&'a str> {
     let current_index = files.iter().position(|file| *file == current);
     let next = current_index.and_then(|index| files.get(index + 1)).or_else(|| files.first());
     next.copied().filter(|file| *file != current)
+}
+
+fn show_base_preview(ui: &mut Ui, rect: Rect, editor: u64, base: &str) {
+    if rect.height() <= 28.0 {
+        return;
+    }
+    let c = p();
+    let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    panel.set_clip_rect(rect);
+    panel.spacing_mut().item_spacing.y = 0.0;
+    egui::Frame::new().fill(c.toolbar).inner_margin(egui::Margin::symmetric(8, 3)).show(&mut panel, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Base version").size(12.0).strong());
+            ui.label(egui::RichText::new("Common ancestor").size(11.5).color(c.fg3));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button(ui, Icon::Copy, 13.0, "Copy base version").clicked() {
+                    ui.ctx().copy_text(base.to_owned());
+                }
+            });
+        });
+    });
+    if base.is_empty() {
+        panel.label(egui::RichText::new("The base file is empty.").size(12.0).color(c.fg3));
+        return;
+    }
+    let lines: Vec<&str> = base.lines().collect();
+    egui::ScrollArea::both().id_salt(("conflict_base", editor)).auto_shrink([false, false])
+        .show_rows(&mut panel, 19.0, lines.len(), |ui, rows| {
+            for index in rows {
+                ui.horizontal(|ui| {
+                    ui.add_sized([38.0, 19.0], egui::Label::new(egui::RichText::new((index + 1).to_string()).monospace().size(11.0).color(c.fg3)));
+                    ui.add(egui::Label::new(egui::RichText::new(lines[index]).monospace().size(12.0)).extend());
+                });
+            }
+        });
 }
 
 impl App {
@@ -340,6 +377,7 @@ impl App {
         let saving = cu.saving;
         let mut move_file = false;
         let mut close = false;
+        let base_content = info.base.as_deref().filter(|_| !info.binary);
         let w = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
         ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
@@ -381,6 +419,21 @@ impl App {
                 if let Some(next) = &next_file {
                     move_file = widgets::button(ui, Kind::Default, None, "Next Unresolved File", 22.0, !saving).tip(next).clicked();
                 }
+                if base_content.is_some() {
+                    if widgets::small(ui, Kind::Default, if cu.show_base { "Hide Base" } else { "Show Base" })
+                        .tip("Inspect the common ancestor from Git's conflict index")
+                        .clicked()
+                    {
+                        cu.show_base = !cu.show_base;
+                    }
+                } else {
+                    let text = match (&info.base, &info.ours, &info.theirs) {
+                        (None, Some(_), Some(_)) => "No base · Added on both sides",
+                        (None, _, _) => "No base version",
+                        (Some(_), _, _) => "Base preview unavailable for binary conflicts",
+                    };
+                    ui.label(egui::RichText::new(text).size(12.0).color(c.fg3));
+                }
                 if !unresolved_files.is_empty() {
                     let remaining = unresolved_files.len();
                     ui.label(egui::RichText::new(format!("{remaining} {} left", if remaining == 1 { "file" } else { "files" })).size(12.0).color(c.fg2));
@@ -398,6 +451,7 @@ impl App {
             r.ui.conflict = None;
             return;
         }
+        let base_content = base_content.filter(|_| cu.show_base);
         if modify_delete.is_some() || info.binary || chunks.is_empty() {
             let text = match modify_delete {
                 Some(true) => format!("Deleted in {ours_label}, modified in {theirs_label}."),
@@ -408,6 +462,9 @@ impl App {
             egui::Frame::new().inner_margin(egui::Margin::same(20)).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(c.fg2)).wrap());
             });
+            if let Some(base) = base_content {
+                show_base_preview(ui, ui.available_rect_before_wrap(), cu.editor, base);
+            }
             return;
         }
         let pick_of = |picks: &HashMap<usize, Pick>, i: usize| -> Pick {
@@ -417,8 +474,19 @@ impl App {
             })
         };
         let body = ui.available_rect_before_wrap();
-        let out_h = (body.height() * 0.45).round();
-        let panes = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - out_h));
+        let output_top = body.bottom() - (body.height() * 0.45).round();
+        let side_by_side = base_content.is_some() && body.width() >= 920.0;
+        let base_height = if base_content.is_some() && !side_by_side { (body.height() * 0.20).round() } else { 0.0 };
+        let base_width = if side_by_side { (body.width() / 3.0).round() } else { 0.0 };
+        let panes = Rect::from_min_max(body.min, pos2(body.right() - base_width, output_top - base_height));
+        if let Some(base) = base_content {
+            let base_rect = if side_by_side {
+                Rect::from_min_max(pos2(panes.right(), panes.top()), pos2(body.right(), output_top))
+            } else {
+                Rect::from_min_max(pos2(body.left(), panes.bottom()), pos2(body.right(), output_top))
+            };
+            show_base_preview(ui, base_rect, cu.editor, base);
+        }
         let half = panes.width() / 2.0;
         let mut changed: Option<(usize, Pick)> = None;
         let mut take_all: Option<(bool, bool)> = None;
@@ -533,7 +601,7 @@ impl App {
         let unresolved = if cu.manual.is_none() { chunks.iter().filter(|i| !cu.picks.get(i).is_some_and(|p| p.touched)).count() } else { parse_conflicts(&output, marker).iter().filter(|s| matches!(s, Segment::Conflict { .. })).count() };
         let all_done = !has_conflict_markers(&output, marker);
         let out_color = hex(&gitcraft_core::metrics::metrics().conflict_output);
-        let orect = Rect::from_min_max(pos2(body.left(), panes.bottom()), body.max);
+        let orect = Rect::from_min_max(pos2(body.left(), output_top), body.max);
         let mut oui = ui.new_child(egui::UiBuilder::new().max_rect(orect).layout(egui::Layout::top_down(egui::Align::Min)));
         oui.set_clip_rect(orect);
         oui.spacing_mut().item_spacing = Vec2::ZERO;
