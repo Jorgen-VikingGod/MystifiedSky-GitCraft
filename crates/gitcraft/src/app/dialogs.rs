@@ -146,6 +146,7 @@ struct HostedInit {
     request: u64,
     connecting: bool,
     targets: InitTargets,
+    publish_existing: bool,
 }
 
 #[derive(Default)]
@@ -583,9 +584,152 @@ impl App {
         self.dialog = Some(d);
     }
 
+    pub(crate) fn remote_dialog(&mut self, tab: u64) {
+        let Some(view) = self.repo(tab).and_then(|repo| repo.view.as_ref()) else { return };
+        let path = view.path.clone();
+        let name = view.name.clone();
+        let branch = view.data.head_branch.clone();
+        let head = view.data.head_sha.clone();
+        let remotes = view.data.remotes.clone();
+        let default_remote = if remotes.iter().any(|name| name == "origin") { "publish" } else { "origin" };
+        let fields = vec![
+            Field::new("name", "Remote name", FieldKind::Text),
+            Field::new("url", "Remote URL", FieldKind::Text).placeholder("https://service.example/owner/project.git"),
+        ];
+        let mut sources = vec![("local".into(), "Existing URL".into(), true)];
+        sources.extend(SERVICE_SOURCES.iter().map(|(id, label)| (id.to_string(), label.to_string(), true)));
+        let allow_publish = branch.is_some();
+        let mut dialog = Dialog::new("Add a remote", Body::Form { intro: String::new(), fields, grid: true })
+            .width(760.0)
+            .text_value("name", default_remote)
+            .text_value("repository", &name)
+            .checked(move |values| {
+                let remote = values.text("name");
+                if remote.trim().is_empty() {
+                    return Some(String::new());
+                }
+                if remotes.iter().any(|name| name == remote.trim()) {
+                    return Some("Choose a remote name that is unused in this repository.".into());
+                }
+                if values.flag("publishExisting") {
+                    if !allow_publish {
+                        return Some("Check out a local branch before publishing.".into());
+                    }
+                    values.text("repository").trim().is_empty().then(String::new)
+                } else {
+                    values.text("url").trim().is_empty().then(String::new)
+                }
+            })
+            .retry_choice("Attach Remote", Kind::Primary, move |app, values| {
+                let Some(dialog) = app.dialog.as_ref() else { return };
+                if dialog.blocked().is_some() {
+                    return;
+                }
+                let Some((_, source)) = dialog.sidebar.as_ref() else { return };
+                let remote = values.text("name").trim().to_owned();
+                if source == "local" {
+                    app.act_from_ref_dialog(tab, Action::AddRemote { name: remote, url: values.text("url").trim().to_owned() });
+                    return;
+                }
+                let Some(branch) = &branch else { return };
+                let target = values.text("owner");
+                let Some(destination) = dialog.hosted_init.as_ref().and_then(HostedInit::ready)
+                    .and_then(|targets| targets.iter().find(|entry| entry.id == target))
+                else { return };
+                let request = publishing::PublishRequest {
+                    service: source.clone(),
+                    target,
+                    name: values.text("repository").trim().to_owned(),
+                    description: if publishing::supports_description(source) { values.text("description").trim().to_owned() } else { String::new() },
+                    visibility: values.text("visibility"),
+                    remote,
+                    branch: branch.clone(),
+                    head: head.clone(),
+                };
+                app.review_existing_publish(tab, &path, request, destination.label.clone());
+            });
+        dialog.sidebar = Some((sources, "local".into()));
+        dialog.hosted_init = Some(HostedInit { source: "local".into(), publish_existing: true, ..Default::default() });
+        dialog.stay_open = true;
+        self.dialog = Some(dialog);
+    }
+
+    fn review_existing_publish(&mut self, tab: u64, path: &str, request: publishing::PublishRequest, destination: String) {
+        let previous = self.dialog.take();
+        let visibility = publishing::visibility_options(&request.service, &request.target)
+            .iter().find(|(id, _)| *id == request.visibility).map_or(request.visibility.as_str(), |(_, name)| *name);
+        let reference = format!("refs/heads/{}", request.branch);
+        let push = if request.head.is_empty() {
+            format!("Branch  {reference}\nInitial push will be available after the first commit.")
+        } else {
+            format!("Local branch  {reference}\nCommit  {}\nDestination branch  {reference}", request.head)
+        };
+        let provider = hosting::label(&request.service);
+        let summary = format!(
+            "Service  {provider}\nDestination  {destination}\nRepository  {}\nVisibility  {visibility}\nLocal remote name  {}\n\n{push}",
+            request.name, request.remote,
+        );
+        let path = path.to_owned();
+        let label = if request.head.is_empty() { "Create and Attach" } else { "Create and Push" };
+        let mut dialog = Dialog::new("Review hosted publishing", Body::Info(summary)).width(590.0)
+            .choice("Back", Kind::Default, move |app, _| app.dialog = previous)
+            .retry_choice(label, Kind::Primary, move |app, values| {
+                let Some(dialog) = app.dialog.as_mut() else { return };
+                let saved_url = values.text("createdUrl");
+                dialog.error = None;
+                dialog.busy = Some(if saved_url.is_empty() { "Creating repository…" } else { "Connecting remote…" }.into());
+                let token = dialog.token;
+                let engine = app.engine.clone();
+                let request = request.clone();
+                let path = path.clone();
+                app.spawn(move || {
+                    let root = std::path::Path::new(&path);
+                    let result = if saved_url.is_empty() {
+                        publishing::publish(root, &request, &engine.jobs)
+                    } else {
+                        Ok(publishing::resume(root, &request, &saved_url, &engine.jobs))
+                    };
+                    super::Msg::Apply(Box::new(move |app| app.existing_publish_finished(tab, token, result)))
+                });
+            });
+        dialog.stay_open = true;
+        self.dialog = Some(dialog);
+    }
+
+    fn existing_publish_finished(&mut self, tab: u64, token: u64, result: Result<publishing::PublishResult, String>) {
+        if result.is_ok() {
+            self.load_repo(tab);
+        }
+        let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.token == token) else { return };
+        dialog.busy = None;
+        match result {
+            Err(error) => dialog.error = Some(error),
+            Ok(result) if result.error.is_some() => {
+                dialog.error = result.error;
+                dialog.values.0.insert("createdUrl".into(), Value::Text(result.url));
+                dialog.choices.retain(|choice| choice.label != "Back");
+                if let Some(retry) = dialog.choices.first_mut() {
+                    retry.label = "Retry Connection and Push".into();
+                }
+                dialog.cancel = Some("Close".into());
+            }
+            Ok(result) => {
+                self.dialog = None;
+                self.toast(true, if result.pushed { "Repository created and branch pushed" } else { "Repository created and remote attached" });
+            }
+        }
+    }
+
     fn update_init_source(&mut self, dialog: &mut Dialog) {
         let Some(init) = &mut dialog.hosted_init else { return };
         let Some((_, source)) = &dialog.sidebar else { return };
+        if init.publish_existing {
+            let publish = source != "local";
+            dialog.values.0.insert("publishExisting".into(), Value::Flag(publish));
+            if let Some(choice) = dialog.choices.first_mut() {
+                choice.label = if publish { "Review Publishing" } else { "Attach Remote" }.into();
+            }
+        }
         if init.source != *source {
             init.source = source.clone();
             init.reload();
@@ -1060,6 +1204,17 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
             }
             let grid = *grid && ui.available_width() >= 420.0;
             let mut fields = fields.clone();
+            if let Some(init) = dialog.hosted_init.as_ref().filter(|init| init.publish_existing) {
+                let text = if init.source == "local" {
+                    "Attach an existing repository"
+                } else {
+                    fields.retain(|field| field.key != "url");
+                    fields.insert(0, Field::new("repository", "Repository name", FieldKind::Text));
+                    "Create a hosted repository"
+                };
+                ui.label(RichText::new(text).size(15.0).color(c.white(1.0)));
+                ui.add_space(12.0);
+            }
             if let Some(init) = &dialog.hosted_init
                 && let Some(targets) = init.ready()
                 && dialog.sidebar.as_ref().is_some_and(|(_, source)| *source == init.source)
@@ -1336,6 +1491,61 @@ fn headless_hosted_create_prompts_for_connection_and_requires_a_destination() {
     dialog.values.0.insert("owner".into(), Value::Text("org:team".into()));
     assert_eq!(dialog.values.text("visibility"), "private");
     assert!(dialog.blocked().is_none());
+}
+
+#[test]
+fn hosted_remote_review_pins_the_destination_and_reuses_the_form() {
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx);
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let mut repo = super::repo::RepoTab::new("/fixture");
+    let sha = "a".repeat(40);
+    repo.view = Some(gitcraft_core::session::RepoView {
+        path: "/fixture".into(),
+        name: "sample-project".into(),
+        data: gitcraft_core::git::RepoData {
+            head_branch: Some("feature/demo".into()),
+            head_sha: sha.clone(),
+            remotes: vec!["origin".into()],
+            ..Default::default()
+        },
+        graph: Default::default(),
+        history_cursor: None,
+        undo: Default::default(),
+    });
+    app.repos.insert(1, repo);
+    app.remote_dialog(1);
+    let mut dialog = app.dialog.take().unwrap();
+    assert_eq!(dialog.values.text("name"), "publish");
+    assert!(dialog.blocked().is_some());
+    dialog.sidebar.as_mut().unwrap().1 = "github".into();
+    let hosted = dialog.hosted_init.as_mut().unwrap();
+    hosted.source = "github".into();
+    hosted.request = 1;
+    hosted.targets = InitTargets::Ready(vec![publishing::Target { id: "org:team".into(), label: "Team".into() }]);
+    app.update_init_source(&mut dialog);
+    dialog.values.0.insert("owner".into(), Value::Text("org:team".into()));
+    dialog.values.0.insert("visibility".into(), Value::Text("private".into()));
+    assert!(dialog.blocked().is_none());
+    let submit = dialog.choices[0].again.clone().unwrap();
+    let values = dialog.values.clone();
+    app.dialog = Some(dialog);
+    submit(&mut app, &values);
+
+    let mut review = app.dialog.take().unwrap();
+    let Body::Info(summary) = &review.body else { panic!("expected a read-only publishing review") };
+    assert!(summary.contains("Destination  Team"));
+    assert!(summary.contains("Repository  sample-project"));
+    assert!(summary.contains("Visibility  Private"));
+    assert!(summary.contains("Local branch  refs/heads/feature/demo"));
+    assert!(summary.contains("Destination branch  refs/heads/feature/demo"));
+    assert!(summary.contains(&sha));
+    let back = review.choices.remove(0);
+    (back.then)(&mut app, &Values::default());
+    let dialog = app.dialog.as_ref().unwrap();
+    assert_eq!(dialog.values.text("owner"), "org:team");
+    assert_eq!(dialog.values.text("repository"), "sample-project");
+    assert_eq!(dialog.values.text("name"), "publish");
 }
 
 #[test]

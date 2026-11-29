@@ -438,11 +438,7 @@ impl App {
     }
 
     pub(crate) fn add_remote(&mut self, tab: u64) {
-        let fields = vec![Field::new("name", "Remote name", FieldKind::Text), Field::new("url", "Remote URL", FieldKind::Text).placeholder("https://github.com/owner/project.git")];
-        let d = Dialog::form("Add a remote", fields, "Add Remote", move |app, v| app.act(tab, Action::AddRemote { name: s(v, "name"), url: s(v, "url") }))
-            .text_value("name", "origin")
-            .checked(|v| (v.text("name").trim().is_empty() || v.text("url").trim().is_empty()).then(String::new));
-        self.dialog = Some(d);
+        self.remote_dialog(tab);
     }
 
     pub(crate) fn open_remote_details(&mut self, tab: u64, name: String) {

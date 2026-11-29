@@ -27,6 +27,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Review the old and new commit IDs after a rebase and open a comparison from the repository view.
 - Inspect binary file sizes and Git LFS object status in file previews. Download one LFS object to the cache, then restore its matching working file separately.
 - Inspect a submodule's recorded, staged and checked-out revisions and local changes. Review a URL change before Git updates .gitmodules and synchronizes the registered submodule.
+- Attach a remote by URL or create a hosted repository from an existing local repository. Review its destination, visibility and exact branch tip before creating it and pushing.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
