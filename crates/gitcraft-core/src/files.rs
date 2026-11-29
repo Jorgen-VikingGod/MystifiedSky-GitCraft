@@ -584,8 +584,11 @@ pub struct FormatPreview {
 pub fn preview_save_format(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat) -> Result<FormatPreview, String> {
     repo_file(dir, file)?;
     validate_format(dir, file, format)?;
-    let before = preview_contents(dir, WORKDIR, file, LARGE_PREVIEW_MAX)
-        .map_err(|_| "The file is too large for format preview.")?;
+    let before = match preview_contents(dir, WORKDIR, file, LARGE_PREVIEW_MAX) {
+        PreviewBytes::Ready(bytes) => Some(bytes),
+        PreviewBytes::Missing => None,
+        PreviewBytes::TooLarge(_) => return Err("The file is too large for format preview.".into()),
+    };
     check_content_token(before.as_deref(), expected)?;
     let before = before.unwrap_or_default();
     let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);

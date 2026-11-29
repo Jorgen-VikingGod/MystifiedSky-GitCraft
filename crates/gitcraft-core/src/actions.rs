@@ -1968,7 +1968,7 @@ impl Engine {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record("Download LFS object", &output);
+                self.record(Some(dir), "Download LFS object", "Download LFS object", &output);
                 done(output, "LFS object downloaded to the local cache")
             }
             Action::LfsCheckoutObject { file, oid } => {
@@ -1977,7 +1977,7 @@ impl Engine {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record("Restore LFS file", &output);
+                self.record(Some(dir), "Restore LFS file", "Restore LFS file", &output);
                 done(output, "Restored the LFS working file")
             }
             Action::LfsPrune { preview } => {

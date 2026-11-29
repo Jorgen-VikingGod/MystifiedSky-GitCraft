@@ -151,10 +151,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - File diffs keep previous and next change above file actions. Narrow panes move view modes, word wrap, and whitespace options into a Display menu and keep a back button on the file header.
 - The tag dialog shows the exact target commit and Git's tag signing settings, with room for a multiline annotation. Annotated tags honor Git's signing preference, and when Git rejects a tag, your name and annotation stay in the dialog.
 
-- Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
 - The tab strip shows the name of the workspace you opened, with an icon on narrow windows. Select it to manage workspaces.
 
-- Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
 - Keyboard Shortcuts shows where a binding applies, explains conflicts and previews the platform default before restoring it.
 - Show the effective Pull, Checkout and Conflict Prevention settings and where their values come from. Restore a single setting to its inherited value.
 - Agents shows when a hook last reported, the worktree it belongs to and where to restore missing reports. Saved sessions show their own activity status.
