@@ -203,6 +203,7 @@ pub enum Action {
     PushBranch { branch: String },
     PullBranch { branch: String },
     Stash { message: String },
+    StashTracked { message: String },
     StashKeepIndex { message: String },
     StashUntracked { message: String },
     StashHunk { file: String, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine> },
@@ -1326,12 +1327,13 @@ impl Engine {
                 }
                 self.perform_locked(repo, Action::FastForward { branch, to: upstream.into() })
             }
-            Action::Stash { ref message } | Action::StashKeepIndex { ref message } | Action::StashUntracked { ref message } => {
+            Action::Stash { ref message } | Action::StashTracked { ref message } | Action::StashKeepIndex { ref message } | Action::StashUntracked { ref message } => {
                 if let Err(error) = self.check_stash_allowed(dir) { return done(error, ""); }
                 let branch = git::run(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim().to_string();
                 let msg = stash_message(message, &branch);
                 let o = match action {
                     Action::StashKeepIndex { .. } => self.git(dir, &["stash", "push", "--include-untracked", "--keep-index", "-m", &msg]),
+                    Action::StashTracked { .. } => self.git(dir, &["stash", "push", "-m", &msg]),
                     Action::StashUntracked { .. } => crate::files::stash_untracked(dir, &msg),
                     _ => self.git(dir, &["stash", "push", "--include-untracked", "-m", &msg]),
                 };
@@ -2692,6 +2694,33 @@ mod tests {
         assert_eq!(git::run(path, &["show", ":mixed.txt"]).stdout.replace("\r\n", "\n"), staged);
         assert_eq!(std::fs::read_to_string(file).unwrap().replace("\r\n", "\n"), worktree);
         assert_eq!(std::fs::read_to_string(path.join("untracked.txt")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn tracked_stash_leaves_untracked_files_and_can_restore_the_index() {
+        let (path, repo, engine) = drop_repo("stash-tracked");
+        let staged = path.join("base.txt");
+        let unstaged = path.join("tracked.txt");
+        fs::write(&unstaged, "original\n").unwrap();
+        assert!(git::run(&path, &["add", "tracked.txt"]).ok);
+        assert!(git::run(&path, &["commit", "-qm", "track another file"]).ok);
+        fs::write(&staged, "staged\n").unwrap();
+        assert!(git::run(&path, &["add", "base.txt"]).ok);
+        fs::write(&unstaged, "unstaged\n").unwrap();
+        fs::write(path.join("new.txt"), "untouched").unwrap();
+
+        let result = engine.perform(&repo, Action::StashTracked { message: "Tracked edits".into() });
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(git::run(&path, &["status", "--porcelain"]).stdout.trim(), "?? new.txt");
+        assert_eq!(fs::read_to_string(path.join("new.txt")).unwrap(), "untouched");
+
+        let result = engine.perform(&repo, Action::StashPop { index: 0, expected: None, without_index: false });
+        assert!(result.ok, "{}", result.message);
+        let status = git::run(&path, &["status", "--porcelain"]).stdout;
+        for entry in ["M  base.txt", " M tracked.txt", "?? new.txt"] {
+            assert!(status.lines().any(|line| line == entry), "{status}");
+        }
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

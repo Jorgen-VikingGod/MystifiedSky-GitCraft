@@ -387,7 +387,7 @@ fn busy_label(a: &Action) -> &'static str {
         Action::CheckoutRemote { .. } => "Checking out remote branch…",
         Action::Merge { .. } => "Merging…",
         Action::Rebase { .. } => "Rebasing…",
-        Action::Stash { .. } => "Stashing…",
+        Action::Stash { .. } | Action::StashTracked { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => "Stashing…",
         _ => "Working…",
     }
 }
@@ -397,7 +397,7 @@ fn spin_for(a: &Action) -> Option<&'static str> {
         Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } => Some("fetch"),
         Action::Pull { .. } => Some("pull"),
         Action::Push { .. } => Some("push"),
-        Action::Stash { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => Some("stash"),
+        Action::Stash { .. } | Action::StashTracked { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => Some("stash"),
         Action::StashPop { .. } => Some("pop"),
         _ => None,
     }

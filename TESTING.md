@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Stage one file, edit a second tracked file, and create a new file. Check the staged and unstaged counts near the Commit button. Type drafts in Commit and Stash and switch tabs to verify they remain separate. Stash **Tracked changes only**, confirm the new file stays, and pop the stash to check the index is restored. With only the new file remaining, check that the Patch button is disabled.
+
 - Set a repository-local author, SSH signing format, and test signing key in a disposable repo. Expand **Commit options** and verify they match Git. Toggle **Amend previous commit** and check that it shows the previous commit author. Leave signing enabled for the preview without attempting a signed commit with the test key.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.

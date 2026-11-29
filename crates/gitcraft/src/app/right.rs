@@ -75,6 +75,7 @@ pub struct WorkUi {
     pub staged_closed: bool,
     file_filter: String,
     pub stash_message: String,
+    stash_scope: StashScope,
     pub skip_hooks: Option<bool>,
     pub sign_off: bool,
     pub coauthors: String,
@@ -96,6 +97,46 @@ pub enum WorkTab {
     Commit,
     Stash,
     Patch,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum StashScope {
+    #[default]
+    All,
+    Tracked,
+    KeepStaged,
+    Untracked,
+}
+
+impl StashScope {
+    const CHOICES: [Self; 4] = [Self::All, Self::Tracked, Self::KeepStaged, Self::Untracked];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All changes",
+            Self::Tracked => "Tracked changes only",
+            Self::KeepStaged => "Keep staged changes",
+            Self::Untracked => "Untracked files only",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::All => "Include staged, unstaged, and untracked files.",
+            Self::Tracked => "New untracked files stay in the working folder.",
+            Self::KeepStaged => "Stash changes and new files while keeping staged changes in place.",
+            Self::Untracked => "Leave tracked edits and the index in place.",
+        }
+    }
+
+    fn action(self, message: String) -> Action {
+        match self {
+            Self::All => Action::Stash { message },
+            Self::Tracked => Action::StashTracked { message },
+            Self::KeepStaged => Action::StashKeepIndex { message },
+            Self::Untracked => Action::StashUntracked { message },
+        }
+    }
 }
 
 /// The heights the work form can take, leaving the file lists at least 60 px.
@@ -781,7 +822,11 @@ impl App {
         }
         // The bottom controls keep their place; their height is known from the last frame.
         let bottom_id = egui::Id::NULL.with(("work_bottom_h", tab, work_tab_id(wu.tab), wu.tab == WorkTab::Commit && wu.options_open));
-        let bottom_estimate = if wu.tab == WorkTab::Commit { if wu.options_open { 200.0 } else { 88.0 } } else { 56.0 };
+        let bottom_estimate = if wu.tab == WorkTab::Commit && wu.options_open {
+            220.0
+        } else {
+            bottom_fixed_height(wu.tab, wu.options_open)
+        };
         let bottom_h = ui.data(|d| d.get_temp::<f32>(bottom_id)).unwrap_or(bottom_estimate).min((form_h - 50.0).max(0.0));
         let middle_h = (form_h - 20.0 - 30.0 - bottom_h).max(0.0);
         work_form_scroll(tab, middle_h).show(ui, |ui| {
@@ -879,10 +924,6 @@ impl App {
                                     later.push(Box::new(move |app| app.ai_stash_title(tab)));
                                 }
                             });
-                            ui.horizontal(|ui| {
-                                ui.add_space(10.0);
-                                ui.label(egui::RichText::new("Staged and unstaged changes, including new files, are stashed.").size(12.0).color(c.fg3));
-                            });
                             ui.add_space(8.0);
                         });
                     }
@@ -970,13 +1011,44 @@ impl App {
                         egui::ScrollArea::vertical().id_salt(("work_options", tab)).max_height(options_h).auto_shrink([false, true]).show(ui, |ui| rows(ui));
                     }
                 }
+                let caption = if draft.amend && staged_count == 0 {
+                    "Amend message only".to_owned()
+                } else {
+                    format!("{staged_count} staged · {unstaged_count} unstaged stay")
+                };
+                ui.add(egui::Label::new(egui::RichText::new(caption).size(11.5).color(c.fg3)).truncate())
+                    .tip("Commit includes the staged changes. Unstaged edits and untracked files stay in the working folder.");
             }
+            if wu.tab == WorkTab::Stash {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Scope").size(11.5).color(c.fg3));
+                    let current = wu.stash_scope;
+                    egui::ComboBox::from_id_salt(("stash_scope", tab)).selected_text(current.label()).width(164.0)
+                        .show_ui(ui, |ui| {
+                            for scope in StashScope::CHOICES {
+                                ui.selectable_value(&mut wu.stash_scope, scope, scope.label()).tip(scope.hint());
+                            }
+                        }).response.tip(current.hint());
+                });
+            }
+            let tracked_count = || status.staged.iter().chain(status.unstaged.iter().filter(|file| file.status != '?'))
+                .map(|file| &file.path).collect::<BTreeSet<_>>().len();
             let (label, enabled) = match wu.tab {
                 _ if r.running.is_some() => ("Waiting for Git".to_owned(), false),
-                WorkTab::Patch if total == 0 => ("No Changes for a Patch".to_owned(), false),
-                WorkTab::Patch => (format!("Save {total} File Change{} as a Patch", if total == 1 { "" } else { "s" }), true),
-                WorkTab::Stash if total == 0 => ("No Changes to Stash".to_owned(), false),
-                WorkTab::Stash => (format!("Stash Changes to {total} File{}", if total == 1 { "" } else { "s" }), true),
+                WorkTab::Patch if tracked_count() == 0 => ("No Tracked Changes for a Patch".to_owned(), false),
+                WorkTab::Patch => ("Save Patch".to_owned(), true),
+                WorkTab::Stash => {
+                    let count = match wu.stash_scope {
+                        StashScope::All | StashScope::KeepStaged => total,
+                        StashScope::Tracked => tracked_count(),
+                        StashScope::Untracked => status.unstaged.iter().filter(|file| file.status == '?').count(),
+                    };
+                    if count == 0 {
+                        ("No Changes in This Scope".to_owned(), false)
+                    } else {
+                        (format!("Stash Changes to {count} File{}", if count == 1 { "" } else { "s" }), true)
+                    }
+                }
                 _ if !conflicted.is_empty() => (format!("Resolve {} Conflict{} to Commit", conflicted.len(), if conflicted.len() == 1 { "" } else { "s" }), false),
                 _ if merging && !draft.summary.trim().is_empty() => ("Commit and Merge".to_owned(), true),
                 _ if total == 0 && !draft.amend => ("No Changes to Commit".to_owned(), false),
@@ -1006,8 +1078,8 @@ impl App {
                     }
                     WorkTab::Stash => {
                         // The title stays while Git runs and if it fails; it is cleared once the stash is made.
-                        let message = wu.stash_message.clone();
-                        later.push(Box::new(move |app| app.act(tab, Action::Stash { message })));
+                        let action = wu.stash_scope.action(wu.stash_message.clone());
+                        later.push(Box::new(move |app| app.act(tab, action)));
                     }
                     WorkTab::Commit => commit_now = Some(false),
                 }
@@ -1588,9 +1660,10 @@ fn work_list_height(available: f32, box_h: f32, form_min: f32) -> f32 {
 /// The footer height besides the optional options fields.
 fn bottom_fixed_height(tab: WorkTab, options_open: bool) -> f32 {
     match tab {
-        WorkTab::Commit if options_open => 96.0,
-        WorkTab::Commit => 88.0,
-        WorkTab::Stash | WorkTab::Patch => 56.0,
+        WorkTab::Commit if options_open => 116.0,
+        WorkTab::Commit => 108.0,
+        WorkTab::Stash => 84.0,
+        WorkTab::Patch => 56.0,
     }
 }
 
@@ -1798,9 +1871,9 @@ mod tests {
         assert_eq!(min_form_height(WorkTab::Commit, false, 18.0), 264.0);
         assert_eq!(min_form_height(WorkTab::Commit, true, 18.0), 374.0);
         assert_eq!(min_form_height(WorkTab::Stash, false, 18.0), 264.0);
-        assert_eq!(bottom_fixed_height(WorkTab::Commit, false), 88.0);
-        assert_eq!(bottom_fixed_height(WorkTab::Commit, true), 96.0);
-        assert_eq!(bottom_fixed_height(WorkTab::Stash, false), 56.0);
+        assert_eq!(bottom_fixed_height(WorkTab::Commit, false), 108.0);
+        assert_eq!(bottom_fixed_height(WorkTab::Commit, true), 116.0);
+        assert_eq!(bottom_fixed_height(WorkTab::Stash, false), 84.0);
         assert_eq!(clamped_base_height(10.0, 264.0, 0.0), 264.0);
         assert_eq!(clamped_base_height(900.0, 264.0, 0.0), WORK_FORM_MAX);
         assert_eq!(clamped_base_height(320.0, 264.0, 0.0), 320.0);
