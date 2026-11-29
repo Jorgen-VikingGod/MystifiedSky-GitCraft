@@ -194,6 +194,7 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 - In UI Customization, pick Dark, Light and both High Contrast themes in the preview. Verify that the sample colors switch independently of the main window's Theme setting. Narrow the window and verify the selected row and warning wrap without clipping.
 - In Keyboard Shortcuts, assign the same key to two global commands, then assign it to a terminal command. Check the same-scope and context-overlap labels and hover for the affected command names. Click Reset, cancel once, then restore the displayed default and verify the assignment.
 - Trigger a failed fetch in a disposable repository. Open the notification inbox and follow the error's **Activity Log** link. In Preferences, turn off Git job notices and verify the failure still appears beside the action. Check a hosting error and an update error with their respective categories enabled and disabled.
+- Open Agents with a main checkout and a linked worktree nested inside it. Send a hook event from a directory in the linked worktree and verify it appears only on that card. Hover the report time for its exact timestamp and working folder. End the fixture session and check the recovery link opens Agent Preferences.
 
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 

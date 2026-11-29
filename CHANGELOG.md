@@ -145,6 +145,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
 - Keyboard Shortcuts shows where a binding applies, explains conflicts and previews the platform default before restoring it.
 - Show the effective Pull, Checkout and Conflict Prevention settings and where their values come from. Restore a single setting to its inherited value.
+- Agents shows when a hook last reported, the worktree it belongs to and where to restore missing reports. Saved sessions show their own activity status.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

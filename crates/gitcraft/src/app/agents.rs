@@ -97,10 +97,19 @@ pub fn agent_launch(ai: &Value, shell: &str, args: &str, agent: &str, resume: Op
 fn session_status(a: Option<&AgentSession>) -> &'static str {
     match a.map(|a| a.status.as_str()) {
         None => "No saved sessions",
-        Some("recent") => "Recent activity",
-        Some("finished") => "Last turn finished",
-        _ => "No recent activity",
+        Some("recent") => "Recent saved activity",
+        Some("finished") => "Saved turn completed",
+        _ => "Older saved activity",
     }
+}
+
+fn worktree_for_agent<'a>(cwd: &str, worktrees: &'a [Worktree]) -> Option<&'a Worktree> {
+    let cwd = folder_key(cwd);
+    worktrees.iter().filter_map(|worktree| {
+        let root = folder_key(&worktree.path);
+        let matches = cwd == root || cwd.strip_prefix(&root).is_some_and(|suffix| suffix.starts_with('/'));
+        matches.then_some((root.len(), worktree))
+    }).max_by_key(|(length, _)| *length).map(|(_, worktree)| worktree)
 }
 
 /// What the Agents view has read for a tab.
@@ -122,6 +131,7 @@ pub struct AgentsUi {
     /// What the agents' status hooks last reported (see `gitcraft_core::agent_status`), and when it was read.
     pub live: Vec<gitcraft_core::agent_status::AgentState>,
     pub live_at: Option<Instant>,
+    live_loaded: bool,
     /// Permission requests whose command is shown in full.
     pub expanded_requests: std::collections::HashSet<String>,
 }
@@ -248,9 +258,21 @@ impl App {
     pub(crate) fn want_agent_status(&mut self, tab: u64) {
         self.spawn(move || {
             let live = gitcraft_core::agent_status::read_all();
+            #[cfg(windows)]
+            let live = live.into_iter().map(|mut state| {
+                // A hook can inherit Windows' short form of the project directory.
+                if state.cwd.contains('~') && state.cwd.as_bytes().get(1) == Some(&b':')
+                    && let Ok(path) = std::fs::canonicalize(&state.cwd)
+                {
+                    let path = path.to_string_lossy();
+                    state.cwd = path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned();
+                }
+                state
+            }).collect();
             super::Msg::Apply(Box::new(move |app: &mut App| {
                 if let Some(r) = app.repo_mut(tab) {
                     r.agents.live = live;
+                    r.agents.live_loaded = true;
                 }
             }))
         });
@@ -324,6 +346,12 @@ impl App {
         let mut grouped: HashMap<String, Vec<AgentSession>> = HashMap::new();
         for s in sessions {
             grouped.entry(folder_key(&s.path)).or_default().push(s);
+        }
+        let mut hook_reports: HashMap<String, Vec<gitcraft_core::agent_status::AgentState>> = HashMap::new();
+        for state in &au.live {
+            if let Some(worktree) = worktree_for_agent(&state.cwd, &worktrees) {
+                hook_reports.entry(worktree.path.clone()).or_default().push(state.clone());
+            }
         }
         let agent = self.settings.string("codingAgent", "claude");
         let agent_name = agent_label(&agent);
@@ -427,9 +455,21 @@ impl App {
                     }
                     _ => {}
                 }
+                if au.live_loaded && hook_reports.is_empty() {
+                    egui::Frame::new().fill(c.field).corner_radius(CornerRadius::same(4))
+                        .inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                            ui.label(RichText::new("No recent hook reports").size(12.0).strong());
+                            ui.add(egui::Label::new(RichText::new("Enable the hook for Claude Code or Codex CLI, then restart the agent in its worktree.").size(11.5).color(c.fg2)).wrap());
+                            if widgets::link(ui, "Agent Preferences", 12.0).clicked() {
+                                later.push(Box::new(|app| app.open_prefs(Some("agents"))));
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
                 for wt in &visible {
                     let list = grouped.get(&folder_key(&wt.path)).cloned().unwrap_or_default();
-                    self.agent_worktree(ui, tab, v, wt, &list, au, &agent, later);
+                    let reports = hook_reports.get(&wt.path).map(Vec::as_slice).unwrap_or(&[]);
+                    self.agent_worktree(ui, tab, v, wt, &list, reports, au, &agent, later);
                 }
                 if visible.is_empty() {
                     ui.label(RichText::new("No matching worktrees or sessions.").size(12.0).color(c.fg2));
@@ -445,7 +485,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn agent_worktree(&self, ui: &mut Ui, tab: u64, v: &gitcraft_core::session::RepoView, wt: &Worktree, sessions: &[AgentSession], au: &mut AgentsUi, agent: &str, later: &mut Vec<Later>) {
+    fn agent_worktree(&self, ui: &mut Ui, tab: u64, v: &gitcraft_core::session::RepoView, wt: &Worktree, sessions: &[AgentSession], reports: &[gitcraft_core::agent_status::AgentState], au: &mut AgentsUi, agent: &str, later: &mut Vec<Later>) {
         let c = p();
         let current = same_folder(&wt.path, &v.path);
         let status: Option<Result<WorkStatus, ()>> = if current {
@@ -569,8 +609,7 @@ impl App {
                 }
             });
             // What the agents running here report: their state, and a permission request to answer.
-            let here: Vec<gitcraft_core::agent_status::AgentState> = au.live.iter().filter(|s| same_folder(&s.cwd, &wt.path) || std::path::Path::new(&s.cwd).starts_with(&wt.path)).cloned().collect();
-            for state in &here {
+            for state in reports {
                 let (label, color) = match state.state.as_str() {
                     "running" => ("Running", ACCENT),
                     "waiting" => ("Waiting for you", WARN),
@@ -578,9 +617,16 @@ impl App {
                     _ => ("Done", GOOD),
                 };
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
                     egui::Frame::new().fill(color.gamma_multiply(0.2)).stroke(Stroke::new(1.0, color)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| {
                         ui.label(RichText::new(format!("{} · {label}", agent_label(&state.agent).unwrap_or("Agent"))).size(11.5).color(c.white(0.95)));
                     });
+                    if let Ok(timestamp) = i64::try_from(state.time) {
+                        let (when, _) = super::history::time_since(timestamp, chrono::Local::now().timestamp());
+                        let recorded = widgets::format_date(timestamp, "MM/DD/YYYY @ h:mm A");
+                        ui.label(RichText::new(format!("Hook report · {when}")).size(11.5).color(c.fg2))
+                            .tip(format!("Reported {recorded}\nWorktree · {}\nWorking folder · {}", wt.path, state.cwd));
+                    }
                     if !state.message.is_empty() && state.request.is_none() {
                         ui.add(egui::Label::new(RichText::new(&state.message).size(11.5).color(c.fg2)).truncate());
                     }
@@ -622,7 +668,7 @@ impl App {
             ui.painter().text(pos2(row.left() + 24.0, row.center().y), egui::Align2::LEFT_CENTER, session_status(sessions.first()), egui::FontId::proportional(12.0), c.fg2);
             let n = sessions.len();
             ui.painter().text(pos2(row.right() - 10.0, row.center().y), egui::Align2::RIGHT_CENTER, format!("{n} session{}", if n == 1 { "" } else { "s" }), egui::FontId::proportional(11.0), c.fg3);
-            resp.tip("Status reflects saved activity, not a live process check.");
+            resp.tip("Session history reflects activity saved by the agent.");
             let now = chrono::Local::now().timestamp();
             for a in &shown {
                 let (row, resp) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
@@ -697,6 +743,15 @@ mod tests {
         let (cmd, _) = agent_launch(&serde_json::json!({}), "bash", " --flag ", "claude", None).unwrap();
         assert_eq!(cmd, "claude --flag");
         assert!(agent_launch(&serde_json::json!({}), "bash", "", "claude", Some("x; rm")).is_err());
+    }
+
+    #[test]
+    fn agent_reports_use_the_most_specific_worktree_boundary() {
+        let make = |path: &str| Worktree { path: path.into(), branch: String::new(), locked: false, prunable: false };
+        let worktrees = [make("C:/repo"), make("C:/repo/worktrees/test")];
+        assert_eq!(worktree_for_agent("c:\\REPO\\worktrees\\test\\src", &worktrees).unwrap().path, worktrees[1].path);
+        assert_eq!(worktree_for_agent("C:/repo/worktrees/testing", &worktrees).unwrap().path, worktrees[0].path);
+        assert!(worktree_for_agent("C:/repository/src", &worktrees).is_none());
     }
 }
 
