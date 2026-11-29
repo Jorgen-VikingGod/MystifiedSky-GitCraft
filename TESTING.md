@@ -2,6 +2,8 @@
 
 Use automated tests on each OS, then test the installed app in a real desktop session. The release workflow builds packages for all three platforms; the test workflow runs the suites on each OS. Neither replaces interactive validation.
 
+From **Help > Guided Sample Workflows**, open each sample and follow its instructions. Verify that the merge pauses with settings.txt conflicted, the stash stays available when popping conflicts with notes.txt, and the commit review can open checklist.md from the full tree. Close a sample, resume it from Help, and start a new one to check that it has fresh history and no remote.
+
 ## Ubuntu on a Windows development machine
 
 For quick Linux development, use a separate Ubuntu 24.04 WSL 2 distribution with WSLg. From an administrator PowerShell terminal:

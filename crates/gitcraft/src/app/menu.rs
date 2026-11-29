@@ -75,6 +75,7 @@ impl App {
         let help = vec![
             i("palette:toggle", "Command Palette"),
             i("ui:shortcuts", "Keyboard Shortcuts"),
+            i("help.guided_demo", "Guided Sample Workflows"),
             i("help.plan", "Feature Plan"),
             i("help.diagnostics", "Copy diagnostics"),
             i("ui:activityLog", "View Activity Logs"),
@@ -140,6 +141,7 @@ impl App {
             "app.sign_out" => self.sign_out_all(),
             "ui:detailPanelBottom" => self.settings.toggle("rightPanelBottom", false),
             "help.plan" => self.plan_dialog(),
+            "help.guided_demo" => self.guided_sample_dialog(),
             "help.diagnostics" => self.copy_diagnostics(ctx),
             "help.release_notes" => self.open_url(RELEASES_URL),
             "help.discord" => self.open_url(DISCORD_URL),

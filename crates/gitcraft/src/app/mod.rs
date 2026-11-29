@@ -204,6 +204,7 @@ pub struct App {
     /// What the status bar says is running.
     pub(crate) busy: Option<String>,
     sample_loading: bool,
+    guided_demo: Option<(String, gitcraft_core::sample::GuidedWorkflow)>,
     pub(crate) job: Option<Job>,
     pub(crate) drafts: HashMap<String, repo::Draft>,
     /// Drafts to set once the action that asked for them is queued.
@@ -315,6 +316,7 @@ impl App {
             })),
             busy: None,
             sample_loading: false,
+            guided_demo: None,
             job: None,
             drafts: HashMap::new(),
             pending_drafts: Vec::new(),
