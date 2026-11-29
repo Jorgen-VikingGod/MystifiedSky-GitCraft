@@ -2071,13 +2071,32 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
         }
     };
     bar(ui, 34.0, WARN.gamma_multiply(0.25), |ui| {
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(text).size(12.5).color(c.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 8.0;
-            let abort = if merging { "Abort Merge".to_owned() } else { format!("Abort {}", sequencer.unwrap_or("Rebase")) };
-            if widgets::small(ui, Kind::Danger, &abort).clicked() {
+            let operation = sequencer.unwrap_or("Rebase");
+            let abort = if merging { "Abort Merge".to_owned() } else { format!("Abort {operation}") };
+            let proceed = format!("Continue {operation}");
+            let more_actions = rebasing || sequencer.is_some();
+            let (abort_clicked, continue_clicked, skip_clicked) = if ui.available_width() < if more_actions { 340.0 } else { 140.0 } {
+                ui.menu_button("Recovery", |ui| {
+                    let abort_clicked = widgets::small(ui, Kind::Danger, &abort).clicked();
+                    let continue_clicked = more_actions && widgets::small(ui, Kind::Success, &proceed).clicked();
+                    let skip_clicked = more_actions && widgets::small(ui, Kind::Default, "Skip Commit").clicked();
+                    if abort_clicked || continue_clicked || skip_clicked { ui.close(); }
+                    (abort_clicked, continue_clicked, skip_clicked)
+                }).inner.unwrap_or_default()
+            } else {
+                let abort_clicked = widgets::small(ui, Kind::Danger, &abort).clicked();
+                let continue_clicked = more_actions && widgets::small(ui, Kind::Success, &proceed).clicked();
+                let skip_clicked = more_actions && widgets::small(ui, Kind::Default, "Skip Commit").clicked();
+                (abort_clicked, continue_clicked, skip_clicked)
+            };
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+                ui.add(egui::Label::new(egui::RichText::new(&text).size(12.5).color(c.fg)).truncate()).tip(&text);
+            });
+            if abort_clicked {
                 let a = if merging {
                     let Some(merge_head) = v.data.merge_head.clone() else {
                         later.push(Box::new(|app| app.toast(false, "Git could not verify the merge. Refresh the repository and try again.")));
@@ -2114,15 +2133,13 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
                     }));
                 }));
             }
-            if rebasing || sequencer.is_some() {
-                if widgets::small(ui, Kind::Success, &format!("Continue {}", sequencer.unwrap_or("Rebase"))).clicked() {
-                    let a = recovery("continue");
-                    later.push(Box::new(move |app| app.act(tab, a)));
-                }
-                if widgets::small(ui, Kind::Default, "Skip Commit").clicked() {
-                    let a = recovery("skip");
-                    later.push(Box::new(move |app| app.act(tab, a)));
-                }
+            if continue_clicked {
+                let a = recovery("continue");
+                later.push(Box::new(move |app| app.act(tab, a)));
+            }
+            if skip_clicked {
+                let a = recovery("skip");
+                later.push(Box::new(move |app| app.act(tab, a)));
             }
         });
     });
