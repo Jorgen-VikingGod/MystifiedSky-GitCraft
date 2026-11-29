@@ -28,6 +28,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Inspect binary file sizes and Git LFS object status in file previews. Download one LFS object to the cache, then restore its matching working file separately.
 - Inspect a submodule's recorded, staged and checked-out revisions and local changes. Review a URL change before Git updates .gitmodules and synchronizes the registered submodule.
 - Attach a remote by URL or create a hosted repository from an existing local repository. Review its destination, visibility and exact branch tip before creating it and pushing.
+- Save named Launchpad views in each profile, including search, filters, grouping, and row density. Rename and delete views from the same menu. Reloading account data retains the current view.
+
 - Open Local Work from Launchpad to see the branches, changes, linked worktrees and fetch status of open repositories without signing in.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
