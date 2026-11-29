@@ -2376,12 +2376,43 @@ impl App {
                                 let meta = format!("{}  {num}", s(row, "repo"));
                                 let left = r.left() + 34.0;
                                 let age_x = r.right() - 12.0 - age.size().x;
-                                let meta_width = if compact { age_x - left - 12.0 } else { 176.0 };
-                                let meta = widgets::fit(ui, &meta, FontId::proportional(11.5), c.fg3, meta_width.max(0.0));
                                 let text_y = if compact { r.top() + 13.0 } else { r.center().y };
                                 let meta_y = if compact { r.bottom() - 13.0 } else { r.center().y };
+                                let (checks, check_tone) = match row["checks"].as_str() {
+                                    Some("passing") => ("Checks passed", GOOD),
+                                    Some("pending") => ("Checks pending", super::theme::WARN),
+                                    Some("failing") => ("Checks failed", BAD),
+                                    _ => ("Checks unavailable", c.fg3),
+                                };
+                                let check_url = row["checks_url"].as_str();
+                                let mut badge_left = age_x;
+                                let mut opened_check = false;
+                                if !issue {
+                                    let caption = widgets::fit(ui, checks, FontId::proportional(11.0), check_tone,
+                                        (age_x - left - 20.0).clamp(0.0, 116.0));
+                                    let size = vec2(caption.size().x + 12.0, 18.0);
+                                    let badge = Rect::from_min_size(pos2(age_x - 10.0 - size.x, meta_y - 9.0), size);
+                                    if badge.left() >= left {
+                                        badge_left = badge.left();
+                                        let badge_resp = ui.interact(badge, resp.id.with("checks"),
+                                            if check_url.is_some() { Sense::click() } else { Sense::hover() });
+                                        let fill = if badge_resp.hovered() && check_url.is_some() { 0.24 } else { 0.12 };
+                                        ui.painter().rect_filled(badge, CornerRadius::same(4), check_tone.gamma_multiply(fill));
+                                        ui.painter().galley(badge.center() - caption.size() / 2.0, caption, check_tone);
+                                        badge_resp.widget_info(|| egui::WidgetInfo::labeled(
+                                            if check_url.is_some() { egui::Role::Button } else { egui::Role::Label }, true, checks));
+                                        let badge_resp = badge_resp.tip(if check_url.is_some() { format!("{checks} · Open check details") } else { checks.to_owned() });
+                                        if let Some(url) = check_url.filter(|_| badge_resp.clicked()) {
+                                            *open = Some(LaunchpadOpen::Browser(url.to_owned()));
+                                            opened_check = true;
+                                        }
+                                    }
+                                }
+                                let meta_width = if compact { badge_left - left - 12.0 } else { 176.0 };
+                                let meta = widgets::fit(ui, &meta, FontId::proportional(11.5), c.fg3, meta_width.max(0.0));
                                 let mut title_right = age_x - 12.0;
                                 if !compact && !issue {
+                                    title_right = badge_left - 12.0;
                                     let author = widgets::fit(ui, &s(row, "author"), FontId::proportional(11.5), c.fg2, 110.0);
                                     title_right -= author.size().x;
                                     ui.painter().galley(pos2(title_right, text_y - author.size().y / 2.0), author, c.fg2);
@@ -2394,14 +2425,8 @@ impl App {
                                 ui.painter().galley(pos2(age_x, meta_y - age.size().y / 2.0), age, color);
                                 let url = s(row, "url");
                                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
-                                let checks = match row["checks"].as_str() {
-                                    Some("passing") => "Checks passed",
-                                    Some("pending") => "Checks pending",
-                                    Some("failing") => "Checks failed",
-                                    _ => "Checks unavailable",
-                                };
                                 let resp = resp.tip(if issue { title } else { format!("{title}\n{checks}") });
-                                if resp.clicked() {
+                                if resp.clicked() && !opened_check {
                                     *open = Some(if issue { LaunchpadOpen::Browser(url.clone()) } else {
                                         LaunchpadOpen::PullRequest { url: url.clone(), number: row["number"].as_u64().unwrap_or(0) }
                                     });
@@ -2751,14 +2776,20 @@ mod review_tests {
             })],
             started: true, ..Default::default()
         });
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.launchpad(ui));
-        output.textures_delta.clear();
-        let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text.galley.text()),
-            _ => None,
-        }).collect();
-        for label in ["Review needed (1)", "Ready (1)", "Status unavailable (1)"] {
-            assert!(labels.contains(&label), "missing {label}");
+        for width in [500.0, 1000.0] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 780.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.launchpad(ui));
+            output.textures_delta.clear();
+            let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect();
+            for label in ["Review needed (1)", "Ready (1)", "Status unavailable (1)", "Checks passed", "Checks unavailable"] {
+                assert!(labels.contains(&label), "missing {label} at {width}");
+            }
         }
     }
 
