@@ -1174,6 +1174,7 @@ impl App {
                     vec![("default", "Default shell"), ("bash", "bash"), ("zsh", "zsh"), ("fish", "fish")]
                 };
                 row(ui, "Default In-App Terminal", "Changes to this setting will only apply to new tabs or after restarting GitCraft", None, None, false, |ui| self.select(ui, s("termShell"), &shells));
+                row(ui, "Tab moves focus out of the terminal", "Turn off to use Tab and Shift+Tab for shell-native completion and terminal key input.", None, None, false, |ui| self.toggle(ui, s("termTabMovesFocus"), true));
                 let mut options: Vec<(&str, &str)> = vec![("", "Default")];
                 let mut fonts = MONO_FONTS.to_vec();
                 fonts.sort();

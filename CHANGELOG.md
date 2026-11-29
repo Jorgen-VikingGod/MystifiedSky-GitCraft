@@ -49,6 +49,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Preview Git LFS cache cleanup before freeing disk space. GitCraft shows the estimated savings and asks Git LFS to verify that every candidate is backed up before removing its local copy.
 - Filter commit history by several authors and an inclusive commit date range. Save named filters per repository and reuse them from the history filter dialog.
 - Compare image changes with linked zoom and panning, pixel dimensions, and an adjustable overlay.
+- Choose whether Tab moves focus out of the in-app terminal or goes to your shell for completion. Shell-native key handling remains the default.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

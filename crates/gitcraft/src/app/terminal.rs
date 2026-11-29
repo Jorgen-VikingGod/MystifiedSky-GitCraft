@@ -196,7 +196,7 @@ fn color(c: Color, colors: &alacritty_terminal::term::color::Colors, fg: bool) -
 }
 
 /// The bytes a key press sends to the shell.
-fn key_bytes(key: egui::Key, mods: egui::Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
+fn key_bytes(key: egui::Key, mods: egui::Modifiers, app_cursor: bool, shell_tab: bool) -> Option<Vec<u8>> {
     use egui::Key as K;
     let csi = |s: &str| Some(format!("\x1b[{s}").into_bytes());
     let arrow = |c: char| if app_cursor { Some(format!("\x1bO{c}").into_bytes()) } else { Some(format!("\x1b[{c}").into_bytes()) };
@@ -210,7 +210,7 @@ fn key_bytes(key: egui::Key, mods: egui::Modifiers, app_cursor: bool) -> Option<
     match key {
         K::Enter => Some(b"\r".to_vec()),
         K::Backspace => Some(if mods.ctrl { vec![0x08] } else { vec![0x7f] }),
-        K::Tab => Some(if mods.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() }),
+        K::Tab if shell_tab => Some(if mods.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() }),
         K::Escape => Some(b"\x1b".to_vec()),
         K::ArrowUp => arrow('A'),
         K::ArrowDown => arrow('B'),
@@ -546,9 +546,10 @@ impl App {
             resp.request_focus();
         }
         let focused = ui.memory(|m| m.has_focus(id));
+        let shell_tab = !self.settings.flag("termTabMovesFocus", false);
         panel.focused = focused;
         if focused {
-            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: shell_tab, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
         // Input.
         if focused && let Some(tid) = s.id {
@@ -597,7 +598,7 @@ impl App {
                             panel.find.get_or_insert_with(Find::default).focus = true;
                             continue;
                         }
-                        if let Some(b) = key_bytes(key, modifiers, app_cursor) {
+                        if let Some(b) = key_bytes(key, modifiers, app_cursor, shell_tab) {
                             out.push_str(&String::from_utf8_lossy(&b));
                         }
                     }
@@ -885,6 +886,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_focus_setting_leaves_other_shell_keys_unchanged() {
+        use egui::{Key, Modifiers};
+        assert_eq!(key_bytes(Key::Tab, Modifiers::NONE, false, true), Some(b"\t".to_vec()));
+        assert_eq!(key_bytes(Key::Tab, Modifiers::SHIFT, false, true), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(key_bytes(Key::Tab, Modifiers::NONE, false, false), None);
+        assert_eq!(key_bytes(Key::Tab, Modifiers::SHIFT, false, false), None);
+        assert_eq!(key_bytes(Key::ArrowUp, Modifiers::NONE, true, false), Some(b"\x1bOA".to_vec()));
+        assert_eq!(key_bytes(Key::C, Modifiers::CTRL, false, false), Some(vec![3]));
+    }
 
     fn term_with(text: &str) -> Term<Listener> {
         let listener = Listener { replies: Default::default(), title: Default::default() };
