@@ -977,6 +977,14 @@ impl App {
                     target.source = DiffSource::Unstaged;
                     target.untracked = r.view.as_ref().is_some_and(|view| view.data.status.unstaged.iter().any(|file| file.path == target.file && file.status == '?'));
                 }
+                (source, Action::Patch { file, op, hunk, lines, expected, .. })
+                    if target.file == *file && r.diff_ui.target.as_ref() == Some(target)
+                    && matches!((source, op),
+                        (DiffSource::Unstaged, gitcraft_core::files::PatchOp::Stage)
+                        | (DiffSource::Staged, gitcraft_core::files::PatchOp::Unstage)) =>
+                {
+                    r.diff_ui.patch_position = super::diff::patch_position(source, expected, *hunk, lines.as_deref());
+                }
                 _ => {}
             }
         }

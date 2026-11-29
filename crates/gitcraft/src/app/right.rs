@@ -204,6 +204,7 @@ pub struct FileRows<'a> {
     pub active: Option<&'a str>,
     /// The hover button: (label, kind).
     pub button: Option<(&'a str, Kind)>,
+    pub partially_staged: Option<&'a BTreeSet<&'a str>>,
 }
 
 pub enum FileEvent {
@@ -230,6 +231,7 @@ impl App {
             }
             let x = rect.left() + 12.0 + indent as f32 * 14.0;
             widgets::status_mark(ui, Rect::from_min_size(pos2(x, rect.center().y - 7.0), Vec2::splat(14.0)), f.status);
+            let partial = rows.partially_staged.is_some_and(|paths| paths.contains(f.path.as_str()));
             let mut right = rect.right() - 8.0;
             let mut button_hit = false;
             if let Some((label, kind)) = rows.button
@@ -247,12 +249,31 @@ impl App {
                     right -= bw + 6.0;
                 }
             }
+            if partial && right - x > 55.0 {
+                let font = FontId::proportional(10.5);
+                let label = ui.painter().layout_no_wrap("Partially staged".into(), font, c.fg2);
+                let width = label.size().x;
+                if right - x - width > 88.0 {
+                    let badge = Rect::from_center_size(pos2(right - width / 2.0 - 5.0, rect.center().y), vec2(width + 10.0, 16.0));
+                    ui.painter().rect_stroke(badge, 4.0, Stroke::new(1.0, c.fg3), StrokeKind::Inside);
+                    ui.painter().galley(badge.center() - label.size() / 2.0, label, c.fg2);
+                    right = badge.left() - 6.0;
+                } else {
+                    let mark = Rect::from_center_size(pos2(right - 6.0, rect.center().y), Vec2::splat(12.0));
+                    icons::paint(ui, mark, Icon::CircleDot, 12.0, c.fg2);
+                    right -= 17.0;
+                }
+            }
             let g = widgets::fit(ui, label, FontId::proportional(12.5), c.white(0.85), right - x - 20.0);
             ui.painter().galley(pos2(x + 20.0, rect.center().y - g.size().y / 2.0), g, c.fg);
-            let tip = match &f.original_path {
+            let mut tip = match &f.original_path {
                 Some(old) => format!("{old} → {}", f.path),
                 None => f.path.clone(),
             };
+            if partial {
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} (partially staged)", f.path)));
+                tip.push_str("\nPartially staged · This file has staged and unstaged changes.");
+            }
             let resp = resp.tip(tip);
             if resp.clicked() && !button_hit {
                 *event = Some(FileEvent::Open(f.clone()));
@@ -491,6 +512,9 @@ impl App {
         let mut unstaged: Vec<FileChange> = status.unstaged.iter().filter(|f| f.status != 'U').cloned().collect();
         let mut staged = status.staged.clone();
         let (unstaged_count, staged_count) = (unstaged.len(), staged.len());
+        let staged_paths: BTreeSet<_> = status.staged.iter().map(|file| file.path.as_str()).collect();
+        let partially_staged: BTreeSet<_> = status.unstaged.iter().filter(|file| file.status != 'U')
+            .map(|file| file.path.as_str()).filter(|path| staged_paths.contains(path)).collect();
         let (total, ..) = working_changes(status);
         let merging = v.data.state_note.as_deref() == Some("merging");
         let (cur, inc) = v.data.conflict_labels.clone().unwrap_or_else(|| (v.data.head_branch.clone().unwrap_or_else(|| "HEAD".into()), "incoming".into()));
@@ -673,7 +697,7 @@ impl App {
                     ui.add_space(8.0);
                 }
                 let menu = |f: &FileChange| self.file_menu(tab, v, &f.path, false, false, None, None);
-                if let Some(e) = self.file_list(ui, ui.scope_id().with("unstaged"), FileRows { files: &unstaged, active: active_unstaged.as_deref(), button: Some(("Stage File", Kind::Success)) }, &mut wu.closed, &menu, later) {
+                if let Some(e) = self.file_list(ui, ui.scope_id().with("unstaged"), FileRows { files: &unstaged, active: active_unstaged.as_deref(), button: Some(("Stage File", Kind::Success)), partially_staged: Some(&partially_staged) }, &mut wu.closed, &menu, later) {
                     events.push((false, e));
                 }
             }
@@ -688,7 +712,7 @@ impl App {
             }
             if !wu.staged_closed && !staged.is_empty() {
                 let menu = |f: &FileChange| self.file_menu(tab, v, &f.path, true, false, None, None);
-                if let Some(e) = self.file_list(ui, ui.scope_id().with("staged"), FileRows { files: &staged, active: active_staged.as_deref(), button: Some(("Unstage File", Kind::Danger)) }, &mut wu.closed, &menu, later) {
+                if let Some(e) = self.file_list(ui, ui.scope_id().with("staged"), FileRows { files: &staged, active: active_staged.as_deref(), button: Some(("Unstage File", Kind::Danger)), partially_staged: Some(&partially_staged) }, &mut wu.closed, &menu, later) {
                     events.push((true, e));
                 }
             } else if !wu.staged_closed && filtered && staged_count > 0 {
@@ -1337,7 +1361,7 @@ impl App {
                         let rev = if fc.status == 'D' { parent0.clone() } else { Some(commit.sha.clone()) };
                         self.file_menu(tab, v, &fc.path, false, true, rev.as_deref(), storage.get(&fc.path).map(String::as_str))
                     };
-                    if let Some(FileEvent::Open(fc)) = self.file_list(ui, ui.scope_id().with("commit_files"), FileRows { files: f, active: active.as_deref(), button: None }, &mut r.work.closed, &menu, later) {
+                    if let Some(FileEvent::Open(fc)) = self.file_list(ui, ui.scope_id().with("commit_files"), FileRows { files: f, active: active.as_deref(), button: None, partially_staged: None }, &mut r.work.closed, &menu, later) {
                         open = Some(fc);
                     }
                 }
@@ -1436,7 +1460,7 @@ impl App {
                         let rev = if fc.status == 'D' { Some(from.to_owned()) } else if to == WORKDIR { None } else { Some(to.to_owned()) };
                         self.file_menu(tab, v, &fc.path, false, true, rev.as_deref(), None)
                     };
-                    if let Some(FileEvent::Open(fc)) = self.file_list(ui, ui.scope_id().with("range"), FileRows { files: f, active: active.as_deref(), button: None }, &mut r.work.closed, &menu, later) {
+                    if let Some(FileEvent::Open(fc)) = self.file_list(ui, ui.scope_id().with("range"), FileRows { files: f, active: active.as_deref(), button: None, partially_staged: None }, &mut r.work.closed, &menu, later) {
                         open = Some(fc);
                     }
                 }
