@@ -54,7 +54,7 @@ pub struct DiffCache {
     pub comparing: Option<(bool, Option<(u64, u64)>, bool)>,
     /// The hunk highlighting being worked out (dark).
     pub highlighting: Option<bool>,
-    pub images: Option<(Option<Vec<u8>>, Option<Vec<u8>>)>,
+    images: Option<[Option<ImageSide>; 2]>,
 }
 
 impl DiffCache {
@@ -252,8 +252,11 @@ impl App {
     /// A finished read: it fills the cache entry it was started for, and nothing once that entry
     /// was dropped (the file changed) or replaced by a newer read.
     pub(crate) fn diff_loaded(&mut self, tab: u64, key: String, generation: u64, versions: FileVersions, lines: Option<Vec<DiffLine>>) {
+        let images = (versions.old_image.is_some() || versions.new_image.is_some()).then(|| [
+            versions.old_image.as_deref().and_then(|url| ImageSide::read(&key, "old", url)),
+            versions.new_image.as_deref().and_then(|url| ImageSide::read(&key, "new", url)),
+        ]);
         let Some(entry) = self.diffs.get_mut(&(tab, key)).filter(|e| e.generation == generation) else { return };
-        let images = (versions.old_image.is_some() || versions.new_image.is_some()).then(|| (versions.old_image.as_deref().and_then(data_url_bytes), versions.new_image.as_deref().and_then(data_url_bytes)));
         entry.images = images;
         entry.versions = Some(Loaded::Ready(versions));
         entry.lines = lines.map(Loaded::Ready);
@@ -673,8 +676,8 @@ impl App {
                 return;
             }
         }
-        if let Some((before, after)) = cache.and_then(|c| c.images.as_ref()) {
-            return image_diff(ui, &key, before.as_deref(), after.as_deref());
+        if let Some(images) = cache.and_then(|c| c.images.as_ref()) {
+            return image_diff(ui, tab, &key, images);
         }
         if v.binary {
             return note(ui, "This is a binary file, so there is no text to compare.", false);
@@ -1728,58 +1731,162 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
     }
 }
 
-/// Before and after pictures side by side.
-fn image_diff(ui: &mut Ui, key: &str, before: Option<&[u8]>, after: Option<&[u8]>) {
-    let c = p();
-    let w = ui.available_width();
-    let h = ui.available_height();
+struct ImageSide {
+    image: egui::Image<'static>,
+    dimensions: Option<(u32, u32)>,
+}
+
+impl ImageSide {
+    fn read(key: &str, side: &str, url: &str) -> Option<Self> {
+        use std::hash::{Hash, Hasher};
+        let bytes = data_url_bytes(url)?;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hash);
+        let uri = preview_uri(key, side, hash.finish(), &bytes);
+        let dimensions = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format().ok().and_then(|reader| reader.into_dimensions().ok());
+        let image = egui::Image::from_bytes(uri, bytes).fit_to_fraction(Vec2::splat(1.0));
+        Some(Self { image, dimensions })
+    }
+
+    fn dimensions_label(&self) -> Option<String> {
+        self.dimensions.map(|(width, height)| format!("{width} × {height} px"))
+    }
+}
+
+#[derive(Clone)]
+struct ImageCompare {
+    zoom_percent: Option<u16>,
+    pan: Vec2,
+    overlay: bool,
+    opacity: u8,
+}
+
+impl Default for ImageCompare {
+    fn default() -> Self {
+        Self { zoom_percent: None, pan: Vec2::ZERO, overlay: false, opacity: 50 }
+    }
+}
+
+fn image_diff(ui: &mut Ui, tab: u64, key: &str, images: &[Option<ImageSide>; 2]) {
+    let id = ui.scope_id().with(("compare-images", tab, key));
+    let mut view = ui.data_mut(|data| data.get_temp::<ImageCompare>(id)).unwrap_or_default();
+    let both = images.iter().all(Option::is_some);
+    view.overlay &= both;
+    ui.horizontal_wrapped(|ui| {
+        if both {
+            for (label, overlay) in [("Side by side", false), ("Overlay", true)] {
+                let kind = if view.overlay == overlay { Kind::Primary } else { Kind::Default };
+                if widgets::button(ui, kind, None, label, 24.0, true).clicked() {
+                    view.overlay = overlay;
+                }
+            }
+            ui.separator();
+        }
+        let fit_kind = if view.zoom_percent.is_none() { Kind::Primary } else { Kind::Default };
+        if widgets::button(ui, fit_kind, None, "Fit", 24.0, true).clicked() {
+            view.zoom_percent = None;
+            view.pan = Vec2::ZERO;
+        }
+        if widgets::button(ui, Kind::Default, None, "Actual size", 24.0, true).on_hover_text("Show one image pixel per screen pixel").clicked() {
+            view.zoom_percent = Some(100);
+            view.pan = Vec2::ZERO;
+        }
+        let mut zoom = view.zoom_percent.unwrap_or(100);
+        let zoom_slider = egui::Slider::new(&mut zoom, 10..=400).suffix("%").text("Linked zoom").show_value(view.zoom_percent.is_some());
+        if ui.add(zoom_slider).changed() {
+            view.zoom_percent = Some(zoom);
+        }
+        if view.overlay {
+            ui.separator();
+            ui.add(egui::Slider::new(&mut view.opacity, 0..=100).suffix("%").text("After opacity"));
+        }
+    });
+    ui.add_space(8.0);
+
+    // Resolve cached textures at a bounded SVG raster size. Raster image sizes use the file
+    // headers, so fit and 100% are independent of the panel width and desktop scaling.
+    let textures = images.each_ref().map(|side| side.as_ref().map(|side| {
+        side.image.load_for_size(ui.ctx(), Vec2::splat(1024.0 / ui.pixels_per_point()))
+    }));
+    let sizes = std::array::from_fn::<_, 2, _>(|index| {
+        let pixels = images[index].as_ref().and_then(|side| side.dimensions);
+        pixels.map(|(width, height)| vec2(width as f32, height as f32)).or_else(|| {
+            textures[index].as_ref()?.as_ref().ok()?.size()
+        }).unwrap_or(Vec2::ZERO)
+    });
+    let world = sizes[0].max(sizes[1]);
+    let gap = 8.0;
+    let width = ui.available_width();
+    let canvas_width = if view.overlay { width } else { (width - gap) / 2.0 }.max(1.0);
+    let canvas_height = (ui.available_height() - 26.0).max(1.0);
+    let canvas = vec2(canvas_width, canvas_height);
+    let usable = (canvas - Vec2::splat(20.0)).max(Vec2::splat(1.0));
+    let fit = (usable.x / world.x.max(1.0)).min(usable.y / world.y.max(1.0));
+    let scale = view.zoom_percent.map(|zoom| f32::from(zoom) / 100.0 / ui.pixels_per_point()).unwrap_or(fit);
+    let pan_limit = ((world * scale - canvas) * 0.5).max(Vec2::ZERO);
+    let label = |index: usize| {
+        let side = if index == 0 { "Before" } else { "After" };
+        images[index].as_ref().and_then(ImageSide::dimensions_label)
+            .map_or_else(|| side.to_owned(), |dimensions| format!("{side}  ·  {dimensions}"))
+    };
+    let mut rectangles = Vec::with_capacity(2);
     ui.horizontal_top(|ui| {
-        for (label, bytes, color, side) in [("Before", before, REMOVED, "old"), ("After", after, GOOD, "new")] {
-            ui.allocate_ui(vec2(w / 2.0, h), |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(16.0);
-                    ui.label(egui::RichText::new(label).font(super::fonts::semibold(12.0)).color(color));
-                    ui.add_space(8.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(w / 2.0 - 32.0, (h - 60.0).max(120.0)), Sense::hover());
-                    // A checkerboard behind transparent pictures.
-                    let cell = 8.0;
-                    let painter = ui.painter().with_clip_rect(rect);
-                    let (a, b) = (Color32::from_rgb(0x2a, 0x2d, 0x34), Color32::from_rgb(0x22, 0x25, 0x2b));
-                    let mut yy = rect.top();
-                    let mut row = 0;
-                    while yy < rect.bottom() {
-                        let mut xx = rect.left();
-                        let mut col = row;
-                        while xx < rect.right() {
-                            painter.rect_filled(Rect::from_min_size(pos2(xx, yy), Vec2::splat(cell)), CornerRadius::ZERO, if col % 2 == 0 { a } else { b });
-                            xx += cell;
-                            col += 1;
-                        }
-                        yy += cell;
-                        row += 1;
-                    }
-                    ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, c.white(0.1)), StrokeKind::Inside);
-                    match bytes {
-                        Some(bytes) => {
-                            // Named by its content too, so a changed picture isn't shown from egui's cache.
-                            let id = {
-                                use std::hash::{Hash, Hasher};
-                                let mut h = std::collections::hash_map::DefaultHasher::new();
-                                bytes.hash(&mut h);
-                                h.finish()
-                            };
-                            let img = egui::Image::from_bytes(preview_uri(&key, side, id, bytes), bytes.to_vec()).max_size(rect.size()).maintain_aspect_ratio(true);
-                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)));
-                            child.add(img);
-                        }
-                        None => {
-                            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "No image", FontId::proportional(12.0), c.fg3);
-                        }
-                    }
+        ui.spacing_mut().item_spacing.x = gap;
+        let panels = if view.overlay { 1 } else { 2 };
+        for index in 0..panels {
+            ui.vertical(|ui| {
+                ui.allocate_ui_with_layout(vec2(canvas_width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let heading = if view.overlay { format!("{}     /     {}", label(0), label(1)) } else { label(index) };
+                    ui.add(egui::Label::new(egui::RichText::new(&heading).size(12.0).color(p().fg2)).truncate()).on_hover_text(heading);
                 });
+                let (rect, response) = ui.allocate_exact_size(canvas, Sense::drag());
+                if pan_limit != Vec2::ZERO {
+                    view.pan += response.drag_delta();
+                    response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to pan both images");
+                }
+                rectangles.push(rect);
             });
         }
     });
+    view.pan = view.pan.clamp(-pan_limit, pan_limit);
+    for (index, rect) in rectangles.into_iter().enumerate() {
+        let painter = ui.painter().with_clip_rect(rect);
+        paint_image_backdrop(&painter, rect);
+        let origin = rect.center() + view.pan - world * scale * 0.5;
+        let sides: &[usize] = if view.overlay { &[0, 1] } else if index == 0 { &[0] } else { &[1] };
+        for &side in sides {
+            match &textures[side] {
+                Some(Ok(egui::load::TexturePoll::Ready { texture })) => {
+                    let opacity = if view.overlay && side == 1 { f32::from(view.opacity) / 100.0 } else { 1.0 };
+                    painter.image(texture.id, Rect::from_min_size(origin, sizes[side] * scale),
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(opacity));
+                }
+                state => {
+                    let message = match state {
+                        None => "No image",
+                        Some(Ok(_)) => "Loading image…",
+                        Some(Err(_)) => "Could not preview this image",
+                    };
+                    painter.text(rect.center(), Align2::CENTER_CENTER, message, FontId::proportional(12.0), p().fg3);
+                }
+            }
+        }
+        painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, p().white(0.1)), StrokeKind::Inside);
+    }
+    ui.data_mut(|data| data.insert_temp(id, view));
+}
+
+fn paint_image_backdrop(painter: &egui::Painter, rect: Rect) {
+    let cell = 16.0;
+    let (a, b) = (Color32::from_rgb(0x2a, 0x2d, 0x34), Color32::from_rgb(0x22, 0x25, 0x2b));
+    painter.rect_filled(rect, CornerRadius::ZERO, b);
+    for row in 0..(rect.height() / cell).ceil() as usize {
+        for col in (row % 2..(rect.width() / cell).ceil() as usize).step_by(2) {
+            let at = pos2(rect.left() + col as f32 * cell, rect.top() + row as f32 * cell);
+            painter.rect_filled(Rect::from_min_size(at, Vec2::splat(cell)), CornerRadius::ZERO, a);
+        }
+    }
 }
 
 #[cfg(test)]

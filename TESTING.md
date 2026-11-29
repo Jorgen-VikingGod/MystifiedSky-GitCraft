@@ -2,6 +2,8 @@
 
 Use automated tests on each OS, then test the installed app in a real desktop session. The release workflow builds packages for all three platforms; the test workflow runs the suites on each OS. Neither replaces interactive validation.
 
+To test image comparison, edit a tracked PNG to change both its content and dimensions. Open its diff and check the before and after dimensions. At 100%, drag either panel and check that the other panel follows. Switch to Overlay, compare at 0%, 50%, and 100% opacity, and use Fit to reset the position. Also open an added or deleted image and verify that the missing side is labeled.
+
 ## Ubuntu on a Windows development machine
 
 For quick Linux development, use a separate Ubuntu 24.04 WSL 2 distribution with WSLg. From an administrator PowerShell terminal:
