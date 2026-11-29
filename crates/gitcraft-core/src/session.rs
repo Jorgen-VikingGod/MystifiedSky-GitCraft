@@ -139,6 +139,67 @@ pub fn commit_files(path: &str, sha: &str) -> Vec<git::CommitFile> {
     git::commit_file_entries(&dir, &c)
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub enum TreeKind {
+    Directory,
+    File,
+    Submodule,
+    UnsupportedPath,
+}
+
+pub struct TreeEntry {
+    pub name: String,
+    pub kind: TreeKind,
+    pub oid: String,
+}
+
+/// Read one level of a historical tree without touching the index or working directory.
+pub fn commit_directory(path: &str, sha: &str, folder: &str) -> Result<Vec<TreeEntry>, String> {
+    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The selected commit is invalid.".into());
+    }
+    let tree = if folder.is_empty() { sha.to_owned() } else { format!("{sha}:{folder}") };
+    let command = git::git_command(Path::new(path), &["ls-tree", "-z", &tree]);
+    let output = read_jobs::run_bytes(command, 64 * 1024 * 1024, None);
+    if !output.ok {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(parse_commit_directory(&output.stdout))
+}
+
+fn parse_commit_directory(stdout: &[u8]) -> Vec<TreeEntry> {
+    let mut entries: Vec<TreeEntry> = stdout.split(|byte| *byte == 0).filter_map(|row| {
+        let tab = row.iter().position(|byte| *byte == b'\t')?;
+        let (metadata, name) = (&row[..tab], &row[tab + 1..]);
+        let mut fields = std::str::from_utf8(metadata).ok()?.split_whitespace();
+        let _mode = fields.next()?;
+        let kind = match fields.next()? {
+            "tree" => TreeKind::Directory,
+            "blob" => TreeKind::File,
+            "commit" => TreeKind::Submodule,
+            _ => return None,
+        };
+        let (name, kind) = match std::str::from_utf8(name) {
+            Ok(name) => (name.to_owned(), kind),
+            Err(_) => (name.escape_ascii().to_string(), TreeKind::UnsupportedPath),
+        };
+        Some(TreeEntry { name, kind, oid: fields.next()?.into() })
+    }).collect();
+    entries.sort_by(|a, b| (a.kind != TreeKind::Directory).cmp(&(b.kind != TreeKind::Directory)).then(a.name.cmp(&b.name)));
+    entries
+}
+
+#[cfg(test)]
+#[test]
+fn historical_directory_keeps_valid_entries_beside_unsupported_paths() {
+    let entries = parse_commit_directory(b"100644 blob abc\tbroken\xff.txt\0100644 blob def\tvalid.txt\0");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].kind, TreeKind::UnsupportedPath);
+    assert_eq!(entries[0].name, "broken\\xff.txt");
+    assert_eq!(entries[1].kind, TreeKind::File);
+    assert_eq!(entries[1].name, "valid.txt");
+}
+
 /// The signature state of a commit (`%G?`: G good, B bad, N none ...).
 pub fn commit_signature(path: &str, sha: &str) -> Result<String, String> {
     let output = git::run(Path::new(path), &["log", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]);

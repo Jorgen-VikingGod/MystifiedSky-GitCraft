@@ -309,4 +309,14 @@ mod tests {
         assert!(loses(&r, &ui_with(None), &ui_with(Some("b.txt"))));
         assert!(!loses(&r, &ui_with(None), &ui_with(Some("a.txt"))));
     }
+
+    #[test]
+    fn historical_preview_waits_for_an_unsaved_working_file() {
+        let mut repo = RepoTab::new("/repo");
+        repo.diff_ui = editing("a.txt");
+        let before = ui_with(Some("a.txt"));
+        let historical = DiffTarget { source: DiffSource::Commit("old".into()), file: "a.txt".into(), untracked: false, parent: None };
+        let after = TabUi { diff: Some(historical.clone()), commit_tree_preview: Some(historical), ..Default::default() };
+        assert!(loses(&repo, &before, &after));
+    }
 }

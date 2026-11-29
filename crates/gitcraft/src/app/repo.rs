@@ -55,11 +55,13 @@ pub struct TabUi {
     pub selection: Option<Selection>,
     pub multi: Vec<String>,
     pub diff: Option<DiffTarget>,
+    pub(super) commit_tree_preview: Option<DiffTarget>,
     pub search: String,
     pub search_open: bool,
     pub focus_search: bool,
     pub history_filter: Option<HistoryFilter>,
     pub compare_workdir: Option<String>,
+    pub comparison_order: Option<[String; 2]>,
     pub history: Option<HistoryTarget>,
     pub conflict: Option<String>,
     pub rebase: Option<super::rebase::RebasePlan>,
@@ -79,8 +81,10 @@ impl TabUi {
     pub fn select(&mut self, sel: Selection) {
         self.selection = Some(sel);
         self.diff = None;
+        self.commit_tree_preview = None;
         self.multi.clear();
         self.compare_workdir = None;
+        self.comparison_order = None;
         self.history = None;
         self.reveal = true;
         self.reveal_more = false;
@@ -89,6 +93,16 @@ impl TabUi {
     /// Whether the centre shows a file, conflict or rebase instead of the graph.
     pub fn viewing(&self) -> bool {
         self.diff.is_some() || self.history.is_some() || self.conflict.is_some() || self.rebase.is_some()
+    }
+
+    pub(super) fn swap_comparison(&mut self, from: &str, to: &str, files: &[FileChange]) {
+        self.comparison_order = Some([to.into(), from.into()]);
+        if let Some(target) = self.diff.as_mut().filter(|target| matches!(&target.source, DiffSource::Range(a, b) if a == from && b == to)) {
+            if let Some(original) = files.iter().find(|file| file.path == target.file).and_then(|file| file.original_path.as_ref()) {
+                target.file.clone_from(original);
+            }
+            target.source = DiffSource::Range(to.into(), from.into());
+        }
     }
 }
 
@@ -142,6 +156,7 @@ pub struct RepoTab {
     watch: Option<gitcraft_core::watch::RepoWatch>,
     watching: bool,
     pub commit_files: HashMap<String, Loaded<Vec<CommitFile>>>,
+    pub(super) commit_tree: super::right::CommitTree,
     pub commit_details: HashMap<String, Loaded<Commit>>,
     pub signatures: HashMap<String, String>,
     pub stats: HashMap<String, gitcraft_core::files::Stats>,
@@ -197,6 +212,7 @@ impl RepoTab {
             watch: None,
             watching: false,
             commit_files: HashMap::new(),
+            commit_tree: Default::default(),
             commit_details: HashMap::new(),
             signatures: HashMap::new(),
             stats: HashMap::new(),

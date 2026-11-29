@@ -12,9 +12,58 @@ use super::widgets::{self, Kind, MODIFIED, REMOVED, SELECTED_BRANCH};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
 use gitcraft_core::git::{DiffSource, FileChange, WORKDIR, WorkStatus};
-use std::collections::BTreeMap;
+use gitcraft_core::session::{TreeEntry, TreeKind};
+use std::collections::{BTreeMap, BTreeSet};
 
 mod spelling;
+
+#[derive(Default)]
+pub(super) struct CommitTree {
+    sha: String,
+    browsing: bool,
+    search: String,
+    expanded: BTreeSet<String>,
+    directories: BTreeMap<String, Loaded<Vec<TreeEntry>>>,
+}
+
+enum CommitTreeRow<'a> {
+    Entry(&'a TreeEntry, String),
+    Note(&'a str),
+    Failed { folder: String, error: &'a str },
+}
+
+impl CommitTree {
+    fn visible_rows<'a>(&'a self, folder: &str, depth: usize, search: &str, rows: &mut Vec<(usize, CommitTreeRow<'a>)>, missing: &mut Vec<String>) {
+        match self.directories.get(folder) {
+            Some(Loaded::Ready(entries)) => {
+                let start = rows.len();
+                for entry in entries {
+                    let directory = entry.kind == TreeKind::Directory;
+                    let path = if folder.is_empty() { entry.name.clone() } else { format!("{folder}/{}", entry.name) };
+                    if !directory && !search.is_empty() && !path.to_lowercase().contains(search) {
+                        continue;
+                    }
+                    rows.push((depth, CommitTreeRow::Entry(entry, path.clone())));
+                    if directory && self.expanded.contains(&path) {
+                        self.visible_rows(&path, depth + 1, search, rows, missing);
+                    }
+                }
+                if rows.len() == start {
+                    rows.push((depth, CommitTreeRow::Note(if search.is_empty() { "This folder is empty." } else { "No matching files." })));
+                }
+            }
+            Some(Loaded::Failed(error)) => rows.push((depth, CommitTreeRow::Failed { folder: folder.to_owned(), error })),
+            state => {
+                rows.push((depth, CommitTreeRow::Note("Loading files…")));
+                if state.is_none() {
+                    missing.push(folder.to_owned());
+                }
+            }
+        }
+    }
+
+
+}
 
 /// The working-changes panel's own state.
 #[derive(Default)]
@@ -304,12 +353,13 @@ impl App {
             let (bar, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
             ui.painter().rect_filled(bar, CornerRadius::ZERO, ACCENT.gamma_multiply(0.4));
             let text = format!("{total} file change{} in working directory", if total == 1 { "" } else { "s" });
-            let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), c.white(1.0));
             let bw = 100.0;
+            let g = widgets::fit(ui, &text, FontId::proportional(12.0), c.white(1.0), (w - bw - 28.0).max(0.0));
             let x0 = bar.center().x - (g.size().x + 8.0 + bw) / 2.0;
             ui.painter().galley(pos2(x0, bar.center().y - g.size().y / 2.0), g.clone(), c.white(1.0));
             let br = Rect::from_min_size(pos2(x0 + g.size().x + 8.0, bar.center().y - 10.0), vec2(bw, 20.0));
-            let resp = ui.interact(br, ui.scope_id().with("view_changes"), Sense::click());
+            let resp = ui.interact(br, ui.scope_id().with("view_changes"), Sense::click()).tip(&text);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "View Changes"));
             ui.painter().rect(br, CornerRadius::same(2), if resp.hovered() { c.white(0.15) } else { egui::Color32::TRANSPARENT }, Stroke::new(1.0, c.white(0.4)), StrokeKind::Inside);
             ui.painter().text(br.center(), Align2::CENTER_CENTER, "View Changes", FontId::proportional(12.0), c.white(1.0));
             if resp.clicked() {
@@ -337,6 +387,9 @@ impl App {
             let pos = |x: &str| r.index.get(x).copied().unwrap_or(0);
             let mut pair = r.ui.multi.clone();
             pair.sort_by_key(|x| std::cmp::Reverse(pos(x)));
+            if r.ui.comparison_order.as_ref().is_some_and(|order| order[0] == pair[1] && order[1] == pair[0]) {
+                pair.swap(0, 1);
+            }
             return self.compare_panel(ui, tab, r, &pair[0], &pair[1], later);
         }
         if r.ui.multi.len() > 2 {
@@ -980,6 +1033,120 @@ impl App {
         }
     }
 
+    fn want_commit_directory(&mut self, tab: u64, sha: String, folder: String) {
+        let Some(repo) = self.repo_mut(tab).filter(|r| r.commit_tree.sha == sha) else { return };
+        if repo.commit_tree.directories.contains_key(&folder) {
+            return;
+        }
+        repo.commit_tree.directories.insert(folder.clone(), Loaded::Loading);
+        let path = repo.path.clone();
+        self.spawn(move || {
+            let result = gitcraft_core::session::commit_directory(&path, &sha, &folder);
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                if let Some(repo) = app.repo_mut(tab).filter(|r| r.path == path && r.commit_tree.sha == sha) {
+                    repo.commit_tree.directories.insert(folder, match result {
+                        Ok(entries) => Loaded::Ready(entries),
+                        Err(error) => Loaded::Failed(error),
+                    });
+                }
+            }))
+        });
+    }
+
+    fn commit_tree_panel(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, commit: &gitcraft_core::git::Commit, later: &mut Vec<Later>) {
+        let tree = &mut r.commit_tree;
+        let c = p();
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut tree.search).hint_text("Filter visible files").desired_width(ui.available_width()));
+        });
+
+        let mut rows = Vec::new();
+        let mut missing = Vec::new();
+        tree.visible_rows("", 0, &tree.search.trim().to_lowercase(), &mut rows, &mut missing);
+        for folder in missing {
+            let sha = tree.sha.clone();
+            later.push(Box::new(move |app| app.want_commit_directory(tab, sha, folder)));
+        }
+
+        let mut selected = None;
+        let mut retry = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt(("commit_tree", tab, &tree.sha)).auto_shrink([false, false]).show_rows(ui, 24.0, rows.len(), |ui, visible| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (depth, row) in &rows[visible] {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                let x = rect.left() + 12.0 + (*depth as f32 * 14.0).min(rect.width() / 2.0);
+                let (entry, path) = match row {
+                    CommitTreeRow::Entry(entry, path) => (entry, path),
+                    CommitTreeRow::Failed { folder, error } => {
+                        let button = Rect::from_min_max(pos2(x, rect.top()), rect.right_bottom());
+                        if ui.put(button, egui::Button::new("Retry folder load").truncate()).tip(*error).clicked() {
+                            retry = Some(folder.clone());
+                        }
+                        continue;
+                    }
+                    CommitTreeRow::Note(message) => {
+                        let text = widgets::fit(ui, message, FontId::proportional(12.0), c.fg3, (rect.right() - x - 8.0).max(0.0));
+                        ui.painter().galley(pos2(x, rect.center().y - text.size().y / 2.0), text, c.fg3);
+                        continue;
+                    }
+                };
+                let folder = entry.kind == TreeKind::Directory;
+                let active = r.ui.diff.as_ref().is_some_and(|target| {
+                    matches!(&target.source, DiffSource::Commit(sha) if sha == &tree.sha) && target.file == *path
+                }) || r.ui.history.as_ref().is_some_and(|history| {
+                    history.start.as_deref() == Some(&tree.sha) && history.file == *path
+                });
+                let open = tree.expanded.contains(path);
+                let enabled = matches!(entry.kind, TreeKind::Directory | TreeKind::File);
+                let resp = ui.interact(rect, ui.scope_id().with((path, &entry.kind)), if enabled { Sense::click() } else { Sense::hover() });
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, if folder { open } else { active }, &entry.name));
+                if active || resp.hovered() {
+                    ui.painter().rect_filled(rect.shrink2(vec2(4.0, 0.0)), CornerRadius::same(3), if active { ACCENT.gamma_multiply(0.30) } else { c.white(0.07) });
+                }
+                let icon = |x| Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(16.0));
+                if folder {
+                    widgets::chevron(ui, icon(x + 6.0), open, 10.0, c.fg2);
+                }
+                icons::paint(ui, icon(x + 23.0), match entry.kind {
+                    TreeKind::Directory => Icon::Folder,
+                    TreeKind::File | TreeKind::UnsupportedPath => Icon::FileText,
+                    TreeKind::Submodule => Icon::Package,
+                }, 14.0, c.fg2);
+                let ink = if active { c.white(1.0) } else if enabled { c.fg } else { c.fg2 };
+                let text = widgets::fit(ui, &entry.name, FontId::proportional(13.0), ink, (rect.right() - x - 44.0).max(0.0));
+                ui.painter().galley(pos2(x + 36.0, rect.center().y - text.size().y / 2.0), text, ink);
+                let tip = match entry.kind {
+                    TreeKind::Submodule => format!("Submodule at {}", entry.oid),
+                    TreeKind::UnsupportedPath => "This path contains bytes outside UTF-8 and cannot be opened.".into(),
+                    _ => path.clone(),
+                };
+                if resp.tip(tip).clicked() {
+                    selected = Some((folder, path.clone()));
+                }
+            }
+        });
+        if let Some(folder) = retry {
+            tree.directories.remove(&folder);
+            let sha = tree.sha.clone();
+            later.push(Box::new(move |app| app.want_commit_directory(tab, sha, folder)));
+        }
+        match selected {
+            Some((true, folder)) => {
+                if !tree.expanded.remove(&folder) {
+                    tree.expanded.insert(folder);
+                }
+            }
+            Some((false, file)) => {
+                let target = DiffTarget { source: DiffSource::Commit(commit.sha.clone()), file, untracked: false, parent: commit.parents.first().cloned() };
+                r.ui.commit_tree_preview = Some(target.clone());
+                r.ui.history = None;
+                r.ui.diff = Some(target);
+            }
+            None => {}
+        }
+    }
+
     fn commit_details(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, sha: &str, later: &mut Vec<Later>) {
         let c = p();
         let v = r.view.as_ref().expect("view");
@@ -1097,6 +1264,8 @@ impl App {
                 }
             });
         }
+        ui.add_space(6.0);
+        ui.separator();
         let files = match r.commit_files.get(sha) {
             Some(Loaded::Ready(f)) => Some(f.iter().map(|f| f.change.clone()).collect::<Vec<FileChange>>()),
             _ => None,
@@ -1124,6 +1293,23 @@ impl App {
                 ui.label(egui::RichText::new(format!("− {} deleted", counts.2)).size(12.0).color(REMOVED));
             }
         });
+        if stash.is_none() {
+            if r.commit_tree.sha != sha {
+                r.commit_tree = CommitTree { sha: sha.to_owned(), ..Default::default() };
+            }
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Files").font(super::fonts::semibold(13.0)).color(c.fg));
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut r.commit_tree.browsing, "Include unchanged files")
+                        .tip("Browse every file in this commit, including files it did not change");
+                });
+            });
+            if r.commit_tree.browsing {
+                self.commit_tree_panel(ui, tab, r, &commit, later);
+                return;
+            }
+        }
         self.view_switch(ui, later);
         let active = r.ui.diff.as_ref().filter(|d| matches!(d.source, DiffSource::Commit(_))).map(|d| d.file.clone());
         let mut open: Option<FileChange> = None;
@@ -1159,6 +1345,7 @@ impl App {
         });
         if let Some(fc) = open {
             let store = storage.get(&fc.path).cloned();
+            r.ui.commit_tree_preview = None;
             r.ui.diff = Some(DiffTarget {
                 source: DiffSource::Commit(store.clone().unwrap_or_else(|| commit.sha.clone())),
                 file: fc.path,
@@ -1199,21 +1386,37 @@ impl App {
                 });
             });
         });
-        let short = |x: &str| if x == WORKDIR { "working folder".to_owned() } else { x.chars().take(6).collect() };
         let files = match r.range_files.get(&key) {
             Some(Loaded::Ready(f)) => Some(f.clone()),
             _ => None,
         };
-        ui.horizontal(|ui| {
-            ui.set_height(32.0);
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(short(from)).monospace().size(12.0).color(c.link));
-            ui.label(egui::RichText::new(" → ").size(12.0).color(c.fg2));
-            ui.label(egui::RichText::new(short(to)).monospace().size(12.0).color(c.link));
-            if let Some(f) = &files {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(format!("{} file{} changed", f.len(), if f.len() == 1 { "" } else { "s" })).size(12.0).color(c.fg3));
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (label, sha) in [("From", from), ("To", to)] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([32.0, 19.0], egui::Label::new(egui::RichText::new(label).size(12.0).color(c.fg3)));
+                    if sha == WORKDIR {
+                        ui.label("Working directory");
+                    } else {
+                        let short: String = sha.chars().take(6).collect();
+                        if ui.link(short).tip(format!("Copy {sha}")).clicked() {
+                            let sha = sha.to_owned();
+                            later.push(Box::new(move |app| app.copy(&sha)));
+                        }
+                        if let Some(commit) = r.commit(sha) {
+                            ui.add(egui::Label::new(&commit.summary).truncate()).tip(&commit.summary);
+                        }
+                    }
+                });
             }
+            ui.horizontal(|ui| {
+                if let Some(f) = &files {
+                    if to != WORKDIR && !combined && widgets::small(ui, Kind::Default, "Swap endpoints").clicked() {
+                        r.ui.swap_comparison(from, to, f);
+                    }
+                    ui.label(egui::RichText::new(format!("{} file{} changed", f.len(), if f.len() == 1 { "" } else { "s" })).size(12.0).color(c.fg3));
+                }
+            });
         });
         self.view_switch(ui, later);
         let v = r.view.as_ref().expect("view");
@@ -1416,6 +1619,52 @@ fn m_counter() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn historical_tree_expands_in_place_and_filters_visible_files() {
+        let entry = |name: &str, kind| TreeEntry { name: name.into(), kind, oid: String::new() };
+        let mut tree = CommitTree {
+            directories: BTreeMap::from([
+                (String::new(), Loaded::Ready(vec![entry("docs", TreeKind::Directory), entry("readme.md", TreeKind::File)])),
+                ("docs".into(), Loaded::Ready(vec![entry("nested", TreeKind::Directory), entry("notes.txt", TreeKind::File)])),
+                ("docs/nested".into(), Loaded::Ready(vec![entry("guide.txt", TreeKind::File)])),
+            ]),
+            expanded: BTreeSet::from(["docs".into(), "docs/nested".into()]),
+            ..Default::default()
+        };
+        let paths = |tree: &CommitTree, search: &str| {
+            let mut rows = Vec::new();
+            let mut missing = Vec::new();
+            tree.visible_rows("", 0, search, &mut rows, &mut missing);
+            assert!(missing.is_empty());
+            rows.into_iter().filter_map(|(depth, row)| match row {
+                CommitTreeRow::Entry(_, path) => Some((depth, path)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&tree, ""), [
+            (0, "docs".into()), (1, "docs/nested".into()), (2, "docs/nested/guide.txt".into()),
+            (1, "docs/notes.txt".into()), (0, "readme.md".into()),
+        ]);
+        assert_eq!(paths(&tree, "guide"), [(0, "docs".into()), (1, "docs/nested".into()), (2, "docs/nested/guide.txt".into())]);
+        tree.expanded.remove("docs");
+        assert_eq!(paths(&tree, ""), [(0, "docs".into()), (0, "readme.md".into())]);
+        tree.expanded.insert("docs".into());
+        assert!(paths(&tree, "").contains(&(2, "docs/nested/guide.txt".into())));
+    }
+
+    #[test]
+    fn swapping_comparison_keeps_the_renamed_file_selected() {
+        use super::{DiffSource, DiffTarget, FileChange};
+        let mut ui = super::super::repo::TabUi {
+            diff: Some(DiffTarget { source: DiffSource::Range("old".into(), "new".into()), file: "renamed.txt".into(), untracked: false, parent: None }),
+            ..Default::default()
+        };
+        ui.swap_comparison("old", "new", &[FileChange { path: "renamed.txt".into(), original_path: Some("before.txt".into()), status: 'R' }]);
+        assert_eq!(ui.comparison_order, Some(["new".into(), "old".into()]));
+        let diff = ui.diff.unwrap();
+        assert_eq!(diff.file, "before.txt");
+        assert_eq!(diff.source, DiffSource::Range("new".into(), "old".into()));
+    }
     #[test]
     fn discard_summary_distinguishes_unique_files_from_overlapping_changes() {
         let file = |path: &str, status| super::FileChange { path: path.into(), original_path: None, status };
