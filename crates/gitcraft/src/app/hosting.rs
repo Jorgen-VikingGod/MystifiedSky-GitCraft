@@ -268,6 +268,38 @@ pub struct Launchpad {
     group: LaunchpadGroup,
     density: LaunchpadDensity,
     selected_view: Option<String>,
+    show_snoozed: bool,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum LaunchpadTriage {
+    Pinned,
+    SnoozedUntil(i64),
+    SnoozedUntilUpdate(i64),
+}
+
+impl LaunchpadTriage {
+    fn is_snoozed(&self, now: i64, updated: Option<i64>) -> bool {
+        match self {
+            Self::Pinned => false,
+            Self::SnoozedUntil(until) => now < *until,
+            Self::SnoozedUntilUpdate(previous) => updated.is_none_or(|value| value <= *previous),
+        }
+    }
+}
+
+fn launchpad_triage_key(row: &Value) -> Option<String> {
+    let url = url::Url::parse(row["url"].as_str()?).ok()?;
+    if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some()
+    {
+        return None;
+    }
+    Some(format!("{}:{}", row["provider"].as_str().unwrap_or_default(), &url[..url::Position::AfterPath]))
+}
+
+fn launchpad_updated(row: &Value) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(row["updated"].as_str()?).ok().map(|time| time.timestamp())
 }
 
 enum LaunchpadOpen {
@@ -275,6 +307,7 @@ enum LaunchpadOpen {
     ProviderAccount(&'static str),
     Browser(String),
     CopyLink(String),
+    Triage { key: String, value: Option<LaunchpadTriage> },
     PullRequest { url: String, number: u64 },
     CheckoutPullRequest { url: String, number: u64 },
 }
@@ -416,6 +449,7 @@ impl Launchpad {
 
     pub(super) fn reset_view(&mut self) {
         self.apply_view(LaunchpadView::default());
+        self.show_snoozed = false;
         self.selected_view = None;
         self.local_search.clear();
     }
@@ -2197,6 +2231,15 @@ impl App {
         }
         self.want_launchpad_workspace(&workspaces);
         let (mut prs, mut issues) = self.launchpad_items();
+        let mut triage: HashMap<String, LaunchpadTriage> = self.settings.get("launchpadTriage").unwrap_or_default();
+        let now = chrono::Local::now().timestamp();
+        let next_wake = triage.values().filter_map(|entry| match *entry {
+            LaunchpadTriage::SnoozedUntil(until) if until > now => Some(until - now),
+            _ => None,
+        }).min();
+        if let Some(seconds) = next_wake {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(seconds as u64));
+        }
         let problems = self.launchpad_problems();
         let pages: Vec<&List> = self.launchpad.pages.iter().filter(|(k, _)| connected.contains(k)).map(|(_, v)| v).collect();
         let loading = self.launchpad.checking_connections || !self.launchpad.checking_provider.is_empty() || pages.iter().any(|l| l.loading);
@@ -2315,6 +2358,22 @@ impl App {
                         prs.retain(|row| matches(row) && workspace.is_none_or(|remotes| launchpad_workspace_matches(remotes, row, false)));
                         issues.retain(|row| matches(row) && workspace.is_none_or(|remotes| launchpad_workspace_matches(remotes, row, true)));
                     }
+                    let snoozed = |row: &Value| launchpad_triage_key(row)
+                        .and_then(|key| triage.get(&key))
+                        .is_some_and(|entry| entry.is_snoozed(now, launchpad_updated(row)));
+                    let snoozed_count = count(
+                        prs.iter().filter(|row| snoozed(row)).count(),
+                        issues.iter().filter(|row| snoozed(row)).count(),
+                    );
+                    if snoozed_count > 0 || self.launchpad.show_snoozed {
+                        ui.add_space(4.0);
+                        let label = if self.launchpad.show_snoozed { "Back to Active".to_owned() } else { format!("Snoozed ({snoozed_count})") };
+                        if widgets::small(ui, Kind::Default, &label).clicked() {
+                            self.launchpad.show_snoozed = !self.launchpad.show_snoozed;
+                        }
+                    }
+                    prs.retain(|row| snoozed(row) == self.launchpad.show_snoozed);
+                    issues.retain(|row| snoozed(row) == self.launchpad.show_snoozed);
                     if !self.launchpad.workspace.is_empty() && workspace.is_none() {
                         ui.label(egui::RichText::new("Matching workspace repositories…").size(12.0).color(c.fg3));
                     }
@@ -2369,7 +2428,8 @@ impl App {
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space(12.0);
-                                    let empty = if loading { "Loading results…" }
+                                    let empty = if self.launchpad.show_snoozed { "No snoozed items match this view." }
+                                        else if loading { "Loading results…" }
                                         else if filtered { "No loaded results match these filters." }
                                         else if !problems.is_empty() { "Some connected services could not return results." }
                                         else if issue { "No open issues assigned to you." }
@@ -2381,7 +2441,9 @@ impl App {
                             for row in rows {
                                 let url = s(row, "url");
                                 let number = row["number"].as_u64().unwrap_or(0);
-                                let row_actions = !issue && !url.is_empty() && number != 0;
+                                let triage_key = launchpad_triage_key(row);
+                                let marked = triage_key.as_ref().and_then(|key| triage.get(key));
+                                let row_actions = triage_key.is_some();
                                 let compact = w < 592.0;
                                 let height = match (compact, self.launchpad.density) {
                                     (true, LaunchpadDensity::Comfortable) => 46.0,
@@ -2400,7 +2462,14 @@ impl App {
                                     "review_needed" => c.link,
                                     _ => c.fg3,
                                 };
-                                icons::paint(ui, Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 7.0), Vec2::splat(14.0)), if issue { Icon::CircleDot } else { Icon::GitPullRequest }, 14.0, if issue { c.link } else { tone });
+                                let (row_icon, icon_tone) = if matches!(marked, Some(LaunchpadTriage::Pinned)) {
+                                    (Icon::Pin, c.link)
+                                } else if issue {
+                                    (Icon::CircleDot, c.link)
+                                } else {
+                                    (Icon::GitPullRequest, tone)
+                                };
+                                icons::paint(ui, Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 7.0), Vec2::splat(14.0)), row_icon, 14.0, icon_tone);
                                 let key = s(row, "key");
                                 let num = if issue && !key.is_empty() { key } else { format!("#{}", row["number"].as_u64().unwrap_or(0)) };
                                 let (age, color) = iso_age(&s(row, "updated"));
@@ -2462,23 +2531,48 @@ impl App {
                                 if row_actions {
                                     let menu_rect = Rect::from_center_size(
                                         pos2(r.right() - 16.0, r.center().y), vec2(24.0, height - 4.0));
-                                    let menu = ui.interact(menu_rect, resp.id.with("actions"), Sense::click()).tip("Pull request actions");
-                                    menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Pull request actions"));
+                                    let menu_label = if issue { "Issue actions" } else { "Pull request actions" };
+                                    let menu = ui.interact(menu_rect, resp.id.with("actions"), Sense::click()).tip(menu_label);
+                                    menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, menu_label));
                                     if menu.hovered() {
                                         ui.painter().rect_filled(menu_rect, CornerRadius::same(4), c.white(0.08));
                                     }
                                     icons::paint(ui, menu_rect, Icon::EllipsisVertical, 15.0, c.fg2);
                                     opened_menu = menu.clicked();
                                     let mut actions = |ui: &mut Ui| {
-                                        for (label, action) in [
-                                            ("Open Pull Request", LaunchpadOpen::PullRequest { url: url.clone(), number }),
-                                            ("Check Out…", LaunchpadOpen::CheckoutPullRequest { url: url.clone(), number }),
+                                        let mut actions = vec![
                                             ("Copy Link", LaunchpadOpen::CopyLink(url.clone())),
                                             ("Open in Browser", LaunchpadOpen::Browser(url.clone())),
-                                        ] {
+                                        ];
+                                        if !issue && number != 0 {
+                                            actions.insert(0, ("Open Pull Request", LaunchpadOpen::PullRequest { url: url.clone(), number }));
+                                            actions.insert(1, ("Check Out…", LaunchpadOpen::CheckoutPullRequest { url: url.clone(), number }));
+                                        }
+                                        for (label, action) in actions {
                                             if ui.button(label).clicked() {
                                                 *open = Some(action);
                                                 ui.close();
+                                            }
+                                        }
+                                        if let Some(key) = &triage_key {
+                                            let mut set = |ui: &mut Ui, label: &str, value| {
+                                                if ui.button(label).clicked() {
+                                                    *open = Some(LaunchpadOpen::Triage { key: key.clone(), value });
+                                                    ui.close();
+                                                }
+                                            };
+                                            ui.separator();
+                                            if self.launchpad.show_snoozed {
+                                                set(ui, "Move to Active", None);
+                                            } else if matches!(marked, Some(LaunchpadTriage::Pinned)) {
+                                                set(ui, "Unpin", None);
+                                            } else {
+                                                set(ui, "Pin", Some(LaunchpadTriage::Pinned));
+                                                set(ui, "Snooze for 24 hours", Some(LaunchpadTriage::SnoozedUntil(now + 86_400)));
+                                                set(ui, "Snooze for 7 days", Some(LaunchpadTriage::SnoozedUntil(now + 604_800)));
+                                                if let Some(updated) = launchpad_updated(row) {
+                                                    set(ui, "Snooze until updated", Some(LaunchpadTriage::SnoozedUntilUpdate(updated)));
+                                                }
                                             }
                                         }
                                     };
@@ -2493,9 +2587,22 @@ impl App {
                             }
                         });
                     };
+                    let pinned = |row: &Value| launchpad_triage_key(row)
+                        .and_then(|key| triage.get(&key))
+                        .is_some_and(|entry| matches!(entry, LaunchpadTriage::Pinned));
+                    let (pinned_prs, prs): (Vec<_>, Vec<_>) = prs.into_iter().partition(pinned);
+                    let (pinned_issues, issues): (Vec<_>, Vec<_>) = issues.into_iter().partition(pinned);
+                    if self.launchpad.scope != LaunchpadScope::Issues && !pinned_prs.is_empty() {
+                        list(ui, "Pinned pull requests", &pinned_prs.iter().collect::<Vec<_>>(), false, &mut open);
+                    }
+                    if self.launchpad.scope != LaunchpadScope::PullRequests && !pinned_issues.is_empty() {
+                        list(ui, "Pinned issues", &pinned_issues.iter().collect::<Vec<_>>(), true, &mut open);
+                    }
                     if !connected.is_empty() && self.launchpad.scope != LaunchpadScope::Issues {
                         if prs.is_empty() {
-                            list(ui, "Pull requests", &[], false, &mut open);
+                            if pinned_prs.is_empty() {
+                                list(ui, "Pull requests", &[], false, &mut open);
+                            }
                         } else {
                             match self.launchpad.group {
                                 LaunchpadGroup::Attention => for (status, label) in PR_ATTENTION {
@@ -2514,7 +2621,9 @@ impl App {
                             }
                         }
                     }
-                    if !connected.is_empty() && self.launchpad.scope != LaunchpadScope::PullRequests {
+                    if !connected.is_empty() && self.launchpad.scope != LaunchpadScope::PullRequests
+                        && (!issues.is_empty() || pinned_issues.is_empty())
+                    {
                         if self.launchpad.group == LaunchpadGroup::Repository && !issues.is_empty() {
                             for (repo, rows) in launchpad_repository_groups(&issues) {
                                 list(ui, &format!("{repo} issues"), &rows, true, &mut open);
@@ -2558,6 +2667,13 @@ impl App {
                 self.open_url(&url);
             }
             Some(LaunchpadOpen::CopyLink(url)) => self.copy(&url),
+            Some(LaunchpadOpen::Triage { key, value }) => {
+                match value {
+                    Some(value) => { triage.insert(key, value); }
+                    None => { triage.remove(&key); }
+                }
+                self.settings.set("launchpadTriage", triage);
+            }
             Some(LaunchpadOpen::PullRequest { url, number }) => self.open_launchpad_pr(url, number, false),
             Some(LaunchpadOpen::CheckoutPullRequest { url, number }) => self.open_launchpad_pr(url, number, true),
             None => {}
@@ -2680,6 +2796,18 @@ mod review_tests {
         assert_eq!(fresh["pull_requests"].as_array().unwrap().len(), 2);
         assert_eq!(fresh["pull_requests"][0]["title"], "New title");
         assert_eq!(fresh["pull_requests"][1]["title"], "Previous result");
+    }
+
+    #[test]
+    fn launchpad_snooze_wakes_only_on_its_deadline_or_a_newer_provider_update() {
+        let deadline = LaunchpadTriage::SnoozedUntil(10);
+        assert!(deadline.is_snoozed(9, Some(200)));
+        assert!(!deadline.is_snoozed(10, None));
+        let update = LaunchpadTriage::SnoozedUntilUpdate(200);
+        assert!(update.is_snoozed(999, None));
+        assert!(update.is_snoozed(999, Some(199)));
+        assert!(update.is_snoozed(999, Some(200)));
+        assert!(!update.is_snoozed(999, Some(201)));
     }
 
     #[test]
