@@ -1868,7 +1868,24 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
             let abort = if merging { "Abort Merge".to_owned() } else { format!("Abort {}", sequencer.unwrap_or("Rebase")) };
             if widgets::small(ui, Kind::Danger, &abort).clicked() {
                 let a = if merging { Action::AbortMerge } else { recovery("abort") };
-                later.push(Box::new(move |app| app.act(tab, a)));
+                let text = match a {
+                    Action::AbortMerge => "Git will try to restore the index and working tree from before the merge. Review Working Changes afterward, especially if the merge started with local edits.",
+                    Action::AbortRebase => "Git will return the branch to its pre-rebase tip. Edits made during the rebase can be lost. Review Working Changes afterward for any reapplied autostash.",
+                    _ => "Git will stop this operation and try to restore its starting state. Conflict resolutions made during the operation can be lost.",
+                };
+                let guard = (v.data.head_sha.clone(), note.to_owned());
+                later.push(Box::new(move |app| {
+                    app.show_dialog(super::dialogs::Dialog::confirm_with(&format!("{abort}?"), text, &abort, true, move |app, _| {
+                        let current = app.repo(tab).and_then(|repo| repo.view.as_ref()).is_some_and(|view| {
+                            view.data.head_sha == guard.0 && view.data.state_note.as_deref() == Some(guard.1.as_str())
+                        });
+                        if current {
+                            app.act(tab, a);
+                        } else {
+                            app.toast(false, "The Git operation changed. Review the current state before aborting.");
+                        }
+                    }));
+                }));
             }
             if rebasing || sequencer.is_some() {
                 if widgets::small(ui, Kind::Success, &format!("Continue {}", sequencer.unwrap_or("Rebase"))).clicked() {

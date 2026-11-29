@@ -10,7 +10,7 @@ use super::repo::{DiffTarget, Draft, Loaded, RepoTab, Selection};
 use super::theme::{ACCENT, AI, BAD, GOOD, p};
 use super::widgets::{self, Kind, MODIFIED, REMOVED, SELECTED_BRANCH};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use gitcraft_core::actions::Action;
+use gitcraft_core::actions::{Action, StashRecovery, StashRecoveryKind};
 use gitcraft_core::git::{DiffSource, FileChange, WORKDIR, WorkStatus};
 use gitcraft_core::session::{TreeEntry, TreeKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -132,6 +132,66 @@ fn discard_summary(status: &WorkStatus) -> String {
 fn file_matches(file: &FileChange, search: &str) -> bool {
     search.is_empty() || file.path.to_lowercase().contains(search)
         || file.original_path.as_ref().is_some_and(|path| path.to_lowercase().contains(search))
+}
+
+fn stash_recovery_counts(recovery: &StashRecovery, status: &WorkStatus) -> (usize, usize, usize) {
+    let paths: std::collections::HashSet<_> = recovery.paths.iter().chain(&recovery.stash_paths).map(String::as_str).collect();
+    let affected = |file: &&FileChange| paths.contains(file.path.as_str());
+    let staged = status.staged.iter().filter(affected).count();
+    let (unresolved, unstaged) = status.unstaged.iter().filter(affected)
+        .fold((0, 0), |(conflicts, working), file| {
+            if file.status == 'U' { (conflicts + 1, working) } else { (conflicts, working + 1) }
+        });
+    (unresolved, staged, unstaged)
+}
+
+fn stash_recovery_panel(ui: &mut Ui, recovery: &StashRecovery, view: &gitcraft_core::session::RepoView, tab_ui: &mut super::repo::TabUi) -> bool {
+    let c = p();
+    let (unresolved, staged, unstaged) = stash_recovery_counts(recovery, &view.data.status);
+    let stash = recovery.stash_sha.as_ref().and_then(|sha| view.data.stashes.iter().find(|stash| &stash.sha == sha));
+    let (title, instruction) = match recovery.kind {
+        StashRecoveryKind::Pop => ("Stash pop stopped on conflicts", "Resolve the files to keep the reapplied changes."),
+        StashRecoveryKind::Apply => ("Stash apply stopped on conflicts", "Resolve the files to keep the reapplied changes."),
+        StashRecoveryKind::Branch => ("Stash branch stopped on conflicts", "Resolve the files on the new branch."),
+        StashRecoveryKind::Pull => ("Pull completed with autostash conflicts", "The upstream changes are on the branch. Resolve the local changes that Git reapplied."),
+    };
+    let tone = if unresolved > 0 { MODIFIED } else { GOOD };
+    let mut review = false;
+    let mut dismiss = false;
+    egui::Frame::new().fill(tone.gamma_multiply(0.10)).stroke(Stroke::new(1.0, tone.gamma_multiply(0.5)))
+        .corner_radius(CornerRadius::same(4)).outer_margin(egui::Margin::symmetric(8, 4))
+        .inner_margin(egui::Margin::symmetric(9, 7)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            ui.label(egui::RichText::new(if unresolved > 0 { title } else { "Stash conflicts resolved" }).strong().color(c.fg));
+            let paths = recovery.paths.len();
+            let scope = if recovery.stash_paths.is_empty() { "Conflict paths" } else { "Stash paths" };
+            ui.label(egui::RichText::new(format!("{scope} · {unresolved} unresolved · {staged} staged · {unstaged} unstaged")).size(12.0).color(c.fg2));
+            if let Some(stash) = stash {
+                let sha: String = stash.sha.chars().take(7).collect();
+                ui.add(egui::Label::new(egui::RichText::new(format!("Retained stash · {sha} · {}", stash.display_message())).size(12.0).color(c.fg)).truncate())
+                    .tip(stash.display_message());
+            } else if recovery.stash_sha.is_none() {
+                ui.label(egui::RichText::new("Check Stashes for the copy Git saved after the conflict.").size(12.0).color(c.fg2));
+            } else {
+                ui.label(egui::RichText::new("The original stash is absent from the current stash list.").size(12.0).color(c.fg2));
+            }
+            ui.label(egui::RichText::new(if unresolved > 0 { instruction.to_owned() } else {
+                format!("Review {paths} resolved {} and any other reapplied changes before committing or deleting the stash.", if paths == 1 { "path" } else { "paths" })
+            }).size(12.0).color(c.fg2));
+            ui.horizontal_wrapped(|ui| {
+                if stash.is_some() {
+                    review = widgets::small(ui, Kind::Default, "Review Stash").clicked();
+                }
+                if unresolved == 0 {
+                    dismiss = widgets::small(ui, Kind::Default, "Dismiss").clicked();
+                }
+            });
+        });
+    if review && let Some(stash) = stash {
+        tab_ui.select(Selection::Commit(stash.sha.clone()));
+        tab_ui.conflict = None;
+    }
+    dismiss
 }
 
 /// Add Co-authored-by trailers for each `Name <email>` in the comma-separated list.
@@ -493,7 +553,12 @@ impl App {
         let (unstaged_count, staged_count) = (unstaged.len(), staged.len());
         let (total, ..) = working_changes(status);
         let merging = v.data.state_note.as_deref() == Some("merging");
-        let (cur, inc) = v.data.conflict_labels.clone().unwrap_or_else(|| (v.data.head_branch.clone().unwrap_or_else(|| "HEAD".into()), "incoming".into()));
+        let recovery = r.stash_recovery.as_ref().filter(|recovery| recovery.head == v.data.head_sha && v.data.state_note.is_none());
+        let (cur, inc) = match recovery.map(|recovery| recovery.kind) {
+            Some(StashRecoveryKind::Pull) => ("Pulled branch".into(), "Stashed local changes".into()),
+            Some(_) => ("Current changes".into(), "Stashed changes".into()),
+            None => v.data.conflict_labels.clone().unwrap_or_else(|| (v.data.head_branch.clone().unwrap_or_else(|| "HEAD".into()), "incoming".into())),
+        };
         let branch = v.data.head_branch.clone().unwrap_or_else(|| v.data.head_sha.chars().take(6).collect());
         let wu = &mut r.work;
         // Prefill: the merge message, or the commit template.
@@ -555,22 +620,29 @@ impl App {
         let active_staged = r.ui.diff.as_ref().filter(|d| d.source == DiffSource::Staged).map(|d| d.file.clone());
         egui::ScrollArea::vertical().id_salt(("work_lists", tab)).max_height(lists_h).min_scrolled_height(lists_h).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let recovery = r.stash_recovery.as_ref().filter(|recovery| recovery.head == v.data.head_sha && v.data.state_note.is_none());
+            let showing_recovery = recovery.is_some();
+            if recovery.is_some_and(|recovery| stash_recovery_panel(ui, recovery, v, &mut r.ui)) {
+                r.stash_recovery = None;
+            }
             if !conflicted.is_empty() || v.data.state_note.is_some() {
                 egui::Frame::new().fill(BAD.gamma_multiply(0.1)).stroke(Stroke::new(1.0, BAD.gamma_multiply(0.5))).corner_radius(CornerRadius::same(3)).outer_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 8 }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-                        let title = match v.data.state_note.as_deref() {
-                            Some("rebasing") => format!("Rebasing {inc} onto {cur}"),
-                            _ if merging => format!("Merging {inc} into {cur}"),
-                            Some(n) => format!("{n} in progress"),
-                            None => "Conflicts in progress".into(),
-                        };
-                        ui.label(egui::RichText::new(title).size(12.0).color(c.white(0.9)));
-                        if !conflicted.is_empty() {
-                            let t = if conflicted.len() == 1 { "A file conflict was found".to_owned() } else { format!("{} file conflicts were found", conflicted.len()) };
-                            ui.label(egui::RichText::new(t).size(11.5).color(REMOVED));
-                        }
-                    });
+                    if !showing_recovery {
+                        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                            let title = match v.data.state_note.as_deref() {
+                                Some("rebasing") => format!("Rebasing {inc} onto {cur}"),
+                                _ if merging => format!("Merging {inc} into {cur}"),
+                                Some(n) => format!("{n} in progress"),
+                                None => "Conflicts in progress".into(),
+                            };
+                            ui.label(egui::RichText::new(title).size(12.0).color(c.white(0.9)));
+                            if !conflicted.is_empty() {
+                                let t = if conflicted.len() == 1 { "A file conflict was found".to_owned() } else { format!("{} file conflicts were found", conflicted.len()) };
+                                ui.label(egui::RichText::new(t).size(11.5).color(REMOVED));
+                            }
+                        });
+                    }
                     if !conflicted.is_empty() {
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
@@ -1275,6 +1347,18 @@ impl App {
             _ => Default::default(),
         };
         let counts = files.as_ref().map_or((0, 0, 0), |f| (f.iter().filter(|x| x.status == 'M' || x.status == 'R').count(), f.iter().filter(|x| x.status == 'A').count(), f.iter().filter(|x| x.status == 'D').count()));
+        if let Some(stash) = stash.filter(|stash| {
+            r.stash_recovery.as_ref().is_some_and(|recovery| recovery.stash_sha.as_deref() == Some(&stash.sha))
+        }) {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
+                if widgets::button(ui, Kind::Danger, None, "Delete Reviewed Stash", 22.0, !v.data.status.conflicted)
+                    .tip(if v.data.status.conflicted { "Resolve the conflicts first" } else { "Delete the saved copy after reviewing its files" }).clicked()
+                {
+                    let sha = stash.sha.clone();
+                    later.push(Box::new(move |app| app.confirm_reviewed_stash_drop(tab, &sha)));
+                }
+            });
+        }
         ui.horizontal(|ui| {
             ui.set_height(32.0);
             ui.add_space(12.0);
@@ -1353,6 +1437,25 @@ impl App {
                 parent: if store.is_some() { None } else { commit.parents.first().cloned() },
             });
         }
+    }
+
+    fn confirm_reviewed_stash_drop(&mut self, tab: u64, sha: &str) {
+        let Some(stash) = self.repo(tab).and_then(|r| r.view.as_ref()).filter(|v| !v.data.status.conflicted)
+            .and_then(|v| v.data.stashes.iter().find(|stash| stash.sha == sha)) else {
+            self.toast(false, "The stash or conflict state changed. Review it again before deleting.");
+            return;
+        };
+        let short: String = sha.chars().take(7).collect();
+        let message = format!("Delete the saved stash {short} ({}) after reviewing the reapplied files?", stash.display_message());
+        let action = Action::StashDrop { index: stash.index, expected: Some(sha.to_owned()) };
+        self.show_dialog(super::dialogs::Dialog::confirm_with("Delete reviewed stash?", &message, "Delete Stash", true, move |app, _| {
+            let current = app.repo(tab).and_then(|repo| repo.view.as_ref()).is_some_and(|view| !view.data.status.conflicted);
+            if current {
+                app.act(tab, action);
+            } else {
+                app.toast(false, "Resolve the current conflicts before deleting the saved stash.");
+            }
+        }));
     }
 
     fn compare_panel(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, from: &str, to: &str, later: &mut Vec<Later>) {

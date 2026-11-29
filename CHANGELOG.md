@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Identify stash and pull-autostash conflicts in Working Changes. Review the retained stash and see which affected paths are unresolved, staged, or unstaged before deciding whether to delete the saved copy.
+
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
 - Browse the full file tree at a selected commit, expand folders in place, filter visible files, and read files as they existed at that commit. Retry failed folder reads and distinguish unsupported paths and unchanged files. File View, Diff View, Blame, and History share a toolbar. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))
@@ -78,6 +80,10 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Highlight changed words in hunk diffs. Blame can use or bypass ignored revisions, and commit history shows canonical names from the repository's mailmap.
 
 ### Changed
+
+- Explain what aborting a merge or rebase will do before running it, and report what remains in Working Changes afterward.
+- Offer to fetch the reviewed remote after a rejected push, guide users through a changed destination, and show the server's reason for a rejection.
+- Navigate to the next unresolved file from the conflict editor and keep file actions and output controls reachable in narrow windows.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

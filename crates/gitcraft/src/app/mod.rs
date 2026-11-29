@@ -1058,6 +1058,12 @@ impl App {
                 self.finish_busy_repo(&path);
                 let (result, removed_worktree, push_prompt) = match result {
                     DesktopActionResult::Performed(result) => (result, false, false),
+                    DesktopActionResult::StashConflicts { result, recovery } => {
+                        if let Some(repo) = self.repo_mut(tab).filter(|repo| same_folder(&repo.path, &path)) {
+                            repo.stash_recovery = Some(recovery);
+                        }
+                        (result, false, false)
+                    }
                     DesktopActionResult::WorktreeRemoved(result) => (result, true, false),
                     DesktopActionResult::PushRejected { result, review } => {
                         (result, false, !quiet && self.offer_rejected_push(tab, &path, review))
