@@ -170,6 +170,7 @@ impl App {
         self.settings.set_root("profiles", profiles);
         self.settings.set_root("activeProfile", target.get("id").cloned().unwrap_or_default());
         self.settings.replace_settings(next);
+        self.launchpad.reset_view();
         let theme = self.settings.theme();
         super::theme::choose(super::theme::Theme::from_id(&theme), &self.ctx);
         self.ctx.set_zoom_factor(self.settings.zoom());

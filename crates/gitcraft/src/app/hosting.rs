@@ -14,6 +14,7 @@ use egui::{CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
 use gitcraft_core::git::{self, GitRef, RefKind};
 use gitcraft_core::hosting::{self, RemoteRepo};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
@@ -182,6 +183,9 @@ pub struct Launchpad {
     pub(super) show_local_work: bool,
     pub(super) local_search: String,
     pub(super) local_reads: HashMap<u64, super::local_work::LocalRead>,
+    group: LaunchpadGroup,
+    density: LaunchpadDensity,
+    selected_view: Option<String>,
 }
 
 enum LaunchpadOpen {
@@ -215,12 +219,84 @@ fn launchpad_pr_matches(remote: &RemoteRepo, pr: &url::Url, number: u64) -> bool
     })
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
 enum LaunchpadScope {
     #[default]
     All,
     PullRequests,
     Issues,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum LaunchpadGroup {
+    #[default]
+    Attention,
+    Repository,
+    Flat,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum LaunchpadDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+struct LaunchpadView {
+    scope: LaunchpadScope,
+    search: String,
+    provider: String,
+    role: String,
+    workspace: String,
+    group: LaunchpadGroup,
+    density: LaunchpadDensity,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct NamedLaunchpadView {
+    name: String,
+    view: LaunchpadView,
+}
+
+impl Launchpad {
+    fn view(&self) -> LaunchpadView {
+        LaunchpadView {
+            scope: self.scope,
+            search: self.search.clone(),
+            provider: self.provider.clone(),
+            role: self.role.clone(),
+            workspace: self.workspace.clone(),
+            group: self.group,
+            density: self.density,
+        }
+    }
+
+    fn apply_view(&mut self, view: LaunchpadView) {
+        self.scope = view.scope;
+        self.search = view.search;
+        self.provider = view.provider;
+        self.role = view.role;
+        if self.workspace != view.workspace {
+            self.workspace_remotes = None;
+        }
+        self.workspace = view.workspace;
+        self.group = view.group;
+        self.density = view.density;
+    }
+
+    pub(super) fn reset_view(&mut self) {
+        self.apply_view(LaunchpadView::default());
+        self.selected_view = None;
+        self.local_search.clear();
+    }
+}
+
+enum LaunchpadViewAction {
+    Save,
+    Rename(String),
+    Delete(String),
 }
 
 fn launchpad_matches(row: &Value, search: &str) -> bool {
@@ -243,6 +319,15 @@ const PR_ATTENTION: [(&str, &str); 7] = [
 fn launchpad_attention(row: &Value) -> &str {
     row["attention"].as_str().filter(|status| PR_ATTENTION.iter().any(|(id, _)| id == status))
         .unwrap_or_else(|| if row["draft"] == true { "draft" } else { "unknown" })
+}
+
+fn launchpad_repository_groups(rows: &[Value]) -> std::collections::BTreeMap<&str, Vec<&Value>> {
+    let mut groups = std::collections::BTreeMap::<&str, Vec<&Value>>::new();
+    for row in rows {
+        let name = row["repo"].as_str().filter(|name| !name.is_empty()).unwrap_or("Unknown repository");
+        groups.entry(name).or_default().push(row);
+    }
+    groups
 }
 
 fn launchpad_workspace_matches(remotes: &[RemoteRepo], row: &Value, issue: bool) -> bool {
@@ -285,6 +370,102 @@ pub fn issue_identity(i: &Value) -> String {
 }
 
 impl App {
+    fn named_launchpad_views(&self) -> Vec<NamedLaunchpadView> {
+        let mut saved: Vec<NamedLaunchpadView> = self.settings.get("launchpadViews").unwrap_or_default();
+        saved.sort_by_cached_key(|view| view.name.to_lowercase());
+        saved
+    }
+
+    fn launchpad_view_menu(&mut self, ui: &mut Ui) -> Option<LaunchpadViewAction> {
+        let mut action = None;
+        ui.menu_button("Saved Views", |ui| {
+            let saved = self.named_launchpad_views();
+            let selected = saved.iter().find(|view| self.launchpad.selected_view.as_ref() == Some(&view.name));
+            let current = self.launchpad.view();
+            for view in &saved {
+                let on = selected.is_some_and(|selected| selected.name == view.name) && view.view == current;
+                if ui.selectable_label(on, &view.name).clicked() {
+                    self.launchpad.apply_view(view.view.clone());
+                    self.launchpad.selected_view = Some(view.name.clone());
+                    ui.close();
+                }
+            }
+            if !saved.is_empty() {
+                ui.separator();
+            }
+            if ui.button("Save Current View…").clicked() {
+                action = Some(LaunchpadViewAction::Save);
+                ui.close();
+            }
+            if let Some(selected) = selected {
+                if ui.button(format!("Rename {}", selected.name)).clicked() {
+                    action = Some(LaunchpadViewAction::Rename(selected.name.clone()));
+                    ui.close();
+                }
+                if ui.button(format!("Delete {}", selected.name)).clicked() {
+                    action = Some(LaunchpadViewAction::Delete(selected.name.clone()));
+                    ui.close();
+                }
+            }
+        });
+        action
+    }
+
+    fn manage_launchpad_view(&mut self, action: LaunchpadViewAction) {
+        let rename = match action {
+            LaunchpadViewAction::Save => None,
+            LaunchpadViewAction::Rename(name) => Some(name),
+            LaunchpadViewAction::Delete(name) => {
+                let summary = format!("Delete the saved Launchpad view “{name}”?");
+                self.dialog = Some(Dialog::confirm_with("Delete saved view", &summary, "Delete View", true, move |app, _| {
+                    let mut views = app.named_launchpad_views();
+                    views.retain(|view| view.name != name);
+                    app.settings.set("launchpadViews", views);
+                    if app.launchpad.selected_view.as_ref() == Some(&name) {
+                        app.launchpad.selected_view = None;
+                    }
+                }));
+                return;
+            }
+        };
+        let filters = self.launchpad.view();
+        let prefill = rename.as_deref().unwrap_or("").to_owned();
+        let label = if rename.is_some() { "Rename View" } else { "Save View" };
+        let existing: Vec<_> = self.named_launchpad_views().into_iter()
+            .filter(|view| rename.as_ref() != Some(&view.name)).map(|view| view.name.to_lowercase()).collect();
+        self.dialog = Some(Dialog::prompt(label, "View name", &prefill, label, move |app, values| {
+            let name = values.text("value").trim().to_owned();
+            let mut saved = app.named_launchpad_views();
+            if saved.iter().any(|view| rename.as_ref() != Some(&view.name) && view.name.to_lowercase() == name.to_lowercase()) {
+                app.toast(false, "A saved view already uses this name.");
+                return;
+            }
+            if let Some(previous) = rename {
+                let Some(view) = saved.iter_mut().find(|view| view.name == previous) else {
+                    app.toast(false, "This saved view is no longer available.");
+                    return;
+                };
+                view.name = name.clone();
+            } else {
+                saved.push(NamedLaunchpadView { name: name.clone(), view: filters });
+            }
+            app.settings.set("launchpadViews", saved);
+            app.launchpad.selected_view = Some(name);
+        }).checked(move |values| {
+            let text = values.text("value");
+            let name = text.trim();
+            if name.is_empty() {
+                Some(String::new())
+            } else if name.chars().count() > 48 || name.chars().any(char::is_control) {
+                Some("Use up to 48 characters on a single line.".into())
+            } else if existing.contains(&name.to_lowercase()) {
+                Some("A saved view already uses this name.".into())
+            } else {
+                None
+            }
+        }));
+    }
+
     fn gitlab(&self) -> String {
         self.settings.string("gitlabHost", "")
     }
@@ -1795,12 +1976,17 @@ impl App {
         };
         let connected = self.launchpad_connected();
         let workspaces: Vec<Value> = self.settings.get("workspaces").unwrap_or_default();
+        if !self.launchpad.workspace.is_empty() && !workspaces.iter().any(|workspace| workspace["id"] == self.launchpad.workspace) {
+            self.launchpad.workspace.clear();
+            self.launchpad.workspace_remotes = None;
+        }
         self.want_launchpad_workspace(&workspaces);
         let (mut prs, mut issues, errors) = self.launchpad_items();
         let pages: Vec<&List> = self.launchpad.pages.iter().filter(|(k, _)| connected.contains(k)).map(|(_, v)| v).collect();
         let loading = self.launchpad.checking_connections || pages.iter().any(|l| l.loading);
         let has_more = pages.iter().any(|l| l.cursor.is_some());
         let mut open = None;
+        let mut view_action = None;
         let mut refresh = false;
         let mut more = false;
         egui::ScrollArea::vertical().id_salt("launchpad").auto_shrink([false, false]).show(ui, |ui| {
@@ -1828,6 +2014,7 @@ impl App {
                         for (scope, label) in [(LaunchpadScope::All, "All"), (LaunchpadScope::PullRequests, "Pull Requests"), (LaunchpadScope::Issues, "Issues")] {
                             ui.selectable_value(&mut self.launchpad.scope, scope, label);
                         }
+                        view_action = self.launchpad_view_menu(ui);
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -1874,6 +2061,21 @@ impl App {
                                 self.launchpad.workspace_remotes = None;
                             }
                         }
+                        let group = match self.launchpad.group {
+                            LaunchpadGroup::Attention => "By attention",
+                            LaunchpadGroup::Repository => "By repository",
+                            LaunchpadGroup::Flat => "Flat list",
+                        };
+                        egui::ComboBox::from_id_salt("launchpad_group").selected_text(group).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.launchpad.group, LaunchpadGroup::Attention, "By attention");
+                            ui.selectable_value(&mut self.launchpad.group, LaunchpadGroup::Repository, "By repository");
+                            ui.selectable_value(&mut self.launchpad.group, LaunchpadGroup::Flat, "Flat list");
+                        });
+                        let density = if self.launchpad.density == LaunchpadDensity::Compact { "Compact" } else { "Comfortable" };
+                        egui::ComboBox::from_id_salt("launchpad_density").selected_text(density).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.launchpad.density, LaunchpadDensity::Comfortable, "Comfortable");
+                            ui.selectable_value(&mut self.launchpad.density, LaunchpadDensity::Compact, "Compact");
+                        });
                     });
                     let needle = self.launchpad.search.trim().to_lowercase();
                     let provider = &self.launchpad.provider;
@@ -1935,7 +2137,13 @@ impl App {
                             }
                             for row in rows {
                                 let compact = w < 592.0;
-                                let (r, resp) = ui.allocate_exact_size(vec2(w, if compact { 46.0 } else { 36.0 }), Sense::click());
+                                let height = match (compact, self.launchpad.density) {
+                                    (true, LaunchpadDensity::Comfortable) => 46.0,
+                                    (true, LaunchpadDensity::Compact) => 39.0,
+                                    (false, LaunchpadDensity::Comfortable) => 36.0,
+                                    (false, LaunchpadDensity::Compact) => 29.0,
+                                };
+                                let (r, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
                                 if resp.hovered() {
                                     ui.painter().rect_filled(r, CornerRadius::ZERO, c.hoverrow);
                                 }
@@ -2000,17 +2208,32 @@ impl App {
                         if prs.is_empty() {
                             list(ui, "Pull requests", &[], false, &mut open);
                         } else {
-                            for (status, label) in PR_ATTENTION {
-                                let group: Vec<_> = prs.iter().filter(|row| launchpad_attention(row) == status).collect();
-                                if !group.is_empty() {
-                                    list(ui, label, &group, false, &mut open);
+                            match self.launchpad.group {
+                                LaunchpadGroup::Attention => for (status, label) in PR_ATTENTION {
+                                    let group: Vec<_> = prs.iter().filter(|row| launchpad_attention(row) == status).collect();
+                                    if !group.is_empty() {
+                                        list(ui, label, &group, false, &mut open);
+                                    }
+                                },
+                                LaunchpadGroup::Repository => for (repo, rows) in launchpad_repository_groups(&prs) {
+                                    list(ui, &format!("{repo} pull requests"), &rows, false, &mut open);
+                                },
+                                LaunchpadGroup::Flat => {
+                                    let rows: Vec<_> = prs.iter().collect();
+                                    list(ui, "Pull requests", &rows, false, &mut open);
                                 }
                             }
                         }
                     }
                     if !disconnected && self.launchpad.scope != LaunchpadScope::PullRequests {
-                        let issues: Vec<_> = issues.iter().collect();
-                        list(ui, "Issues assigned to you", &issues, true, &mut open);
+                        if self.launchpad.group == LaunchpadGroup::Repository && !issues.is_empty() {
+                            for (repo, rows) in launchpad_repository_groups(&issues) {
+                                list(ui, &format!("{repo} issues"), &rows, true, &mut open);
+                            }
+                        } else {
+                            let issues: Vec<_> = issues.iter().collect();
+                            list(ui, "Issues assigned to you", &issues, true, &mut open);
+                        }
                     }
                     if loading {
                         ui.add_space(12.0);
@@ -2029,6 +2252,9 @@ impl App {
                 });
             });
         });
+        if let Some(action) = view_action {
+            self.manage_launchpad_view(action);
+        }
         match open {
             Some(LaunchpadOpen::Accounts) => self.open_prefs(Some("integrations")),
             Some(LaunchpadOpen::Browser(url)) => {
@@ -2132,6 +2358,47 @@ impl App {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn saved_launchpad_views_round_trip_and_are_scoped_to_the_profile_settings() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        let expected = LaunchpadView {
+            scope: LaunchpadScope::Issues,
+            search: "documentation".into(),
+            provider: "github".into(),
+            role: "assignee".into(),
+            workspace: "project".into(),
+            group: LaunchpadGroup::Repository,
+            density: LaunchpadDensity::Compact,
+        };
+        app.launchpad.apply_view(expected.clone());
+        app.manage_launchpad_view(LaunchpadViewAction::Save);
+        let mut dialog = app.dialog.take().unwrap().text_value("value", "Documentation");
+        (dialog.choices.remove(0).then)(&mut app, &dialog.values);
+        let saved = app.named_launchpad_views();
+        assert_eq!(saved[0].view, expected);
+
+        let profile = app.settings.settings_value();
+        app.settings.replace_settings(serde_json::json!({}));
+        app.launchpad.reset_view();
+        assert!(app.named_launchpad_views().is_empty());
+        assert_eq!(app.launchpad.view(), LaunchpadView::default());
+        app.settings.replace_settings(profile);
+        app.launchpad.apply_view(app.named_launchpad_views()[0].view.clone());
+        assert_eq!(app.launchpad.view(), expected);
+
+        app.manage_launchpad_view(LaunchpadViewAction::Rename("Documentation".into()));
+        let mut dialog = app.dialog.take().unwrap().text_value("value", "Docs queue");
+        (dialog.choices.remove(0).then)(&mut app, &dialog.values);
+        assert_eq!(app.named_launchpad_views()[0].name, "Docs queue");
+        assert_eq!(app.named_launchpad_views()[0].view, expected);
+        app.manage_launchpad_view(LaunchpadViewAction::Delete("Docs queue".into()));
+        let mut dialog = app.dialog.take().unwrap();
+        (dialog.choices.remove(0).then)(&mut app, &dialog.values);
+        assert!(app.named_launchpad_views().is_empty());
+    }
 
     #[test]
     fn launchpad_search_matches_loaded_metadata() {

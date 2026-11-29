@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Save named Launchpad views in each profile, including search, filters, grouping, and row density. Rename and delete views from the same menu.
+
 - Open Local Work from Launchpad to see the branches, changes, linked worktrees and fetch status of open repositories without signing in.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))

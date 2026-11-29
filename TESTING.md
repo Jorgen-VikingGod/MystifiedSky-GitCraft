@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- In Launchpad, set a search, choose repository grouping and compact density, and save the view. Change the controls, reopen the saved view after restarting GitCraft, and check that all controls are restored. Rename it and verify another profile has its own saved views. Delete it and confirm other views remain.
+
 - Open two disposable repositories, including one with a linked worktree and staged plus unstaged changes. In Launchpad, choose **Local Work** while signed out. Verify counts, branch filtering, and navigation back to the working changes. Use a local remote to verify successful, overdue and failed fetch states.
 
 - In Launchpad with a connected GitHub account, verify review requests, requested changes, blocked checks, and ready PRs appear in their groups. Confirm missing check data appears under **Status unavailable**. Filter by provider, workspace, role, and label, then refresh. Rows should remain visible during refresh. Open a PR for an open matching repository and verify the native review view. Try a PR for a repository without an open tab and verify it opens in the browser.
