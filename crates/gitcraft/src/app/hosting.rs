@@ -2722,7 +2722,7 @@ impl App {
                 }
                 let list = app.launchpad.pages.entry(service.to_owned()).or_default();
                 list.loading = false;
-                match r {
+                let error = match r {
                     Ok(page) => {
                         let errors = (!page.items.errors.is_empty()).then(|| page.items.errors.join("\n"));
                         let mut entries = serde_json::to_value(page.items).unwrap_or_default();
@@ -2734,9 +2734,21 @@ impl App {
                         }
                         list.items.push(entries);
                         list.cursor = page.cursor;
+                        let changed = errors.is_some() && list.error != errors;
                         list.error = errors;
+                        changed
                     }
-                    Err(e) => list.error = Some(e),
+                    Err(e) => {
+                        let changed = list.error.as_deref() != Some(e.as_str());
+                        list.error = Some(e);
+                        changed
+                    }
+                };
+                if error {
+                    let text = format!("{} could not load all Launchpad results.", hosting::label(service));
+                    if !app.notices.iter().any(|notice| !notice.read && notice.category == super::NoticeCategory::Hosting && notice.text == text) {
+                        app.notify(&text, None, None, super::NoticeCategory::Hosting);
+                    }
                 }
             }))
         });

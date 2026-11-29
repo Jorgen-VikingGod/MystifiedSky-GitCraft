@@ -526,7 +526,8 @@ impl App {
 
     /// Whether the bell lists the update: while it downloads and once it is ready to install.
     pub(crate) fn update_row(&self) -> bool {
-        matches!(self.update.phase, super::updater::Phase::Downloading | super::updater::Phase::Ready)
+        self.notice_enabled(super::NoticeCategory::Updates)
+            && matches!(self.update.phase, super::updater::Phase::Downloading | super::updater::Phase::Ready)
     }
 
     /// The bell's menu. It keeps its own open state, as egui holds one open popup at a time and
@@ -559,6 +560,7 @@ impl App {
     /// The bell menu's content: notifications newest first, a filter, and mark all read or unread.
     /// `drops` gets the rectangles of its open drop-downs; `close` is set to close the menu.
     fn notification_menu(&mut self, ui: &mut egui::Ui, drops: &mut Vec<egui::Rect>, close: &mut bool) {
+        use super::NoticeCategory;
         let c = p();
         ui.set_width((ui.ctx().content_rect().width() - 24.0).min(340.0));
         let filter_id = egui::Id::NULL.with("notice_filter");
@@ -616,7 +618,10 @@ impl App {
             });
             ui.separator();
         }
-        let shown: Vec<usize> = (0..self.notices.len()).rev().filter(|i| filter.matches(self.notices[*i].read)).collect();
+        let shown: Vec<usize> = (0..self.notices.len()).rev().filter(|i| {
+            let notice = &self.notices[*i];
+            filter.matches(notice.read) && self.notice_enabled(notice.category)
+        }).collect();
         if shown.is_empty() {
             if update_row {
                 return;
@@ -626,6 +631,7 @@ impl App {
         }
         let mut remove = None;
         let mut open_repo = None;
+        let mut follow = None;
         egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 168.0).max(120.0)).show(ui, |ui| {
             for i in shown {
                 let n = &mut self.notices[i];
@@ -646,6 +652,16 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(widgets::format_date(n.at, "MM/DD/YYYY h:mm A")).size(11.0).color(c.fg3));
+                    let label = match n.category {
+                        NoticeCategory::Git => Some("Activity Log"),
+                        NoticeCategory::Hosting => Some("Launchpad"),
+                        NoticeCategory::Updates => Some("Check for Updates"),
+                        NoticeCategory::Other => None,
+                    };
+                    if let Some(label) = label && widgets::link(ui, label, 11.0).clicked() {
+                        n.read = true;
+                        follow = Some(n.category);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if notice_button(ui, Icon::Trash2, "Remove notification").clicked() {
                             remove = Some(i);
@@ -664,6 +680,15 @@ impl App {
         }
         if let Some(path) = open_repo {
             self.open_repo(&path);
+            *close = true;
+        }
+        if let Some(category) = follow {
+            match category {
+                NoticeCategory::Git => self.log_dialog(),
+                NoticeCategory::Hosting => self.open_launchpad(),
+                NoticeCategory::Updates => self.check_for_updates(true),
+                NoticeCategory::Other => {}
+            }
             *close = true;
         }
     }
@@ -711,10 +736,27 @@ mod tests {
     }
 
     #[test]
+    fn disabling_one_notification_category_preserves_other_notices_and_error_toasts() {
+        use super::super::NoticeCategory;
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("notifyGitJobs", false);
+        app.toast_category("fetch failed", NoticeCategory::Git);
+        app.toast_category("provider failed", NoticeCategory::Hosting);
+        app.toast_category("update failed", NoticeCategory::Updates);
+        assert_eq!(app.notices.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["provider failed", "update failed"]);
+        assert_eq!(app.toasts.len(), 3);
+        app.settings.set("notifyUpdates", false);
+        app.update.phase = super::super::updater::Phase::Ready;
+        assert!(!app.update_row());
+        assert!(app.notice_enabled(NoticeCategory::Hosting));
+    }
+
+    #[test]
     fn notification_bulk_actions_use_the_list_filter() {
         let mut notices = [
-            Notice { text: "already read".into(), repository: None, action: None, at: 0, read: true },
-            Notice { text: "unread".into(), repository: None, action: None, at: 1, read: false },
+            Notice { text: "already read".into(), repository: None, action: None, at: 0, read: true, category: super::super::NoticeCategory::Other },
+            Notice { text: "unread".into(), repository: None, action: None, at: 1, read: false, category: super::super::NoticeCategory::Other },
         ];
         NoticeFilter::Read.mark_all(&mut notices, true);
         assert_eq!(notices.each_ref().map(|notice| notice.read), [true, false]);

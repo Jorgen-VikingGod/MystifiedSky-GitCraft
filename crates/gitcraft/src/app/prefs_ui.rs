@@ -1065,10 +1065,21 @@ impl App {
                     }
                 });
                 row(ui, "Show a notice after successful actions", "Errors are always shown.", None, None, false, |ui| self.toggle(ui, s("notifySuccess"), true));
-                row(ui, "Receive Marketing Notifications", "GitCraft has no marketing notifications.", None, None, false, |ui| {
-                    let mut off = false;
-                    ui.add_enabled_ui(false, |ui| widgets::checkbox(ui, &mut off, "", 13.0));
-                });
+                sub(ui, "Notification categories");
+                for (category, label, help) in [
+                    (super::NoticeCategory::Git, "Git job failures", "Record failed operations in the notification inbox and send desktop notices when enabled."),
+                    (super::NoticeCategory::Hosting, "Hosting errors", "Show when a connected provider cannot load Launchpad results."),
+                    (super::NoticeCategory::Updates, "Application updates", "Show update progress and errors in the notification inbox."),
+                ] {
+                    if let Some(key) = category.preference() {
+                        row(ui, label, help, None, None, false, |ui| {
+                            let mut enabled = self.notice_enabled(category);
+                            if widgets::checkbox(ui, &mut enabled, "", 13.0).clicked() {
+                                self.settings.set(key, enabled);
+                            }
+                        });
+                    }
+                }
             }
             "editor" => {
                 h(ui, "Editor");
