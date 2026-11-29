@@ -178,6 +178,77 @@ pub fn commit_template(dir: &Path) -> Result<Option<(String, String)>, String> {
     Ok(Some((summary.to_owned(), description.trim().to_owned())))
 }
 
+pub struct PatchPreview {
+    pub mailbox: bool,
+    pub summary: String,
+    pub excerpt: String,
+    pub excerpt_truncated: bool,
+    pub direct_error: Option<String>,
+    pub digest: [u8; 32],
+}
+
+/// Preview and apply each work from a stable copy so the reviewed bytes match what Git sees.
+fn snapshot_patch(file: &Path) -> Result<(tempfile::NamedTempFile, [u8; 32]), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let copy = || -> std::io::Result<_> {
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Select a regular file"));
+        }
+        let mut source = std::fs::File::open(file)?;
+        let mut snapshot = tempfile::NamedTempFile::new()?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buffer[..read]);
+            snapshot.write_all(&buffer[..read])?;
+        }
+        snapshot.flush()?;
+        Ok((snapshot, digest.finalize().into()))
+    };
+    copy().map_err(|error| format!("Could not read the patch for review: {error}"))
+}
+
+pub fn preview_patch_file(dir: &Path, file: &Path) -> Result<PatchPreview, String> {
+    use std::io::Read;
+    const PREVIEW_BYTES: usize = 24 * 1024;
+    let (snapshot, digest) = snapshot_patch(file)?;
+    let path = snapshot.path().to_str().ok_or("The temporary patch path contains unsupported characters.")?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(snapshot.path()).and_then(|input| input.take(PREVIEW_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("Could not read the patch preview: {error}"))?;
+    let mailbox = bytes.starts_with(b"From ");
+    let stats = git::run_limited(dir, &["apply", "--stat", "--summary", "--", path], 256 * 1024);
+    let summary = if stats.ok {
+        stats.stdout
+    } else if mailbox {
+        "The file summary is unavailable for this mailbox. Git will decode the messages when you import them.".into()
+    } else {
+        return Err(stats.message());
+    };
+    let direct_error = if mailbox {
+        None
+    } else {
+        let check = git::run_limited(dir, &["apply", "--check", "--index", "--", path], 64 * 1024);
+        (!check.ok).then(|| check.message())
+    };
+    let excerpt_truncated = bytes.len() > PREVIEW_BYTES;
+    bytes.truncate(PREVIEW_BYTES);
+    Ok(PatchPreview { mailbox, summary, excerpt: String::from_utf8_lossy(&bytes).into_owned(), excerpt_truncated, direct_error, digest })
+}
+
+pub fn apply_reviewed_patch(dir: &Path, file: &Path, expected: [u8; 32], run: &dyn Fn(&[&str]) -> git::GitOut) -> git::GitOut {
+    match snapshot_patch(file) {
+        Ok((snapshot, digest)) if digest == expected => apply_patch_file(dir, snapshot.path(), run),
+        Ok(_) => git::GitOut::failed("The patch file changed after you reviewed it. Open the preview again before applying."),
+        Err(error) => git::GitOut::failed(&error),
+    }
+}
+
 /// Apply a patch file: mailbox patches become commits (`git am`), plain diffs change the working folder.
 pub fn apply_patch_file(dir: &Path, file: &Path, run: &dyn Fn(&[&str]) -> git::GitOut) -> git::GitOut {
     use std::io::{BufRead, BufReader};
@@ -470,13 +541,49 @@ mod tests {
         let pf = d.join("..").join(format!("gitcraft-extras-{}.patch", std::process::id()));
         fs::write(&pf, patch).unwrap();
         g(&["checkout", "-q", "-b", "other", "main~1"]);
-        assert!(apply_patch_file(&d, &pf, &|a: &[&str]| git::run(&d, a)).ok);
+        let review = preview_patch_file(&d, &pf).unwrap();
+        assert!(review.mailbox && review.summary.contains(".txt"));
+        assert!(apply_reviewed_patch(&d, &pf, review.digest, &|a: &[&str]| git::run(&d, a)).ok);
         assert_eq!(git::run(&d, &["log", "-1", "--format=%s"]).stdout.trim(), "side change");
         // Patch of uncommitted work.
         fs::write(d.join(" café.txt"), "wip\n").unwrap();
         assert!(String::from_utf8(make_patch(&d, &[]).unwrap()).unwrap().contains("+wip"));
         let _ = fs::remove_file(&pf);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reviewing_a_patch_reports_mismatches_and_requires_the_reviewed_bytes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let run = |args: &[&str]| git::run(&repo, args);
+        assert!(run(&["init", "-b", "main"]).ok);
+        assert!(run(&["config", "core.autocrlf", "false"]).ok);
+        let file = repo.join("notes.txt");
+        fs::write(&file, "before\n").unwrap();
+        assert!(run(&["add", "notes.txt"]).ok);
+        fs::write(&file, "after\n").unwrap();
+        let plain = run(&["diff", "--binary"]).stdout;
+        let patch = fixture.path().join("notes.patch");
+        fs::write(&patch, &plain).unwrap();
+        let failed = preview_patch_file(&repo, &patch).unwrap();
+        assert!(failed.direct_error.as_deref().unwrap().contains("notes.txt"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "after\n");
+        fs::write(&file, "before\n").unwrap();
+        let index_path = repo.join(".git/index");
+        let index = fs::read(&index_path).unwrap();
+        let preview = preview_patch_file(&repo, &patch).unwrap();
+        assert!(!preview.mailbox && preview.direct_error.is_none());
+        assert_eq!(fs::read(index_path).unwrap(), index);
+        assert!(preview.summary.contains("notes.txt"));
+        assert!(preview.excerpt.contains("@@ -1 +1 @@"));
+        fs::write(&patch, plain.replace("+after", "+other")).unwrap();
+        assert!(apply_reviewed_patch(&repo, &patch, preview.digest, &run).message().contains("changed after you reviewed"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "before\n");
+        fs::write(&patch, &plain).unwrap();
+        assert!(apply_reviewed_patch(&repo, &patch, preview.digest, &run).ok);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "after\n");
     }
 
     #[test]

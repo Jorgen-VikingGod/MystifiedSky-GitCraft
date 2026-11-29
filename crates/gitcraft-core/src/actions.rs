@@ -263,7 +263,7 @@ pub enum Action {
     /// "Compose commits with AI": commit the given groups of files one after another.
     ComposeCommits { commits: Vec<crate::ai::ComposedCommit>, #[serde(default)] source: Option<RecomposeSource> },
     /// Apply a .patch file (mailbox patches become commits).
-    ApplyPatchFile { file: String },
+    ApplyPatchFile { file: String, #[serde(default)] reviewed_digest: Option<[u8; 32]> },
     /// "Stash this file" / "Stash N files": stash only the chosen files.
     StashFiles { paths: Vec<String>, message: String },
     /// "Cherry pick file from stash": copy one file's stashed version into the working folder.
@@ -1800,8 +1800,12 @@ impl Engine {
                 }
             }
             Action::MergeSquash { branch, into, changes } => self.merge_branch(repo, dir, &branch, into.as_deref(), changes, true),
-            Action::ApplyPatchFile { file } => {
-                let o = crate::extras::apply_patch_file(dir, Path::new(&file), &|a: &[&str]| self.git(dir, a));
+            Action::ApplyPatchFile { file, reviewed_digest } => {
+                let run = |a: &[&str]| self.git(dir, a);
+                let o = match reviewed_digest {
+                    Some(digest) => crate::extras::apply_reviewed_patch(dir, Path::new(&file), digest, &run),
+                    None => crate::extras::apply_patch_file(dir, Path::new(&file), &run),
+                };
                 done(o, "Patch applied")
             }
             Action::LfsInstall => done(self.git(dir, &["lfs", "install", "--local"]), "Git LFS enabled for this repository"),

@@ -117,6 +117,7 @@ pub enum Msg {
     Watching { tab: u64, result: Result<Arc<gitcraft_core::watch::RepoWatch>, String> },
     Acted { tab: u64, path: String, action: Box<Action>, quiet: bool, dialog_token: Option<u64>, result: DesktopActionResult },
     CommitFiles { tab: u64, sha: String, files: Vec<gitcraft_core::git::CommitFile>, signature: String },
+    PatchPreview { tab: u64, token: u64, file: String, result: Result<gitcraft_core::extras::PatchPreview, String> },
     CommitDetails { tab: u64, sha: String, result: Result<gitcraft_core::git::Commit, String> },
     RangeFiles { tab: u64, request: u64, key: (String, String), result: Result<Vec<gitcraft_core::git::FileChange>, String> },
     Stats { tab: u64, stats: Vec<gitcraft_core::files::Stats> },
@@ -1126,6 +1127,7 @@ impl App {
                     self.worktree_done(tab, &action);
                 }
             }
+            Msg::PatchPreview { tab, token, file, result } => self.show_patch_preview(tab, token, file, result),
             Msg::CommitFiles { tab, sha, files, signature } => {
                 if let Some(r) = self.repo_mut(tab) {
                     r.signatures.insert(sha.clone(), signature);

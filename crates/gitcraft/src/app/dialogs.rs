@@ -370,7 +370,7 @@ impl App {
                 Some(root) => super::Msg::Located { tab, path: root.to_string_lossy().into_owned() },
                 None => super::Msg::Toast(false, format!("{path} is not a Git repository")),
             }),
-            Pick::ApplyPatch(tab) => self.act(tab, Action::ApplyPatchFile { file: path }),
+            Pick::ApplyPatch(tab) => self.apply_patch_file(tab, path),
             Pick::SavePatch(tab, shas) => self.save_patch_to(tab, shas, path),
             Pick::SaveFilePatch(tab, file, staged, untracked) => self.save_file_patch_to(tab, file, staged, untracked, path),
             Pick::Pref(target) => {
