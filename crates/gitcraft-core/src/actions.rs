@@ -3114,10 +3114,16 @@ mod tests {
         g(&["checkout", "-b", "unmerged"]);
         g(&["commit", "--allow-empty", "-m", "feature work"]);
         g(&["checkout", "-b", "current"]);
-        let items = crate::manage::cleanup_list(&dir);
+        use crate::manage::CleanupExclusion;
+        let review = crate::manage::cleanup_review(&dir, false).unwrap();
+        let items = &review.candidates;
         assert!(items.iter().any(|item| item.name == "merged" && item.merged));
         assert!(items.iter().any(|item| item.name == "unmerged" && !item.merged));
         assert!(!items.iter().any(|item| matches!(item.name.as_str(), "main" | "current" | "elsewhere")));
+        assert!(review.excluded.iter().any(|item| matches!(item, CleanupExclusion::DefaultBranch(name) if name == "main")));
+        for name in ["current", "elsewhere"] {
+            assert!(review.excluded.iter().any(|item| matches!(item, CleanupExclusion::CheckedOut { branch, worktree } if branch == name && !worktree.is_empty())));
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

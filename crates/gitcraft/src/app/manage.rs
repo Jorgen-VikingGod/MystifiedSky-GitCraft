@@ -9,13 +9,18 @@ use super::theme::{GOOD, WARN, p};
 use super::widgets::{self, Kind, REMOVED};
 use egui::{CornerRadius, FontId, Rect, Sense, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::{Action, RemoteBranch};
-use gitcraft_core::manage::CleanupBranch;
+use gitcraft_core::manage::{CleanupBranch, CleanupExclusion, CleanupReview};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// The latest branch review's number and, once it is done, its branches.
-type Review = Arc<Mutex<(u64, Option<Vec<CleanupBranch>>)>>;
+type Review = Arc<Mutex<(u64, Option<Result<CleanupReview, String>>)>>;
+
+fn cleanup_candidates(review: &Option<Result<CleanupReview, String>>) -> &[CleanupBranch] {
+    review.as_ref().and_then(|result| result.as_ref().ok()).map_or(&[], |result| &result.candidates)
+}
+
 /// A repository's pull mode and its autostash preference for a rebase pull.
 type PullMode = (String, Option<bool>);
 
@@ -49,7 +54,10 @@ fn headless_branch_cleanup_fits_results_and_keeps_actions_visible() {
     app.dialog = Some(App::cleanup_review_dialog(1, String::new(), list.clone()));
     let loading = render(&mut app, screen, vec![]);
     assert!(visible(&loading, "Delete 0 branches").is_some());
-    list.lock().unwrap().1 = Some(branches);
+    list.lock().unwrap().1 = Some(Ok(CleanupReview { candidates: branches, excluded: vec![
+        CleanupExclusion::DefaultBranch("main".into()),
+        CleanupExclusion::CheckedOut { branch: "active".into(), worktree: "/test/active".into() },
+    ] }));
     let desktop = render(&mut app, screen, vec![]);
     for label in ["Select all branches", "topic-01", "topic-19", "Delete 0 branches", "Cancel"] {
         assert!(visible(&desktop, label).is_some(), "{label} is clipped or missing on desktop");
@@ -110,7 +118,7 @@ impl App {
         let (list, path) = (list.clone(), path.to_owned());
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let branches = gitcraft_core::manage::review_cleanup(Path::new(&path), patches);
+            let branches = gitcraft_core::manage::cleanup_review(Path::new(&path), patches);
             let mut review = list.lock().unwrap_or_else(|e| e.into_inner());
             if review.0 == request {
                 review.1 = Some(branches);
@@ -125,13 +133,14 @@ impl App {
         let mut merge = "merged";
         let mut up = "any";
         let mut patches = false;
+        let mut show_excluded = false;
         let mut picked: HashSet<String> = HashSet::new();
         let mut remotes: HashSet<String> = HashSet::new();
         let draw = move |app: &mut App, ui: &mut Ui| -> bool {
             let c = p();
             let mut close = false;
-            let mut all = list.lock().unwrap_or_else(|e| e.into_inner()).1.clone();
-            let remote_count = all.iter().flatten().filter(|b| {
+            let mut review = list.lock().unwrap_or_else(|e| e.into_inner()).1.clone();
+            let remote_count = cleanup_candidates(&review).iter().filter(|b| {
                 picked.contains(&b.name) && remotes.contains(&b.name) && !b.upstream.is_empty() && !b.upstream_gone
             }).count();
             let warning = (remote_count > 0).then(|| {
@@ -177,7 +186,7 @@ impl App {
                     picked.clear();
                     remotes.clear();
                     app.load_cleanup(&list, &path, patches);
-                    all = None;
+                    review = None;
                 }
                 ui.add_space(8.0);
                 let now = chrono::Local::now().timestamp();
@@ -188,7 +197,7 @@ impl App {
                 }
                 let age_valid = min_age.is_some();
                 let min_age = min_age.unwrap_or(i64::MAX);
-                let shown: Vec<&CleanupBranch> = all.iter().flatten().filter(|b| {
+                let shown: Vec<&CleanupBranch> = cleanup_candidates(&review).iter().filter(|b| {
                     now - b.time >= min_age
                         && (merge == "any" || (merge == "merged") == (b.merged || b.patch_equivalent))
                         && match up {
@@ -198,16 +207,39 @@ impl App {
                             _ => true,
                         }
                 }).collect();
-                ui.label(egui::RichText::new(if shown.len() == 1 { "1 branch matching filters".to_owned() } else { format!("{} branches matching filters", shown.len()) }).size(12.0).color(c.fg3));
-                ui.add_space(6.0);
-                if widgets::link(ui, "Select all branches", 12.0).clicked() {
-                    picked = shown.iter().map(|b| b.name.clone()).collect();
+                let visible: HashSet<&str> = shown.iter().map(|branch| branch.name.as_str()).collect();
+                picked.retain(|branch| visible.contains(branch.as_str()));
+                remotes.retain(|branch| visible.contains(branch.as_str()));
+                if let Some(Ok(review)) = &review {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(format!("{} of {} eligible branches", shown.len(), review.candidates.len())).size(12.0).color(c.fg3));
+                        if widgets::link(ui, "Select all branches", 12.0).clicked() {
+                            picked = shown.iter().map(|b| b.name.clone()).collect();
+                        }
+                        if !review.excluded.is_empty() {
+                            let verb = if show_excluded { "Hide" } else { "Show" };
+                            if widgets::link(ui, &format!("{verb} excluded ({})", review.excluded.len()), 12.0).clicked() {
+                                show_excluded = !show_excluded;
+                            }
+                        }
+                    });
+                    if show_excluded {
+                        for exclusion in &review.excluded {
+                            let (branch, reason) = match exclusion {
+                                CleanupExclusion::DefaultBranch(branch) => (branch, "Default branch".into()),
+                                CleanupExclusion::CheckedOut { branch, worktree } => (branch, format!("Checked out at {worktree}")),
+                            };
+                            ui.add(egui::Label::new(egui::RichText::new(format!("{branch} · {reason}")).size(12.0).color(c.fg2)).wrap());
+                        }
+                    }
                 }
                 ui.add_space(8.0);
                 egui::Frame::new().stroke(egui::Stroke::new(1.0, c.white(0.05))).corner_radius(CornerRadius::same(4)).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    if all.is_none() {
+                    if let Some(Err(error)) = &review {
+                        ui.add(egui::Label::new(egui::RichText::new(error).size(12.0).color(REMOVED)).wrap());
+                    } else if review.is_none() {
                         ui.label(egui::RichText::new("Loading…").size(12.0).color(c.fg3));
                     } else if shown.is_empty() {
                         ui.label(egui::RichText::new("No branches match the current filters").size(12.5).color(c.fg3));
@@ -252,7 +284,7 @@ impl App {
                 if widgets::button(ui, Kind::Danger, None, &format!("Delete {n} branch{}", if n == 1 { "" } else { "es" }), 28.0, n > 0 && age_valid).clicked() {
                     let names: Vec<String> = picked.iter().cloned().collect();
                     // Each remote branch as reviewed here, so a changed upstream isn't deleted.
-                    let ups: Vec<RemoteBranch> = all.iter().flatten().filter(|b| picked.contains(&b.name) && remotes.contains(&b.name) && !b.upstream.is_empty() && !b.upstream_gone).map(|b| RemoteBranch { branch: b.name.clone(), remote: b.remote.clone(), reference: b.remote_ref.clone() }).collect();
+                    let ups: Vec<RemoteBranch> = cleanup_candidates(&review).iter().filter(|b| picked.contains(&b.name) && remotes.contains(&b.name) && !b.upstream.is_empty() && !b.upstream_gone).map(|b| RemoteBranch { branch: b.name.clone(), remote: b.remote.clone(), reference: b.remote_ref.clone() }).collect();
                     app.act(tab, Action::DeleteBranches { names, remotes: ups });
                     close = true;
                 }
