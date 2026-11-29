@@ -10,6 +10,7 @@ pub const GRAPH_LANE_WIDTH: u32 = 22;
 pub const GRAPH_GUTTER_WIDTH: u32 = 28;
 pub const GRAPH_ZONE_PADDING: u32 = 3;
 pub const GRAPH_ZONE_DEFAULT_WIDTH: u32 = 150;
+pub const GRAPH_ZONE_MIN_WIDTH: u32 = 34;
 pub const REF_ZONE_DEFAULT_WIDTH: u32 = 130;
 pub const REF_ZONE_MIN_WIDTH: u32 = 32;
 pub const REF_ZONE_MARGIN_LEFT: u32 = 2;

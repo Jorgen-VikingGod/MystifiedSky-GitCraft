@@ -29,6 +29,18 @@ const REF_MARGIN: f32 = (m::REF_ZONE_MARGIN_LEFT + m::LEFT_PANEL_TO_GRAPH_GAP) a
 const SUMMARY_MARGIN: f32 = m::INLINE_SUMMARY_MARGIN_LEFT as f32;
 const MIN_ALPHA: f32 = m::NODE_MIN_ALPHA_PERCENT as f32 / 100.0;
 
+/// Keeps a commit node inside the visible graph column when the column hides its lane.
+fn node_center(x: f32, left: f32, right: f32) -> f32 {
+    let low = left + NODE / 2.0 + 2.0;
+    let high = (right - NODE / 2.0 - 2.0).max(low);
+    x.clamp(low, high)
+}
+
+/// Only the center of this row's commit lane moves. Through-lanes keep their positions.
+fn lane_junction(lane: u16, commit_lane: u16, x: f32, left: f32, right: f32) -> f32 {
+    if lane == commit_lane { node_center(x, left, right) } else { x }
+}
+
 fn commit_row_target(ui: &Ui, rect: Rect, id: egui::Id, summary: &str, selected: bool) -> egui::Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, summary));
@@ -211,11 +223,10 @@ impl Layout {
 }
 
 fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) -> Layout {
-    let one_lane = GUTTER + LANE + PAD * 2.0;
-    let lanes_w = one_lane + f32::from(lanes.saturating_sub(1)) * LANE;
+    let lanes_w = GUTTER + (lanes.max(1) as f32) * LANE + PAD * 2.0;
     let min = |c: Col| match c {
         Col::Refs => m::REF_ZONE_MIN_WIDTH as f32,
-        Col::Graph => one_lane,
+        Col::Graph => m::GRAPH_ZONE_MIN_WIDTH as f32,
         Col::Message => m::MESSAGE_ZONE_MIN_WIDTH as f32,
         Col::Author => 80.0,
         Col::Date => 100.0,
@@ -234,8 +245,9 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
     let wanted: Vec<Col> = [(Col::Author, cols.author), (Col::Date, cols.date), (Col::Sha, cols.sha), (Col::Changes, cols.changes)].into_iter().filter(|(_, on)| *on).map(|(c, _)| c).collect();
     let base_ref = if cols.refs { sized(Col::Refs, m::REF_ZONE_DEFAULT_WIDTH as f32) } else { 0.0 };
     let base_graph = if cols.graph { sized(Col::Graph, (m::GRAPH_ZONE_DEFAULT_WIDTH as f32).min(108.0)) } else { 0.0 };
+    let custom_graph = widths.get("graph").is_some_and(|w| w.is_finite());
     let ref_min = if cols.refs { m::REF_ZONE_MIN_WIDTH as f32 } else { 0.0 };
-    let graph_min = if cols.graph { one_lane } else { 0.0 };
+    let graph_min = if cols.graph { m::GRAPH_ZONE_MIN_WIDTH as f32 } else { 0.0 };
     let msg_min = m::MESSAGE_ZONE_MIN_WIDTH as f32;
     let preferred_msg = (pane * 0.6).clamp(msg_min, m::MESSAGE_ZONE_DEFAULT_WIDTH as f32);
     let mut extras: Vec<(Col, f32)> = Vec::new();
@@ -255,13 +267,15 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
     } else {
         ref_min.max(base_ref.min((pane - extras_w) * 0.42).min(pane - extras_w - graph_min - msg_reserve)).round()
     };
-    let graph = if cols.graph {
-        // Scroll overflowing lanes inside the graph so even a wide history leaves room for messages.
-        let auto_graph = if roomy { lanes_w.max(base_graph) } else { lanes_w };
-        let wanted = sized(Col::Graph, auto_graph.min(360.0));
-        wanted.min(pane * 0.5).min(pane - extras_w - refs - msg_reserve).max(graph_min)
-    } else {
+    let graph = if !cols.graph {
         0.0
+    } else {
+        let auto_graph = if roomy { lanes_w.max(base_graph) } else { lanes_w };
+        let wanted = if custom_graph { base_graph } else { auto_graph.min(360.0) };
+        // A width the user dragged can take the room up to the message minimum; the automatic
+        // width keeps the larger message reserve.
+        let limit = if custom_graph { pane - extras_w - refs - msg_min } else { (pane * 0.5).min(pane - extras_w - refs - msg_reserve) };
+        wanted.min(limit.max(graph_min)).max(graph_min)
     };
     let msg = sized(Col::Message, msg_min.max(pane - refs - graph - extras_w));
     Layout { refs, graph, msg, extras, lanes_w }
@@ -446,19 +460,6 @@ impl App {
         ui.painter().line_segment([head_rect.left_bottom(), head_rect.right_bottom()], Stroke::new(1.0, c.black(0.3)));
         let header_painter = ui.painter().with_clip_rect(head_rect);
         let font = FontId::monospace(10.0);
-        let lane_scroll_id = scroll_id.with(&path).with("lanes");
-        let lane_scroll_max = if cols.graph { (lay.lanes_w - lay.graph).max(0.0) } else { 0.0 };
-        let mut lane_scroll = ui.data(|d| d.get_temp::<f32>(lane_scroll_id)).unwrap_or(0.0).min(lane_scroll_max);
-        if r.ui.reveal && lane_scroll_max > 0.0 {
-            let lane = match r.ui.selection() {
-                Selection::Wip => Some(lanes.wip_lane),
-                Selection::Commit(sha) => r.index.get(&sha).and_then(|&i| v.graph.rows.get(i).map(|row| lanes.row(row.col as usize, i))),
-            };
-            if let Some(lane) = lane {
-                let x = GUTTER + lane as f32 * LANE;
-                lane_scroll = lane_scroll.clamp((x + LANE - lay.graph).max(0.0), x).min(lane_scroll_max);
-            }
-        }
         let mut x = head_rect.left() - scroll_x;
         let custom = widths.values().any(|w| w.is_finite());
         let mut resize: Option<(Col, Option<f32>)> = None;
@@ -472,6 +473,7 @@ impl App {
             resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(width.round()), &name));
             ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description("Drag, or use the Left and Right arrow keys, to resize. Double-click or press Delete to reset."));
             let focused = resp.has_focus();
+            ui.painter().line_segment([pos2(right - 0.5, head_rect.top()), pos2(right - 0.5, head_rect.bottom())], Stroke::new(1.0, c.black(0.3)));
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
             }
@@ -489,29 +491,24 @@ impl App {
             }
         };
         if cols.refs {
-            header_painter.text(pos2(x + 15.0, head_rect.center().y), Align2::LEFT_CENTER, "BRANCH / TAG", font.clone(), c.fg3);
+            if lay.refs < 60.0 {
+                let icon = Rect::from_min_size(pos2(x + 8.0, head_rect.top()), vec2(13.0, HEADER));
+                icons::paint(ui, icon, Icon::GitBranch, 13.0, c.white(0.7));
+            } else {
+                let title = widgets::fit(ui, "BRANCH / TAG", font.clone(), c.fg3, (lay.refs - 24.0).max(0.0));
+                header_painter.galley(pos2(x + 15.0, head_rect.center().y - title.size().y / 2.0), title, c.fg3);
+            }
             x += lay.refs;
             handle(ui, Col::Refs, x, lay.refs);
         }
         if cols.graph {
             let rect = Rect::from_min_size(pos2(x, head_rect.top()), vec2(lay.graph, HEADER));
-            let pinned_sha = self.pinned_ref(&path)
-                .filter(|_| lay.graph >= 48.0)
-                .and_then(|pinned| v.data.refs.iter().find(|g| g.full == pinned || g.name == pinned))
-                .map(|g| g.sha.clone());
-            if lane_scroll_max > 0.0 {
-                let right = if pinned_sha.is_some() { 25.0 } else { 5.0 };
-                let controls = Rect::from_min_max(rect.left_top() + vec2(5.0, 0.0), rect.right_bottom() - vec2(right, 0.0));
-                let mut slider_ui = ui.new_child(egui::UiBuilder::new().id_salt(lane_scroll_id).max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                slider_ui.set_clip_rect(head_rect.intersect(controls));
-                slider_ui.spacing_mut().slider_width = controls.width();
-                let slider = egui::Slider::new(&mut lane_scroll, 0.0..=lane_scroll_max).show_value(false);
-                slider_ui.add(slider).tip("Scroll graph lanes").widget_info(|| egui::WidgetInfo::slider(true, f64::from(lane_scroll), "Scroll graph lanes"));
-            } else {
-                icons::paint(ui, rect, Icon::Network, 13.0, c.white(0.7));
-            }
+            icons::paint(ui, rect, Icon::Network, 13.0, c.white(0.7));
             // With a pinned branch, a pin at the column's right end jumps to it.
-            if let Some(sha) = pinned_sha {
+            if let Some(pinned) = self.pinned_ref(&path)
+                && let Some(sha) = v.data.refs.iter().find(|g| g.full == pinned || g.name == pinned).map(|g| g.sha.clone())
+                && lay.graph >= 48.0
+            {
                 let pin = Rect::from_min_size(pos2(rect.right() - 22.0, rect.top()), vec2(20.0, HEADER));
                 let pr = ui.interact(pin, ui.scope_id().with("pinned_jump"), Sense::click());
                 icons::paint(ui, pin, Icon::Pin, 12.0, if pr.hovered() { c.white(1.0) } else { ACCENT });
@@ -526,7 +523,6 @@ impl App {
             x += lay.graph;
             handle(ui, Col::Graph, x, lay.graph);
         }
-        ui.data_mut(|d| d.insert_temp(lane_scroll_id, lane_scroll));
         let msg_left = x;
         if lay.msg >= 130.0 {
             let clip = Rect::from_min_max(pos2(x, head_rect.top()), pos2(x + lay.msg - 64.0, head_rect.bottom())).intersect(head_rect);
@@ -573,36 +569,40 @@ impl App {
             entries.push(item(format!("{}Lazy Load Commits in Graph", if lazy { "✓ " } else { "   " }), move |app| app.settings.set("lazyLoad", !lazy)));
             ctxmenu::show(ui, entries, later);
         });
-        let desc = Rect::from_min_size(pos2(tx - 22.0, head_rect.top()), vec2(22.0, HEADER));
-        tx -= 22.0;
-        let desc_resp = ui.interact(desc, ui.scope_id().with("desc_toggle"), Sense::click()).tip("Show commit description in graph");
-        icons::paint(ui, desc, Icon::MessageSquare, 13.0, if cols.description || desc_resp.hovered() { c.white(1.0) } else { c.white(0.5) });
-        if desc_resp.clicked() {
-            later.push(Box::new(move |app| {
-                let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
-                cols.description = !cols.description;
-                app.settings.set("columns", cols);
-            }));
+        if tx - 22.0 >= msg_left + 4.0 {
+            let desc = Rect::from_min_size(pos2(tx - 22.0, head_rect.top()), vec2(22.0, HEADER));
+            tx -= 22.0;
+            let desc_resp = ui.interact(desc, ui.scope_id().with("desc_toggle"), Sense::click()).tip("Show commit description in graph");
+            icons::paint(ui, desc, Icon::MessageSquare, 13.0, if cols.description || desc_resp.hovered() { c.white(1.0) } else { c.white(0.5) });
+            if desc_resp.clicked() {
+                later.push(Box::new(move |app| {
+                    let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
+                    cols.description = !cols.description;
+                    app.settings.set("columns", cols);
+                }));
+            }
         }
         let hidden_refs: Vec<&GitRef> = v.data.refs.iter().filter(|r| hidden.contains(&r.full)).collect();
         if !hidden_refs.is_empty() {
             let label = format!("{}", hidden_refs.len());
             let w = 30.0 + label.len() as f32 * 6.0;
-            let eye = Rect::from_min_size(pos2(tx - w, head_rect.top()), vec2(w, HEADER));
-            let eye_resp = ui.interact(eye, ui.scope_id().with("hidden_menu"), Sense::click()).tip("Hidden Branches / Tags");
-            let ink = if eye_resp.hovered() { c.white(1.0) } else { WARN };
-            icons::paint(ui, Rect::from_min_size(pos2(eye.left() + 4.0, eye.center().y - 6.5), Vec2::splat(13.0)), Icon::EyeOff, 13.0, ink);
-            ui.painter().text(pos2(eye.left() + 21.0, eye.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), ink);
-            egui::Popup::menu(&eye_resp).show(|ui| {
-                let mut entries = vec![Entry::Heading("Hidden Branches / Tags".into())];
-                for h in &hidden_refs {
-                    let full = h.full.clone();
-                    entries.push(item(format!("Show {}", h.name), move |app| app.toggle_ref_list(tab, "hidden", &full)));
-                }
-                entries.push(Entry::Separator);
-                entries.push(item("Show all", move |app| app.clear_list(tab, "hidden")));
-                ctxmenu::show(ui, entries, later);
-            });
+            if tx - w >= msg_left + 4.0 {
+                let eye = Rect::from_min_size(pos2(tx - w, head_rect.top()), vec2(w, HEADER));
+                let eye_resp = ui.interact(eye, ui.scope_id().with("hidden_menu"), Sense::click()).tip("Hidden Branches / Tags");
+                let ink = if eye_resp.hovered() { c.white(1.0) } else { WARN };
+                icons::paint(ui, Rect::from_min_size(pos2(eye.left() + 4.0, eye.center().y - 6.5), Vec2::splat(13.0)), Icon::EyeOff, 13.0, ink);
+                ui.painter().text(pos2(eye.left() + 21.0, eye.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), ink);
+                egui::Popup::menu(&eye_resp).show(|ui| {
+                    let mut entries = vec![Entry::Heading("Hidden Branches / Tags".into())];
+                    for h in &hidden_refs {
+                        let full = h.full.clone();
+                        entries.push(item(format!("Show {}", h.name), move |app| app.toggle_ref_list(tab, "hidden", &full)));
+                    }
+                    entries.push(Entry::Separator);
+                    entries.push(item("Show all", move |app| app.clear_list(tab, "hidden")));
+                    ctxmenu::show(ui, entries, later);
+                });
+            }
         }
         handle(ui, Col::Message, x, lay.msg);
         for (col, w) in &lay.extras {
@@ -613,7 +613,8 @@ impl App {
                 Col::Sha => "SHA",
                 _ => "CHANGES",
             };
-            header_painter.text(pos2(x + 8.0, head_rect.center().y), Align2::LEFT_CENTER, title, font.clone(), c.fg3);
+            let title = widgets::fit(ui, title, font.clone(), c.fg3, (w - 16.0).max(0.0));
+            header_painter.galley(pos2(x + 8.0, head_rect.center().y - title.size().y / 2.0), title, c.fg3);
             x += w;
             handle(ui, *col, x, *w);
         }
@@ -622,7 +623,7 @@ impl App {
             let (refs_on, graph_on) = (cols.refs, cols.graph);
             let min = match col {
                 Col::Refs => m::REF_ZONE_MIN_WIDTH as f32,
-                Col::Graph => GUTTER + LANE + PAD * 2.0,
+                Col::Graph => m::GRAPH_ZONE_MIN_WIDTH as f32,
                 Col::Message => m::MESSAGE_ZONE_MIN_WIDTH as f32,
                 Col::Author => 80.0,
                 Col::Date => 100.0,
@@ -713,7 +714,7 @@ impl App {
         }
 
         // ---- Rows ----
-        let lanes_x = |l: usize, refs: f32| refs + GUTTER + l as f32 * LANE + LANE / 2.0 - lane_scroll;
+        let lanes_x = |l: usize, refs: f32| refs + GUTTER + l as f32 * LANE + LANE / 2.0;
         let labelled: HashSet<&str> = by_sha.keys().copied().collect();
         let hover_ref_id = ui.scope_id().with(("hover_ref", tab));
         // The row of the hovered label, and whether that label is a tag (a tag highlights only
@@ -827,6 +828,10 @@ impl App {
                     let text_w = ui.painter().layout_no_wrap(text.clone(), font.clone(), c.fg).size().x;
                     let room = (lay.msg - SUMMARY_MARGIN - m::WIP_BOX_STATS_SPACE as f32).max(100.0);
                     let box_w = (text_w + 35.0).clamp(100.0, room);
+                    // Keep the whole input and its counts in the scrollable extent, even when
+                    // the message column is narrower than the WIP controls.
+                    let wip_w = 3.0 + box_w + 10.0 + m::WIP_BOX_STATS_SPACE as f32;
+                    ui.allocate_rect(Rect::from_min_size(pos2(left, rect.top()), vec2(wip_w, ROW)), Sense::hover());
                     let box_rect = Rect::from_min_size(pos2(left + 3.0, rect.center().y - 11.0), vec2(box_w, 22.0));
                     let id = ui.scope_id().with(("wip_input", tab));
                     let focused = ui.memory(|mem| mem.has_focus(id));
@@ -904,7 +909,8 @@ impl App {
                     painter.rect_filled(lr, CornerRadius::same(2), c.panel);
                     painter.galley(lr.min + vec2(6.0, 0.0), g, c.fg2);
                 }
-                let node_x = rect.left() + lanes_x(lanes.row(gr.col as usize, i), lay.refs);
+                let graph_left = rect.left() + lay.refs;
+                let node_x = node_center(rect.left() + lanes_x(lanes.row(gr.col as usize, i), lay.refs), graph_left, graph_left + lay.graph);
                 // Labels.
                 let refs = by_sha.get(commit.sha.as_str());
                 if lay.refs > 0.0 {
@@ -914,8 +920,14 @@ impl App {
                         let groups = group_refs(refs);
                         let (first, remote) = groups[0];
                         let more = groups.len() - 1;
-                        let more_w = if more > 0 { 5.0 + 8.0 + format!("+{more}").len() as f32 * 6.5 } else { 0.0 };
-                        let max_w = (zone.width() - REF_MARGIN - 6.0 - more_w).max(20.0);
+                        let mut more_w = if more > 0 { 5.0 + 8.0 + format!("+{more}").len() as f32 * 6.5 } else { 0.0 };
+                        let mut show_more = more > 0;
+                        let mut max_w = (zone.width() - REF_MARGIN - 6.0 - more_w).max(20.0);
+                        if show_more && max_w < 40.0 {
+                            show_more = false;
+                            more_w = 0.0;
+                            max_w = (zone.width() - REF_MARGIN - 6.0).max(20.0);
+                        }
                         let fill = widgets::mix(color, 0.28);
                         // Branch labels can be dragged onto another branch label: merge, rebase, fast-forward, push or
                         // start a pull request (see `ref_dropped`).
@@ -955,7 +967,7 @@ impl App {
                             }
                             items
                         });
-                        if more > 0 {
+                        if show_more {
                             painter.line_segment([pos2(end_x, rect.center().y), pos2(end_x + 5.0, rect.center().y)], Stroke::new(2.0, color));
                             let mr = Rect::from_min_size(pos2(end_x + 5.0, rect.center().y - INNER / 2.0), vec2(more_w - 5.0, INNER));
                             painter.rect_filled(mr, CornerRadius::same(2), fill);
@@ -1083,22 +1095,28 @@ impl App {
                             end_x = gr2.right();
                         }
                     }
-                    if (refs.is_some() || end_x > zone.left() + REF_MARGIN) && lay.graph > 0.0 && node_x >= zone.right() {
-                        let right = (node_x - NODE / 2.0).min(zone.right() + lay.graph);
-                        let clip = painter.with_clip_rect(Rect::from_min_max(zone.min, pos2(right, zone.bottom())).intersect(ui.clip_rect()));
+                    if (refs.is_some() || end_x > zone.left() + REF_MARGIN) && lay.graph > 0.0 {
+                        let clip = painter.with_clip_rect(Rect::from_min_max(zone.min, pos2(node_x - NODE / 2.0, zone.bottom())));
                         let (y, stroke) = (rect.center().y, Stroke::new(2.0, color.gamma_multiply(fade)));
                         // A gap where the connector crosses the working changes' dashed line.
                         if lanes.crosses_wip(gr.col as usize, i) {
-                            let wip_x = rect.left() + lanes_x(lanes.wip_lane, lay.refs);
-                            clip.line_segment([pos2(end_x, y), pos2(wip_x - LANE / 4.0, y)], stroke);
-                            clip.line_segment([pos2(wip_x + LANE / 4.0, y), pos2(node_x - NODE / 2.0, y)], stroke);
+                            let wip_x = node_center(rect.left() + lanes_x(lanes.wip_lane, lay.refs), graph_left, graph_left + lay.graph);
+                            let end = node_x - NODE / 2.0;
+                            let gap_left = (wip_x - LANE / 4.0).min(end);
+                            let gap_right = wip_x + LANE / 4.0;
+                            if end_x < gap_left {
+                                clip.line_segment([pos2(end_x, y), pos2(gap_left, y)], stroke);
+                            }
+                            if end_x.max(gap_right) < end {
+                                clip.line_segment([pos2(end_x.max(gap_right), y), pos2(end, y)], stroke);
+                            }
                         } else {
                             clip.line_segment([pos2(end_x, y), pos2(node_x - NODE / 2.0, y)], stroke);
                         }
                     }
                 }
                 // Commit band behind the node and the message border.
-                if lay.graph > 0.0 && node_x < rect.left() + lay.refs + lay.graph {
+                if lay.graph > 0.0 {
                     let zone = Rect::from_min_size(rect.min + vec2(lay.refs, 0.0), vec2(lay.graph, ROW));
                     let band = Rect::from_min_max(pos2(node_x.max(zone.left()), rect.center().y - INNER / 2.0), pos2(zone.right(), rect.center().y + INNER / 2.0));
                     painter.with_clip_rect(zone).rect_filled(band, CornerRadius::ZERO, mix(color, if sel { 0.22 } else { 0.12 }).gamma_multiply(fade));
@@ -1174,10 +1192,12 @@ impl App {
                 let visible = gp.clip_rect().expand(2.0);
                 let mut pts: Vec<Pos2> = Vec::new();
                 let lx = |l: usize| origin.x + lanes_x(l, lay.refs);
+                let (graph_left, graph_right) = (origin.x + lay.refs, origin.x + lay.refs + lay.graph);
+                let clamp_node = |x: f32| node_center(x, graph_left, graph_right);
                 // The working changes: a dashed node in a lane of their own, joined to the
                 // checked-out commit by a dashed line, drawn also while the node is scrolled away.
-                if wip && visible.x_range().expand(NODE / 2.0).contains(lx(lanes.wip_lane)) {
-                    let x = lx(lanes.wip_lane);
+                if wip {
+                    let x = clamp_node(lx(lanes.wip_lane));
                     let stroke = Stroke::new(2.0, lane_color(head_lane));
                     let yc = origin.y + ROW / 2.0;
                     if first == 0 {
@@ -1210,7 +1230,9 @@ impl App {
                     };
                     // Lanes enter the row where the row above drew them and leave where this
                     // row does (they differ at the end of the working changes' lane).
-                    let (top, here) = (|l: u16| lx(lanes.top(l as usize, i)), |l: u16| lx(lanes.row(l as usize, i)));
+                    let top = |l: u16| lx(lanes.top(l as usize, i));
+                    let bottom = |l: u16| lx(lanes.row(l as usize, i));
+                    let here = |l: u16| lane_junction(l, row.col, bottom(l), graph_left, graph_right);
                     for [a, b] in &row.up_runs {
                         for lane in *a..=*b {
                             let stroke = Stroke::new(2.0, lane_color(lane as usize));
@@ -1224,7 +1246,13 @@ impl App {
                     }
                     for [a, b] in &row.down_runs {
                         for lane in *a..=*b {
-                            line(&[pos2(here(lane), yc), pos2(here(lane), y1)], Stroke::new(2.0, lane_color(lane as usize)), dashed_at(i, lane, false));
+                            let stroke = Stroke::new(2.0, lane_color(lane as usize));
+                            if here(lane) == bottom(lane) {
+                                line(&[pos2(here(lane), yc), pos2(bottom(lane), y1)], stroke, dashed_at(i, lane, false));
+                            } else {
+                                curve(&mut pts, pos2(here(lane), yc), pos2(bottom(lane), y1), true);
+                                line(&pts, stroke, dashed_at(i, lane, false));
+                            }
                         }
                     }
                     for s in &row.up {
@@ -1232,19 +1260,26 @@ impl App {
                         line(&pts, Stroke::new(2.0, lane_color(s.color as usize)), dashed_at(i, s.from, true));
                     }
                     for s in &row.down {
-                        curve(&mut pts, pos2(here(s.from), yc), pos2(here(s.to), y1), true);
+                        curve(&mut pts, pos2(here(s.from), yc), pos2(bottom(s.to), y1), true);
                         line(&pts, Stroke::new(2.0, lane_color(s.color as usize)), dashed_at(i, s.from, false));
                     }
                 }
+                // The graph slides under the next column when it is narrower than its lanes.
+                if lay.graph < lay.lanes_w {
+                    let shadow = 16.0_f32.min(lay.graph / 2.0);
+                    let steps = shadow.ceil() as usize;
+                    for i in 0..steps {
+                        let alpha = 0.5 * (1.0 - i as f32 / steps as f32);
+                        let x = graph_right - i as f32 - 1.0;
+                        gp.rect_filled(Rect::from_min_size(pos2(x, zone.top()), vec2(1.0, zone.height())), CornerRadius::ZERO, c.black(alpha));
+                    }
+                }
                 // Nodes over the lines.
-                let mut node_ui = ui.new_child(egui::UiBuilder::new().max_rect(zone));
-                node_ui.set_clip_rect(gp.clip_rect());
                 for d in first.max(off)..=last {
                     let i = d - off;
                     let (Some(row), Some(commit)) = (v.graph.rows.get(i), commits.get(i)) else { continue };
                     let yc = origin.y + d as f32 * ROW + ROW / 2.0;
-                    let x = lx(lanes.row(row.col as usize, i));
-                    if !visible.x_range().expand(NODE / 2.0).contains(x) { continue; }
+                    let x = clamp_node(lx(lanes.row(row.col as usize, i)));
                     let color = lane_color(row.color as usize);
                     let fade = if !q.is_empty() && !match_set.contains(&i) { MIN_ALPHA } else { 1.0 };
                     if stash_of.contains_key(commit.sha.as_str()) {
@@ -1253,7 +1288,7 @@ impl App {
                         gp.rect_filled(b, CornerRadius::same(3), c.app);
                         let corners = [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom(), b.left_top()];
                         gp.extend(egui::Shape::dashed_line(&corners, Stroke::new(1.5, color.gamma_multiply(fade)), 3.0, 2.0));
-                        icons::paint(&node_ui, Rect::from_center_size(pos2(x, yc), Vec2::splat(11.0)), Icon::Archive, 11.0, color.gamma_multiply(fade));
+                        icons::paint(ui, Rect::from_center_size(pos2(x, yc), Vec2::splat(11.0)), Icon::Archive, 11.0, color.gamma_multiply(fade));
                     } else if row.merge {
                         gp.circle_filled(pos2(x, yc), 6.0, color.gamma_multiply(fade));
                     } else {
@@ -1538,6 +1573,16 @@ fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32
     let gap = if kinds.is_empty() && counts.is_none() { 0.0 } else { REF_LABEL_GAP };
     let fixed_w = 2.0 * REF_LABEL_PAD + head_w + gap + icons_w + counts_w;
     let name_space = (max_w - fixed_w).max(0.0);
+    if name_space < 16.0 {
+        let w = max_w.min(34.0);
+        let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - INNER / 2.0), vec2(w, INNER));
+        let resp = ui.interact(rect, id, sense);
+        let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        painter.rect_filled(rect, CornerRadius::same(2), fill.gamma_multiply(fade));
+        let icon = if r.kind == RefKind::Tag { Icon::Tag } else { Icon::GitBranch };
+        icons::paint(ui, rect, icon, 12.0_f32.min(w), ink);
+        return (rect, resp);
+    }
     let name = if full_name.size().x <= name_space { full_name } else { widgets::fit(ui, &r.name, font, ink, name_space) };
     let name_w = name.size().x.min(name_space);
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - INNER / 2.0), vec2((fixed_w + name_w).min(max_w), INNER));
@@ -1751,58 +1796,46 @@ mod tests {
     }
 
     #[test]
-    fn wide_history_keeps_room_for_commit_messages() {
-        let cols = Columns::default();
-        let wide = layout(&cols, &HashMap::new(), 186, 1850.0);
-        assert!(wide.refs + wide.graph <= 1850.0 - m::MESSAGE_ZONE_DEFAULT_WIDTH as f32);
-        assert!(wide.lanes_w > wide.graph);
+    fn a_custom_graph_width_can_hide_lanes() {
+        let mut widths = HashMap::new();
+        widths.insert("graph".into(), 34.0);
+        let lay = layout(&Columns::default(), &widths, 6, 1000.0);
+        assert_eq!(lay.graph, 34.0);
+        assert!(lay.graph < lay.lanes_w);
+        assert!(lay.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
+        widths.insert("graph".into(), 1.0);
+        assert_eq!(layout(&Columns::default(), &widths, 6, 1000.0).graph, m::GRAPH_ZONE_MIN_WIDTH as f32);
     }
 
     #[test]
-    fn saved_graph_width_still_leaves_room_after_resizing_the_window() {
-        let cols = Columns::default();
-        let widths = HashMap::from([("graph".into(), 1600.0)]);
-        let narrow = layout(&cols, &widths, 40, 480.0);
-        assert!(narrow.refs + narrow.graph < 480.0);
-        assert!(narrow.msg >= 250.0);
-        assert!(narrow.graph < narrow.lanes_w);
+    fn a_dragged_graph_width_can_grow_to_the_message_minimum() {
+        let mut widths = HashMap::new();
+        widths.insert("graph".into(), 1000.0);
+        let lay = layout(&Columns::default(), &widths, 20, 900.0);
+        assert!(lay.graph > 450.0);
+        assert_eq!(lay.msg, m::MESSAGE_ZONE_MIN_WIDTH as f32);
     }
 
     #[test]
-    fn headless_narrow_graph_can_scroll_to_its_last_lane() {
-        let ctx = egui::Context::default();
-        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        let app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
-        let mut tab = RepoTab::new("fixture");
-        let view = RepoView {
-            path: tab.path.clone(), name: String::new(), data: Default::default(),
-            graph: gitcraft_core::graph::GraphLayout { width: 21, rows: Vec::new() },
-            history_cursor: None, undo: Default::default(),
-        };
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(473.0, 400.0));
-        let thumb_end = std::cell::Cell::new(Pos2::ZERO);
-        let expected = std::cell::Cell::new(0.0);
-        let offset = std::cell::Cell::new(0.0);
-        let mut draw = |ui: &mut Ui| {
-            let lay = layout(&Columns::default(), &HashMap::new(), 21, ui.available_width() - 12.0);
-            let left = ui.max_rect().left();
-            thumb_end.set(pos2(left + lay.refs + lay.graph - 6.0, ui.cursor().top() + HEADER / 2.0));
-            expected.set(lay.lanes_w - lay.graph);
-            let id = ui.scope_id().with(("graph_scroll", 1_u64)).with(&view.path).with("lanes");
-            app.graph_inner(ui, 1, &mut tab, &view, &mut Vec::new());
-            offset.set(ui.data(|data| data.get_temp::<f32>(id)).unwrap());
-        };
-        let mut run = |events| {
-            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, &mut draw).textures_delta.clear();
-        };
-        run(Vec::new());
-        assert_eq!(offset.get(), 0.0);
-        let pos = thumb_end.get();
-        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        run(vec![egui::Event::PointerMoved(pos), click(true)]);
-        run(vec![click(false)]);
-        assert!(expected.get() > 0.0);
-        assert!((offset.get() - expected.get()).abs() < 1.0, "offset {}, expected {}", offset.get(), expected.get());
+    fn a_wide_graph_still_leaves_room_for_messages() {
+        let lay = layout(&Columns::default(), &HashMap::new(), 187, 900.0);
+        assert!(lay.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
+        assert_eq!(lay.graph, 360.0);
+    }
+
+    #[test]
+    fn nodes_stay_inside_a_narrow_graph() {
+        assert_eq!(node_center(500.0, 100.0, 134.0), 121.0);
+        assert_eq!(node_center(110.0, 100.0, 134.0), 113.0);
+        assert_eq!(node_center(120.0, 100.0, 200.0), 120.0);
+    }
+
+    #[test]
+    fn clamped_nodes_keep_their_lane_junction_without_moving_through_lanes() {
+        let pinned = lane_junction(12, 12, 500.0, 100.0, 134.0);
+        assert_eq!(pinned, node_center(500.0, 100.0, 134.0));
+        assert_eq!(lane_junction(12, 11, 500.0, 100.0, 134.0), 500.0);
+        assert_eq!(lane_junction(1, 1, 128.0, 100.0, 200.0), 128.0);
     }
 
     #[test]

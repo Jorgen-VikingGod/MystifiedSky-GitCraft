@@ -72,6 +72,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Narrow the Graph column to give commit messages more room. Commit nodes stay visible and connected to their lanes as the lanes fade under the next column. ([#117](https://github.com/MystifiedSky/GitCraft/pull/117))
+- Branch and tag labels, and their column header, shorten with an ellipsis to fit; a branch icon replaces them when the column is too narrow, and dividers separate the column headers. ([#117](https://github.com/MystifiedSky/GitCraft/pull/117))
 - Auto-fetch now defaults to one minute for profiles without a saved interval.
 - Repository tabs now widen to fit their name and only shorten it with an ellipsis when the strip is full, sharing the space with the other tabs. Dragging a tab's edge still sets a fixed width, and double-clicking it fits the name again. Dragging a tab to reorder it lifts it under the pointer, leaving a gap where it will land. ([#61](https://github.com/MystifiedSky/GitCraft/pull/61))
 - Use consistent buttons in the branch drag-and-drop dialog, with a scrollable action list for smaller windows.
@@ -103,10 +105,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Group slash-separated local and remote branches in the sidebar, count remote branches, and mark missing upstreams. Show the stash’s title, source branch, and base commit separately. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Expand the command palette as results increase and reset its scroll position after a search edit. Keep commit details readable when a commit has many parents, and fall back to installed fonts for Chinese, Japanese, and Korean characters. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 - Show which branch deleted a conflicted file and which modified it. Make history filter placeholders distinct and translate the automatic update setting into Spanish. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
-- Keep commit messages visible in wide histories. Scroll across extra lanes from the Graph column header. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
 
 - Resolve conflicting stash applies and pops in the conflict editor. If local edits block a pull, choose **Stash and Pull** to retry with a temporary stash. A conflict while restoring edits keeps the stash available. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
-
 - Drag the bar above the Commit, Stash and Patch tabs to resize the form against the file lists; the same height is kept for all three tabs, the text area grows with the form, and the tabs, options and commit button stay visible. ([#62](https://github.com/MystifiedSky/GitCraft/pull/62))
 - Generate an overall commit message for large change sets using a file summary and selected excerpts.
 - Keep AI commit-message errors visible beside the commit draft, and report an empty AI answer without replacing the draft.
