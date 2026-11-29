@@ -159,6 +159,7 @@ Use a disposable repository with a local bare remote. Record the app version, OS
 - Verify graph scrolling, author images, diffs, file watching, and multiple repository tabs.
 - Open a history with more lanes than fit in the Graph column. Narrow the column and verify that clipped lanes connect to their pinned nodes, the working-changes connector aligns with its node, and commit messages stay visible. Double-click the Graph divider to reset its width.
 - In a wide history, enable Author, Commit Date / Time, SHA, and Changes and widen the Author and Date columns. Narrow the app window or increase GitCraft's zoom. Verify branch names and commit messages remain readable with the horizontal scroll position at the left edge, and that scrolling right still reveals the metadata.
+- Hover the current branch picker and local branch labels in the graph. Verify the descriptions distinguish no upstream, a missing upstream, matching refs, and ahead or behind counts.
 - Open the terminal, external editor, and native file dialogs. Verify preferences persist.
 - Edit a file without saving, then open another file, close the tab, close the window, and restart for an update: each asks to Save, Discard, or Cancel, and Cancel keeps the text. Do the same with conflict picks.
 - In the terminal, drag, double-click, and triple-click to select, copy with Ctrl+Shift+C (Cmd+C on macOS), and check that wide characters such as `漢字` and combined accents keep the caret and selection on their columns.
