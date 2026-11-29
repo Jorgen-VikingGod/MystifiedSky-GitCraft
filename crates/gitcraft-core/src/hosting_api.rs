@@ -1267,6 +1267,8 @@ pub struct LaunchpadPullRequest {
     attention: &'static str,
     checks: &'static str,
     checks_url: Option<String>,
+    same_repository: bool,
+    can_retarget: bool,
     role: &'static str,
     labels: Vec<String>,
 }
@@ -1274,7 +1276,7 @@ pub struct LaunchpadPullRequest {
 impl From<PullRequest> for LaunchpadPullRequest {
     fn from(pull_request: PullRequest) -> Self {
         let attention = if pull_request.draft { "draft" } else { "unknown" };
-        Self { pull_request, attention, checks: "unknown", checks_url: None, role: "", labels: Vec::new() }
+        Self { pull_request, attention, checks: "unknown", checks_url: None, same_repository: false, can_retarget: false, role: "", labels: Vec::new() }
     }
 }
 
@@ -1332,23 +1334,28 @@ fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
         (_, _, "CLEAN", "passing") => "ready",
         _ => "unknown",
     };
+    let repo = s(&node["repository"]["nameWithOwner"]);
+    let same_repository = !repo.is_empty() && repo.eq_ignore_ascii_case(&s(&node["headRepository"]["nameWithOwner"]));
     LaunchpadPullRequest {
         pull_request: PullRequest {
             number: node["number"].as_u64().unwrap_or(0),
             title: s(&node["title"]),
             author,
             source: s(&node["headRefName"]),
+            source_sha: s(&node["headRefOid"]),
             target: s(&node["baseRefName"]),
             draft,
             state: "open".into(),
             url: s(&node["url"]),
             updated: s(&node["updatedAt"]),
-            repo: s(&node["repository"]["nameWithOwner"]),
+            repo,
             ..Default::default()
         },
         attention,
         checks,
         checks_url: github_launchpad_check_url(&node["statusCheckRollup"], checks),
+        same_repository,
+        can_retarget: same_repository && node["viewerCanUpdate"] == true,
         role,
         labels: Vec::new(),
     }
@@ -1394,8 +1401,9 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
           nodes(ids: $ids) {
               ... on PullRequest {
                 id
-                number title url isDraft updatedAt headRefName baseRefName
+                number title url isDraft updatedAt headRefName headRefOid baseRefName viewerCanUpdate
                 repository { nameWithOwner }
+                headRepository { nameWithOwner }
                 author { login }
                 reviewDecision mergeStateStatus
                 statusCheckRollup {
@@ -1454,6 +1462,8 @@ fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
         _ => "unknown",
     };
     pr.checks_url = launchpad_check_url(&item["head_pipeline"]["web_url"]);
+    pr.same_repository = item["source_project_id"].as_u64().filter(|id| *id != 0)
+        .is_some_and(|id| item["target_project_id"].as_u64() == Some(id));
     pr.attention = match (pr.pull_request.draft, merge, pr.checks) {
         (true, _, _) | (_, "draft_status", _) => "draft",
         (_, "requested_changes", _) => "changes_requested",
@@ -1465,6 +1475,102 @@ fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
         _ => "unknown",
     };
     pr
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StackRetarget {
+    service: String,
+    repository: String,
+    pub number: u64,
+    pub current_base: String,
+    pub requested_base: String,
+    pub source: String,
+    pub source_sha: String,
+    pub current_base_sha: String,
+    pub requested_base_sha: String,
+}
+
+fn github_repository_path(repository: &str) -> bool {
+    let valid = |part: &str| !part.is_empty() && !matches!(part, "." | "..")
+        && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    repository.split_once('/').is_some_and(|(owner, name)| valid(owner) && valid(name))
+}
+
+fn stack_retarget_from_response(
+    service: &str, repository: &str, number: u64, target: &str, pr: &Value, branch: &Value,
+) -> Result<StackRetarget, String> {
+    let oid = |value: &Value| {
+        let value = s(value);
+        (matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(value)
+    };
+    let in_repository = |value: &Value| value["repo"]["full_name"].as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(repository));
+    if pr["number"].as_u64() != Some(number) || pr["state"] != "open"
+        || !in_repository(&pr["head"]) || !in_repository(&pr["base"])
+    {
+        return Err("The pull request is no longer open in the reviewed repository.".into());
+    }
+    let source = s(&pr["head"]["ref"]);
+    let current_base = s(&pr["base"]["ref"]);
+    if target.is_empty() || source.is_empty() || current_base.is_empty()
+        || target == source || target == current_base || branch["name"] != target
+    {
+        return Err("Choose a different existing target branch in this repository.".into());
+    }
+    Ok(StackRetarget {
+        service: service.into(),
+        repository: repository.into(),
+        number,
+        current_base,
+        requested_base: target.into(),
+        source,
+        source_sha: oid(&pr["head"]["sha"]).ok_or("The source commit is unavailable.")?,
+        current_base_sha: oid(&pr["base"]["sha"]).ok_or("The current base commit is unavailable.")?,
+        requested_base_sha: oid(&branch["commit"]["sha"]).ok_or("The requested base commit is unavailable.")?,
+    })
+}
+
+pub fn review_stack_retarget(service: &str, repository: &str, number: u64, target: &str) -> Result<StackRetarget, String> {
+    if !matches!(service, "github" | "github-enterprise") || !github_repository_path(repository) || number == 0 || target.is_empty() {
+        return Err("This pull request cannot be retargeted here.".into());
+    }
+    let pr = get(service, &format!("/repos/{repository}/pulls/{number}"))?;
+    let branch = get(service, &format!("/repos/{repository}/branches/{}", q(target)))?;
+    stack_retarget_from_response(service, repository, number, target, &pr, &branch)
+}
+
+pub fn apply_stack_retarget(reviewed: &StackRetarget) -> Result<(), String> {
+    let service = &reviewed.service;
+    let repository = &reviewed.repository;
+    let number = reviewed.number;
+    if review_stack_retarget(service, repository, number, &reviewed.requested_base)? != *reviewed {
+        return Err("The source or a base branch changed after review. Review the pull request again.".into());
+    }
+    let updated = send(service, "PATCH", &format!("/repos/{repository}/pulls/{number}"), json!({ "base": reviewed.requested_base }))?;
+    if updated["base"]["ref"] != reviewed.requested_base {
+        return Err("The hosting service did not confirm the requested base. Refresh the pull request to check its current target.".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn stack_retarget_requires_the_same_repository_and_tracks_all_reviewed_tips() {
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let c = "c".repeat(40);
+    let mut pr = json!({"number":7,"state":"open",
+        "head":{"ref":"ui","sha":a,"repo":{"full_name":"example/app"}},
+        "base":{"ref":"infra","sha":b,"repo":{"full_name":"example/app"}}
+    });
+    let branch = json!({"name":"main","commit":{"sha":c}});
+    let first = stack_retarget_from_response("github", "example/app", 7, "main", &pr, &branch).unwrap();
+    assert_eq!(first.current_base, "infra");
+    assert_eq!(first.requested_base_sha, c);
+    pr["head"]["sha"] = json!("d".repeat(40));
+    let changed = stack_retarget_from_response("github", "example/app", 7, "main", &pr, &branch).unwrap();
+    assert_ne!(first, changed);
+    pr["head"]["repo"]["full_name"] = json!("fork/app");
+    assert!(stack_retarget_from_response("github", "example/app", 7, "main", &pr, &branch).is_err());
 }
 
 /// Open pull requests and issues that involve you, across every connected service.

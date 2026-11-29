@@ -310,6 +310,69 @@ enum LaunchpadOpen {
     Triage { key: String, value: Option<LaunchpadTriage> },
     PullRequest { url: String, number: u64 },
     CheckoutPullRequest { url: String, number: u64 },
+    Stack(String),
+}
+
+#[derive(Clone)]
+struct StackRequest {
+    url: String,
+    number: u64,
+    title: String,
+    provider: String,
+    repository: String,
+    source: String,
+    source_sha: String,
+    target: String,
+    can_retarget: bool,
+}
+
+#[derive(Default)]
+struct PullRequestStack {
+    parent: Option<usize>,
+    dependents: Vec<usize>,
+}
+
+fn launchpad_stacks(rows: &[Value]) -> (Vec<StackRequest>, HashMap<String, PullRequestStack>) {
+    let requests: Vec<_> = rows.iter().filter_map(|row| {
+        if row["same_repository"] != true {
+            return None;
+        }
+        let mut request = StackRequest {
+            url: s(row, "url"),
+            number: row["number"].as_u64()?,
+            title: s(row, "title"),
+            provider: s(row, "provider"),
+            repository: s(row, "repo"),
+            source: s(row, "source"),
+            source_sha: s(row, "source_sha"),
+            target: s(row, "target"),
+            can_retarget: row["can_retarget"] == true,
+        };
+        if matches!(request.provider.as_str(), "github" | "github-enterprise") {
+            request.repository.make_ascii_lowercase();
+        }
+        if request.url.is_empty() || request.repository.is_empty() || request.source.is_empty()
+            || request.target.is_empty() || request.source == request.target || request.number == 0
+        {
+            return None;
+        }
+        Some(request)
+    }).collect();
+    let mut sources = HashMap::new();
+    for (index, request) in requests.iter().enumerate() {
+        sources.entry((request.provider.as_str(), request.repository.as_str(), request.source.as_str()))
+            .and_modify(|entry| *entry = None).or_insert(Some(index));
+    }
+    let mut stacks: HashMap<String, PullRequestStack> = HashMap::new();
+    for (index, request) in requests.iter().enumerate() {
+        let key = (request.provider.as_str(), request.repository.as_str(), request.target.as_str());
+        if let Some(Some(parent)) = sources.get(&key) {
+            let parent = *parent;
+            stacks.entry(request.url.clone()).or_default().parent = Some(parent);
+            stacks.entry(requests[parent].url.clone()).or_default().dependents.push(index);
+        }
+    }
+    (requests, stacks)
 }
 
 struct LaunchpadProblem {
@@ -532,6 +595,77 @@ pub fn issue_identity(i: &Value) -> String {
 }
 
 impl App {
+    fn show_pull_request_stack(&mut self, current: StackRequest, parent: Option<StackRequest>, dependents: Vec<StackRequest>) {
+        use super::dialogs::{Body, Dialog};
+        let candidate = parent.as_ref().filter(|parent| current.can_retarget
+            && matches!(current.provider.as_str(), "github" | "github-enterprise")
+            && parent.target != current.source && !current.source_sha.is_empty()).map(|parent| parent.target.clone());
+        let title = format!("Pull request stack · #{}", current.number);
+        self.dialog = Some(Dialog::new(&title, Body::Custom(Box::new(move |app, ui| {
+            let c = p();
+            ui.label(egui::RichText::new(&current.title).strong().size(15.0));
+            ui.add(egui::Label::new(egui::RichText::new(format!("{} → {}", current.source, current.target)).monospace().size(12.0).color(c.fg2)).wrap());
+            for (label, entries) in [("Parent", parent.as_slice()), ("Dependents", dependents.as_slice())] {
+                if entries.is_empty() {
+                    continue;
+                }
+                ui.add_space(11.0);
+                ui.label(egui::RichText::new(label).strong().size(12.0));
+                for entry in entries {
+                    if widgets::link(ui, &format!("#{}  {}", entry.number, entry.title), 13.0).clicked() {
+                        app.open_launchpad_pr(entry.url.clone(), entry.number, false);
+                        return true;
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(format!("{} → {}", entry.source, entry.target)).monospace().size(11.5).color(c.fg2)).wrap());
+                }
+            }
+            if let Some(target) = &candidate {
+                ui.add_space(12.0);
+                if widgets::small(ui, Kind::Default, "Review Base Change…").clicked() {
+                    app.review_pull_request_base(current.clone(), target.clone());
+                    return true;
+                }
+            }
+            false
+        }))).width(540.0).cancel_label("Close"));
+    }
+
+    fn review_pull_request_base(&mut self, current: StackRequest, target: String) {
+        let active = self.active;
+        self.spawn(move || {
+            let review = hosting::review_stack_retarget(&current.provider, &current.repository, current.number, &target);
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                if app.active != active || app.dialog.is_some() {
+                    return;
+                }
+                let reviewed = match review {
+                    Ok(reviewed) if reviewed.source == current.source && reviewed.source_sha == current.source_sha && reviewed.current_base == current.target => reviewed,
+                    Ok(_) => return app.toast(false, "The pull request changed. Refresh Launchpad and review its stack again."),
+                    Err(error) => return app.toast(false, error),
+                };
+                let title = format!("Change the base of pull request #{}?", current.number);
+                let details = format!(
+                    "{}\n\nSource · {}\n{}\n\nCurrent base · {}\n{}\n\nNew base · {}\n{}",
+                    current.repository, reviewed.source, reviewed.source_sha, reviewed.current_base,
+                    reviewed.current_base_sha, reviewed.requested_base, reviewed.requested_base_sha,
+                );
+                app.dialog = Some(Dialog::confirm_with(&title, &details, "Change Base", false, move |app, _| {
+                    app.spawn(move || {
+                        let result = hosting::apply_stack_retarget(&reviewed);
+                        super::Msg::Apply(Box::new(move |app: &mut App| match result {
+                            Ok(()) => {
+                                app.toast(true, "Pull request base updated.");
+                                if let Some(service) = LAUNCHPAD_SERVICES.iter().copied().find(|service| *service == current.provider) {
+                                    app.want_launchpad(service, false, true);
+                                }
+                            }
+                            Err(error) => app.toast(false, error),
+                        }))
+                    });
+                }));
+            }))
+        });
+    }
     fn named_launchpad_views(&self) -> Vec<NamedLaunchpadView> {
         let mut saved: Vec<NamedLaunchpadView> = self.settings.get("launchpadViews").unwrap_or_default();
         saved.sort_by_cached_key(|view| view.name.to_lowercase());
@@ -2234,6 +2368,7 @@ impl App {
         }
         self.want_launchpad_workspace(&workspaces);
         let (mut prs, mut issues) = self.launchpad_items();
+        let (stack_requests, stacks) = launchpad_stacks(&prs);
         let mut triage: HashMap<String, LaunchpadTriage> = self.settings.get("launchpadTriage").unwrap_or_default();
         let now = chrono::Local::now().timestamp();
         let next_wake = triage.values().filter_map(|entry| match *entry {
@@ -2444,6 +2579,7 @@ impl App {
                             for row in rows {
                                 let url = s(row, "url");
                                 let number = row["number"].as_u64().unwrap_or(0);
+                                let stack = (!issue).then(|| stacks.get(&url)).flatten();
                                 let triage_key = launchpad_triage_key(row);
                                 let marked = triage_key.as_ref().and_then(|key| triage.get(key));
                                 let row_actions = triage_key.is_some();
@@ -2465,14 +2601,25 @@ impl App {
                                     "review_needed" => c.link,
                                     _ => c.fg3,
                                 };
-                                let (row_icon, icon_tone) = if matches!(marked, Some(LaunchpadTriage::Pinned)) {
+                                let (row_icon, icon_tone) = if stack.is_some() {
+                                    (Icon::GitFork, c.link)
+                                } else if matches!(marked, Some(LaunchpadTriage::Pinned)) {
                                     (Icon::Pin, c.link)
                                 } else if issue {
                                     (Icon::CircleDot, c.link)
                                 } else {
                                     (Icon::GitPullRequest, tone)
                                 };
-                                icons::paint(ui, Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 7.0), Vec2::splat(14.0)), row_icon, 14.0, icon_tone);
+                                let icon_rect = Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), Vec2::splat(24.0));
+                                icons::paint(ui, icon_rect, row_icon, 14.0, icon_tone);
+                                let opened_stack = stack.is_some() && {
+                                    let link = ui.interact(icon_rect, resp.id.with("stack"), Sense::click()).tip("View pull request stack");
+                                    link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "View pull request stack"));
+                                    link.clicked()
+                                };
+                                if opened_stack {
+                                    *open = Some(LaunchpadOpen::Stack(url.clone()));
+                                }
                                 let key = s(row, "key");
                                 let num = if issue && !key.is_empty() { key } else { format!("#{}", row["number"].as_u64().unwrap_or(0)) };
                                 let (age, color) = iso_age(&s(row, "updated"));
@@ -2551,6 +2698,9 @@ impl App {
                                             actions.insert(0, ("Open Pull Request", LaunchpadOpen::PullRequest { url: url.clone(), number }));
                                             actions.insert(1, ("Check Out…", LaunchpadOpen::CheckoutPullRequest { url: url.clone(), number }));
                                         }
+                                        if stack.is_some() {
+                                            actions.insert(1, ("View Stack", LaunchpadOpen::Stack(url.clone())));
+                                        }
                                         for (label, action) in actions {
                                             if ui.button(label).clicked() {
                                                 *open = Some(action);
@@ -2582,7 +2732,7 @@ impl App {
                                     egui::Popup::menu(&menu).show(&mut actions);
                                     resp.context_menu(actions);
                                 }
-                                if resp.clicked() && !opened_check && !opened_menu {
+                                if resp.clicked() && !opened_check && !opened_menu && !opened_stack {
                                     *open = Some(if issue { LaunchpadOpen::Browser(url.clone()) } else {
                                         LaunchpadOpen::PullRequest { url, number }
                                     });
@@ -2679,6 +2829,15 @@ impl App {
             }
             Some(LaunchpadOpen::PullRequest { url, number }) => self.open_launchpad_pr(url, number, false),
             Some(LaunchpadOpen::CheckoutPullRequest { url, number }) => self.open_launchpad_pr(url, number, true),
+            Some(LaunchpadOpen::Stack(url)) => {
+                if let Some(stack) = stacks.get(&url)
+                    && let Some(current) = stack_requests.iter().find(|request| request.url == url)
+                {
+                    let parent = stack.parent.map(|index| stack_requests[index].clone());
+                    let dependents = stack.dependents.iter().map(|index| stack_requests[*index].clone()).collect();
+                    self.show_pull_request_stack(current.clone(), parent, dependents);
+                }
+            }
             None => {}
         }
         self.want_launchpad_workspace(&workspaces);
@@ -2811,6 +2970,28 @@ mod review_tests {
         assert_eq!(fresh["pull_requests"].as_array().unwrap().len(), 2);
         assert_eq!(fresh["pull_requests"][0]["title"], "New title");
         assert_eq!(fresh["pull_requests"][1]["title"], "Previous result");
+    }
+
+    #[test]
+    fn launchpad_stacks_ignore_forks_other_repositories_and_ambiguous_parents() {
+        let request = |number, repo, source, target, local| serde_json::json!({
+            "url": format!("https://github.com/{repo}/pull/{number}"), "number": number, "repo": repo,
+            "provider": "github", "source": source, "target": target, "same_repository": local
+        });
+        let mut rows = vec![
+            request(1, "example/app", "infra", "main", true),
+            request(2, "example/app", "ui", "infra", true),
+            request(3, "example/app", "tests", "ui", true),
+            request(4, "example/another", "infra", "main", true),
+            request(5, "example/app", "infra", "main", false),
+        ];
+        let key = "https://github.com/example/app/pull/2";
+        let (requests, stacks) = launchpad_stacks(&rows);
+        assert_eq!(requests[stacks[key].parent.unwrap()].number, 1);
+        assert_eq!(requests[stacks[key].dependents[0]].number, 3);
+        rows.push(request(6, "example/app", "infra", "other", true));
+        let (_, stacks) = launchpad_stacks(&rows);
+        assert!(stacks[key].parent.is_none());
     }
 
     #[test]
