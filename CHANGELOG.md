@@ -28,6 +28,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Inspect binary file sizes and Git LFS object status in file previews. Download one LFS object to the cache, then restore its matching working file separately.
 - Inspect a submodule's recorded, staged and checked-out revisions and local changes. Review a URL change before Git updates .gitmodules and synchronizes the registered submodule.
 - Attach a remote by URL or create a hosted repository from an existing local repository. Review its destination, visibility and exact branch tip before creating it and pushing.
+- Open Local Work from Launchpad to see the branches, changes, linked worktrees and fetch status of open repositories without signing in.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
@@ -129,6 +130,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
 - The tab strip shows the name of the workspace you opened, with an icon on narrow windows. Select it to manage workspaces.
+
+- Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

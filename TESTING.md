@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Open two disposable repositories, including one with a linked worktree and staged plus unstaged changes. In Launchpad, choose **Local Work** while signed out. Verify counts, branch filtering, and navigation back to the working changes. Use a local remote to verify successful, overdue and failed fetch states.
+
 - In Launchpad with a connected GitHub account, verify review requests, requested changes, blocked checks, and ready PRs appear in their groups. Confirm missing check data appears under **Status unavailable**. Filter by provider, workspace, role, and label, then refresh. Rows should remain visible during refresh. Open a PR for an open matching repository and verify the native review view. Try a PR for a repository without an open tab and verify it opens in the browser.
 - Create successful and failed actions in two disposable repos, then open **Activity Log**. Filter by repository, operation, and result. Verify **Copy Summary** contains only matching timestamps, operation names, and outcomes. Run `cargo test -p gitcraft shareable_activity` and `cargo test -p gitcraft-core log_` to check the export and existing log behavior.
 
@@ -163,6 +165,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 - Create two local branches with different committed edits to the same line. Set the other branch as a base in the repository conflict-prevention preferences. Open **Teams**, check the merge target and time, and select the predicted conflict. Confirm the preview compares the two committed versions while the checked-out branch, index, and working file stay unchanged.
 - Inspect a submodule with a custom name, a path with spaces, and local edits. Review and cancel a URL change, then apply it. Check the new URL in `.gitmodules` and local Git config, and check that the submodule revision and dirty files remain the same. Change `.gitmodules` while a second review is open and verify the update is rejected.
+
+- Fetch a local fixture remote and hover the toolbar branch and its graph badge. Verify the tooltip distinguishes local tracking status from fetch results. Temporarily move the fixture remote out of reach, try Fetch again, and check the new failure appears without replacing the last successful fetch time.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
 - Select a commit, open the toolbar branch picker, and press Escape. The branch picker closes and the commit stays selected. Filter the picker and choose a branch. From the command palette, run **Go to HEAD** and check the selected row.

@@ -72,6 +72,8 @@ pub(super) struct UpstreamComparison {
 pub(super) struct FetchHistory {
     all: FetchAttempt,
     remotes: HashMap<String, FetchAttempt>,
+    recent_success: Option<std::time::Instant>,
+    recent_failed: bool,
 }
 
 #[derive(Default)]
@@ -90,9 +92,15 @@ impl FetchHistory {
         if ok {
             attempt.success = Some(time);
             attempt.failed = None;
+            self.recent_success = Some(std::time::Instant::now());
         } else {
             attempt.failed = Some(time);
         }
+        self.recent_failed = !ok;
+    }
+
+    pub(super) fn summary(&self) -> (Option<std::time::Instant>, bool) {
+        (self.recent_success, self.recent_failed)
     }
 
     pub(super) fn describe(&self, remote: Option<&str>) -> String {

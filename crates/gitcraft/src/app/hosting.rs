@@ -260,6 +260,9 @@ pub struct Launchpad {
     workspace: String,
     workspace_remotes: Option<Loaded<Vec<RemoteRepo>>>,
     opening_pr: Option<u64>,
+    pub(super) show_local_work: bool,
+    pub(super) local_search: String,
+    pub(super) local_reads: HashMap<u64, super::local_work::LocalRead>,
 }
 
 enum LaunchpadOpen {
@@ -1882,6 +1885,10 @@ impl App {
 
     /// The Launchpad: pull requests and issues that involve you, across every connected service.
     pub(crate) fn launchpad(&mut self, ui: &mut Ui) {
+        if self.launchpad.show_local_work {
+            self.local_work_dashboard(ui);
+            return;
+        }
         let c = p();
         self.launchpad_load();
         let statuses = match &self.launchpad.statuses {
@@ -1912,6 +1919,9 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if widgets::link(ui, if loading { "Refreshing…" } else { "Refresh" }, 12.5).clicked() {
                                 refresh = true;
+                            }
+                            if widgets::small(ui, super::widgets::Kind::Default, "Local Work").clicked() {
+                                self.launchpad.show_local_work = true;
                             }
                         });
                     });
