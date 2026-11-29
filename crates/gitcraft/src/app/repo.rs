@@ -755,6 +755,9 @@ impl App {
     pub(crate) fn changed(&mut self, path: &str, full: bool) {
         let Some(tab) = self.tab_of(path) else { return };
         let Some(r) = self.repo_mut(tab) else { return };
+        if full {
+            r.work.commit_identity = None;
+        }
         // A working-copy blame may be out of date now (the event doesn't say which file), also
         // one still being read: it is read again. Blames of a revision stay.
         r.history_ui.blame.retain(|(_, rev, _), _| rev.is_some());

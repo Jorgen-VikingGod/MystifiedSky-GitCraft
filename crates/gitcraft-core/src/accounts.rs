@@ -43,6 +43,33 @@ pub struct AccountInfo {
     pub signing_format: String,
 }
 
+pub struct CommitIdentity {
+    pub author: Option<String>,
+    pub previous_author: Option<String>,
+    pub signing_key: String,
+    pub signing_format: String,
+    pub sign_commits: bool,
+}
+
+/// Read what Git will use in this worktree, including local config and author environment overrides.
+pub fn commit_identity(dir: &Path) -> CommitIdentity {
+    let ident = git::run(dir, &["var", "GIT_AUTHOR_IDENT"]);
+    let author = ident.ok.then(|| {
+        ident.stdout.trim_end().rsplitn(3, ' ').nth(2).unwrap_or_default().to_owned()
+    }).filter(|author| !author.is_empty());
+    let head = git::run(dir, &["show", "-s", "--format=%an <%ae>", "HEAD"]);
+    let previous_author = head.ok.then(|| head.stdout.trim().to_owned()).filter(|author| !author.is_empty());
+    let config = crate::prefs::config_get(Some(dir), "", &[
+        "user.signingkey".into(), "gpg.format".into(), "commit.gpgsign".into(),
+    ]);
+    CommitIdentity {
+        author, previous_author,
+        signing_key: config.get("user.signingkey").cloned().unwrap_or_default(),
+        signing_format: config.get("gpg.format").filter(|format| !format.is_empty()).cloned().unwrap_or_else(|| "openpgp".into()),
+        sign_commits: config.get("commit.gpgsign").is_some_and(|value| value == "true"),
+    }
+}
+
 fn cmd(program: &str) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut c = Command::new(program);
