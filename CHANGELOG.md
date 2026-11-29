@@ -113,6 +113,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Closing a commit comparison restores the previously selected commit or file. Press Escape from the graph or use Close comparison in the details pane.
+
 - Keep branch names and commit messages readable in narrow graph panes when wide author, date, and other metadata columns are enabled. Scroll horizontally to reach the metadata. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
 - Show only the actual line changes in inline and split diffs when Git normalizes CRLF line endings in tracked working files. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))

@@ -536,11 +536,7 @@ impl App {
         let s = sha.clone();
         tools.push(item("Compare commit against working directory", move |app| {
             if let Some(r) = app.repo_mut(tab) {
-                r.ui.compare_workdir = Some(s.clone());
-                r.ui.multi.clear();
-                r.ui.selection = Some(super::repo::Selection::Commit(s));
-                r.ui.diff = None;
-                r.ui.history = None;
+                r.ui.compare_with_workdir(s);
             }
         }));
         items.extend(tools);
