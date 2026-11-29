@@ -5,7 +5,7 @@
 
 use super::icons::{self, Icon};
 use super::theme::{ACCENT, p};
-use super::widgets::{self, Kind, REMOVED};
+use super::widgets::{self, Kind, REMOVED, Tip};
 use super::App;
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
@@ -50,6 +50,7 @@ pub enum FieldKind {
     Select(Vec<(String, String)>),
     /// A folder path with a Browse button.
     Folder,
+    Destination { suggest_from_url: bool },
     /// Text shown as is.
     Note,
 }
@@ -407,6 +408,7 @@ impl App {
             Field::new("dir", "Where to clone to", FieldKind::Folder).placeholder(if cfg!(windows) { "C:\\Users\\you\\Projects" } else { "~/Projects" }),
             Field::new("url", "URL", FieldKind::Text).placeholder("https://github.com/owner/project.git"),
             Field::new("folder", "Folder name", FieldKind::Text).placeholder("Suggested from the repository URL"),
+            Field::new("cloneFull", "Destination", FieldKind::Destination { suggest_from_url: true }),
             Field::new("submodules", "Initialize submodules", FieldKind::Check),
             Field::new("shallow", "Shallow Clone", FieldKind::Check),
             Field::new("limit", "Limit history by", FieldKind::Select(vec![("depth".into(), "Commit depth".into()), ("since".into(), "Since date".into())])).when("shallow"),
@@ -414,8 +416,8 @@ impl App {
             Field::new("since", "Since date", FieldKind::Text).placeholder("YYYY-MM-DD").help("Commits older than this date will not be cloned.").when("shallow"),
             Field::new("branch", "Branch to clone", FieldKind::Text).placeholder("default branch").help("The default branch is usually main or master, but you can specify a different one.").when("shallow"),
             Field::new("flags", "Custom flags", FieldKind::Text).help("Any additional flags for git clone, entered exactly as on the command line.").when("shallow"),
+            Field::new("blobless", "Blobless clone", FieldKind::Check).help("Fetch file contents as Git needs them."),
             Field::new("sparse", "Sparse Checkout", FieldKind::Check),
-            Field::new("blobless", "Blobless clone", FieldKind::Check).help("Fetches trees and commits without file contents at first, reducing clone size. Contents are fetched when needed.").when("sparse"),
             Field::new("paths", "Paths to include", FieldKind::Multiline(5)).placeholder("e.g.\nsrc/\ndocs/\nREADME.md").help("One path per line. Only these paths are checked out; with none, only the files in the top folder.").when("sparse"),
         ];
         let mut sources: Vec<(String, String, bool)> = vec![("url".into(), "Clone with URL".into(), true)];
@@ -431,6 +433,10 @@ impl App {
                 if v.text("url").trim().is_empty() || v.text("dir").trim().is_empty() {
                     return Some(String::new());
                 }
+                let folder = v.text("folder");
+                if !folder.trim().is_empty() && !gitcraft_core::session::valid_clone_folder(folder.trim()) {
+                    return Some("Enter a single folder name inside the selected directory.".into());
+                }
                 if v.flag("shallow") && v.text("limit") == "since" {
                     let since = v.text("since");
                     let valid = chrono::NaiveDate::parse_from_str(since.trim(), "%Y-%m-%d").ok();
@@ -440,9 +446,12 @@ impl App {
                         _ => None,
                     };
                 }
+                if v.flag("shallow") && !v.text("depth").trim().parse::<u32>().is_ok_and(|depth| depth > 0) {
+                    return Some("Enter a commit depth of at least 1.".into());
+                }
                 None
             })
-            .retry_choice("Clone the repo!", Kind::Primary, |app, v| app.start_clone(v));
+            .retry_choice("Clone Repository", Kind::Primary, |app, v| app.start_clone(v));
         d.sidebar = Some((sources, "url".into()));
         d.stay_open = true;
         self.dialog = Some(d);
@@ -459,7 +468,7 @@ impl App {
             custom_flags: shallow.then(|| v.text("flags").trim().to_owned()).filter(|b| !b.is_empty()),
             sparse: Some(sparse),
             sparse_paths: sparse.then(|| v.text("paths").lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()),
-            blobless: Some(sparse && v.flag("blobless")),
+            blobless: Some(v.flag("blobless")),
             folder_name: Some(v.text("folder").trim().to_owned()).filter(|f| !f.is_empty()),
             initialize_submodules: Some(v.flag("submodules")),
         };
@@ -515,7 +524,7 @@ impl App {
         let fields = vec![
             Field::new("name", "Name", FieldKind::Text).placeholder("my-project"),
             Field::new("dir", "Initialize in", FieldKind::Folder),
-            Field::new("full", "Full path", FieldKind::Note),
+            Field::new("full", "Full path", FieldKind::Destination { suggest_from_url: false }),
             Field::new("branch", "Default branch name", FieldKind::Text).placeholder("main"),
             Field::new("ignore", ".gitignore Template (optional)", FieldKind::Select(templates)),
             Field::new("license", "License (optional)", FieldKind::Select(vec![(String::new(), "Select...".into()), ("MIT".into(), "MIT".into())])),
@@ -668,8 +677,18 @@ impl App {
         let mut browse: Option<(String, String)> = None;
         let mut connect = None;
         let mut reload_targets = false;
+        let popup_was_open = egui::Popup::is_any_open(ctx);
+        let shade_id = egui::Id::NULL.with("dialog_shade");
+        let dialog_id = egui::Id::NULL.with("dialog");
+        let shade_layer = egui::LayerId::new(egui::Order::Foreground, shade_id);
+        let dialog_layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
+        if dialog.first_frame {
+            ctx.move_to_top(shade_layer);
+        }
+        // Select menus share the foreground order and must be able to sit above the form.
+        ctx.set_sublayer(shade_layer, dialog_layer);
         // The dimmed window behind; a click on it closes the dialog.
-        egui::Area::new(egui::Id::NULL.with("dialog_shade")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        egui::Area::new(shade_id).order(shade_layer.order).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(128));
             if response.clicked() && dialog.busy.is_none() {
@@ -690,7 +709,7 @@ impl App {
         let max_height = if stacked { available_height } else { (screen.height() * 0.75).max(180.0).min(available_height) };
         let token = dialog.token;
         let blocked = dialog.blocked();
-        egui::Area::new(egui::Id::NULL.with("dialog")).order(egui::Order::Tooltip)
+        egui::Area::new(dialog_id).order(dialog_layer.order)
             .fixed_pos(pos2(left, top)).constrain(resizable_height.is_none()).show(ctx, |ui| {
             let frame = egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.12))).corner_radius(CornerRadius::same(6)).shadow(egui::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(110) });
             frame.show(ui, |ui| {
@@ -871,7 +890,7 @@ impl App {
                 }
             });
         });
-        if !resuming && dialog.busy.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !resuming && !popup_was_open && dialog.busy.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
         if dialog.first_frame {
@@ -1069,7 +1088,6 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                 if (f.key == "depth" && dialog.values.text("limit") == "since") || (f.key == "since" && dialog.values.text("limit") != "since") {
                     continue;
                 }
-                let indent = if grid && f.when.is_some() { 142.0 + 12.0 } else { 0.0 };
                 let mut submit = false;
                 let mut row = |ui: &mut Ui, values: &mut Values| {
                     let width = ui.available_width();
@@ -1091,6 +1109,9 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                                     .align(Align2::LEFT_CENTER)
                                     .desired_width(rect.width() - 16.0);
                                 let r = ui.put(rect.shrink2(vec2(8.0, 0.0)), edit);
+                                if matches!(f.kind, FieldKind::Folder) && !text.is_empty() {
+                                    r.clone().tip(&text);
+                                }
                                 if !focus_done {
                                     r.request_focus();
                                     focus_done = true;
@@ -1131,21 +1152,38 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                             }
                             values.0.insert(f.key.clone(), Value::Text(current));
                         }
-                        FieldKind::Note => {
+                        FieldKind::Destination { suggest_from_url } => {
+                            let folder = if *suggest_from_url {
+                                let typed = values.text("folder");
+                                if typed.trim().is_empty() {
+                                    let url = values.text("url");
+                                    if url.trim().is_empty() { String::new() } else { gitcraft_core::session::clone_folder_base(url.trim()) }
+                                } else {
+                                    typed.trim().to_owned()
+                                }
+                            } else {
+                                values.text("name").trim().to_owned()
+                            };
                             let dir = values.text("dir");
-                            let sep = if cfg!(windows) { '\\' } else { '/' };
-                            let text = format!("{}{sep}{}", dir.trim_end_matches(['/', '\\']), values.text("name").trim());
-                            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(c.fg2)).wrap());
+                            let text = std::path::Path::new(&dir).join(folder).to_string_lossy().into_owned();
+                            let display = if dir.trim().is_empty() { "Choose a parent folder" } else { &text };
+                            let galley = widgets::fit_path(ui, display, FontId::proportional(12.5), c.fg2, width);
+                            let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+                            ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, c.fg2);
+                            response.tip(display);
                         }
+                        FieldKind::Note => {}
                     }
-                    if !f.help.is_empty() {
+                    if f.key == "depth" && !values.text("depth").trim().parse::<u32>().is_ok_and(|depth| depth > 0) {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("Enter a commit depth of at least 1.").size(11.0).color(REMOVED));
+                    } else if !f.help.is_empty() {
                         ui.add_space(2.0);
                         ui.label(RichText::new(&f.help).size(11.0).color(c.fg3));
                     }
                 };
                 if grid {
                     ui.horizontal_top(|ui| {
-                        ui.add_space(indent);
                         let (label_rect, _) = ui.allocate_exact_size(vec2(130.0, 32.0), Sense::hover());
                         let galley = ui.painter().layout(f.label.clone(), FontId::proportional(12.5), c.fg, 130.0);
                         ui.painter().galley(pos2(label_rect.right() - galley.size().x, label_rect.center().y - galley.size().y / 2.0), galley, c.fg);
@@ -1170,6 +1208,43 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
 }
 
 #[test]
+fn headless_repository_dialog_keeps_select_options_above_the_form() {
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    app.dialog = Some(Dialog::form(
+        "Clone", vec![Field::new("limit", "Limit history by", FieldKind::Select(vec![
+            ("depth".into(), "Commit depth".into()), ("since".into(), "Since date".into()),
+        ]))], "Clone Repository", |_, _| {},
+    ).text_value("limit", "depth"));
+    let render = |app: &mut App, events| {
+        let mut output = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 500.0))), events,
+            ..Default::default()
+        }, |_| app.draw_dialog(&ctx));
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let position = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+        shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("choice is painted")
+    };
+    let mouse = |pos, pressed| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+    };
+    render(&mut app, vec![]);
+    let options = position(&render(&mut app, vec![]), "Commit depth");
+    render(&mut app, vec![egui::Event::PointerMoved(options), mouse(options, true)]);
+    render(&mut app, vec![mouse(options, false)]);
+    let since = position(&render(&mut app, vec![]), "Since date");
+    render(&mut app, vec![egui::Event::PointerMoved(since), mouse(since, true)]);
+    render(&mut app, vec![mouse(since, false)]);
+    assert_eq!(app.dialog.as_ref().unwrap().values.text("limit"), "since");
+}
+
+#[test]
 fn headless_repository_dialogs_keep_the_form_beside_the_sidebar() {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1179,7 +1254,7 @@ fn headless_repository_dialogs_keep_the_form_beside_the_sidebar() {
     for size in [vec2(1920.0, 1033.0), vec2(760.0, 520.0), vec2(390.0, 410.0)] {
         for (init, source, intro, submit) in [
             (true, "Local Only", "Initialize a Repo", "Create Repository"),
-            (false, "Clone with URL", "Clone a Repo", "Clone the repo!"),
+            (false, "Clone with URL", "Clone a Repo", "Clone Repository"),
         ] {
             if init { app.init_dialog(); } else { app.clone_dialog("https://example.invalid/project.git"); }
             if !init {
