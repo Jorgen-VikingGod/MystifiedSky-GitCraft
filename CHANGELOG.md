@@ -44,6 +44,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Review a file’s encoding, line endings and byte count before saving it as UTF-8 with a byte-order mark or converting its line endings.
 - Preview selection, warning and destructive-action colors in dark, light and high-contrast themes from UI Customization.
 - Choose which Git job, hosting and update notices appear in the notification inbox. Follow an error to Activity Log, Launchpad or the update check.
+- Review the source, merge targets, tag and source-branch deletion before finishing Gitflow work. A resumed release shows the existing tag it will reuse.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

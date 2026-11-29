@@ -1137,10 +1137,27 @@ fn gitflow_retry_finishes_after_the_develop_conflict_without_retagging() {
     assert!(crate::manage::gitflow_init(d,&cfg,&|a|git::run(d,a)).ok);
     assert!(git::run(d,&["checkout","develop"]).ok);std::fs::write(d.join("file.txt"),"develop\n").unwrap();assert!(git::run(d,&["commit","-qam","develop"]).ok);
     assert!(git::run(d,&["checkout","-qb","release/1","main"]).ok);std::fs::write(d.join("file.txt"),"release\n").unwrap();assert!(git::run(d,&["commit","-qam","release"]).ok);
-    let first=crate::manage::gitflow_finish(d,"release","1",false,"release",&|a|git::run(d,a));assert!(!first.ok);assert!(d.join(".git/MERGE_HEAD").exists());
+    let engine = Engine::default();
+    let repo = d.to_string_lossy();
+    let action = |reviewed| Action::GitflowFinish { kind: "release".into(), name: "1".into(), keep: false, tag_message: "release".into(), reviewed: Some(reviewed) };
+    let initial = crate::manage::preview_gitflow_finish(d, "release", "1").unwrap();
+    assert_eq!(initial.targets.iter().map(|target| target.branch.as_str()).collect::<Vec<_>>(), ["main", "develop"]);
+    assert_eq!(initial.tag.as_deref(), Some("v1"));
+    assert!(initial.existing_tag_commit.is_none());
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "advance release"]).ok);
+    let stale = engine.perform(&repo, action(initial));
+    assert!(!stale.ok && stale.message.contains("changed after review"));
+    assert!(!git::run(d, &["rev-parse", "--verify", "refs/tags/v1"]).ok);
+    let first = engine.perform(&repo, action(crate::manage::preview_gitflow_finish(d, "release", "1").unwrap()));
+    assert!(!first.ok);
+    assert!(d.join(".git/MERGE_HEAD").exists());
     let tag=git::run(d,&["rev-parse","refs/tags/v1"]).stdout;
     std::fs::write(d.join("file.txt"),"resolved\n").unwrap();assert!(git::run(d,&["add","file.txt"]).ok);assert!(git::run(d,&["commit","-qm","resolved"]).ok);
-    let retry=crate::manage::gitflow_finish(d,"release","1",false,"release",&|a|git::run(d,a));assert!(retry.ok,"{}",retry.message());
+    let reviewed = crate::manage::preview_gitflow_finish(d, "release", "1").unwrap();
+    let tagged = git::run(d, &["rev-parse", "refs/tags/v1^{commit}"]).stdout;
+    assert_eq!(reviewed.existing_tag_commit.as_deref(), Some(tagged.trim()));
+    let retry = engine.perform(&repo, action(reviewed));
+    assert!(retry.ok, "{}", retry.message);
     assert_eq!(git::run(d,&["rev-parse","refs/tags/v1"]).stdout,tag);assert!(!git::run(d,&["show-ref","--verify","refs/heads/release/1"]).ok);
 }
 
