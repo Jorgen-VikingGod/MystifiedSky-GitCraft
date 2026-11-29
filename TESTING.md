@@ -122,6 +122,7 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 ### Repository, history, and diff workflows
 
 - Open Clone and Create at a narrow window size using a long parent path. Verify the path ends stay visible and hovering shows the full destination. In Clone, switch Shallow Clone between Commit depth and Since date, try a zero depth, then enable Blobless clone with Sparse Checkout off. Verify the fields, Browse button, and Clone Repository stay reachable.
+- Open a working file containing both LF and CRLF. Choose **Edit This File** and **Review Format**, then preview UTF-8 with BOM and LF. Confirm the preview reports the old and new formats and byte counts. Cancel and compare the original bytes. Repeat and save, then verify the BOM and line endings. Change the file on disk after preview to verify the reviewed save is refused. An explicit Git working-tree encoding in `.gitattributes` blocks UTF-8 conversion.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
 - Select a commit, open the toolbar branch picker, and press Escape. The branch picker closes and the commit stays selected. Filter the picker and choose a branch. From the command palette, run **Go to HEAD** and check the selected row.

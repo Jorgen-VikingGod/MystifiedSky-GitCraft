@@ -1876,6 +1876,35 @@ fn branch_creation_undo_uses_its_branch_ref_when_a_tag_has_the_same_name() {
 }
 
 #[test]
+fn reviewed_file_format_writes_exact_bytes_and_rejects_stale_input() {
+    use crate::files::{LineEnding, SaveFormat, content_token, preview_save_format, save_formatted_token};
+    let folder = fixture("gitcraft-format-review-");
+    let dir = folder.path();
+    let name = "review.txt";
+    let before = b"first\r\nsecond\nthird\r";
+    std::fs::write(dir.join(name), before).unwrap();
+    let expected = content_token(Some(before));
+    let content = std::str::from_utf8(before).unwrap();
+    let format = SaveFormat { utf8_bom: true, line_ending: Some(LineEnding::Lf) };
+    let preview = preview_save_format(dir, name, content, Some(&expected), format).unwrap();
+    assert_eq!(preview.original_lines, "1 CRLF · 1 LF · 1 CR");
+    assert_eq!(preview.output_lines, "3 LF");
+    assert_eq!(preview.output_encoding, "UTF-8 with BOM");
+    assert_eq!(std::fs::read(dir.join(name)).unwrap(), before);
+    assert!(save_formatted_token(dir, name, content, Some(&expected), format, Some("different")).is_err());
+    std::fs::write(dir.join(name), "newer bytes").unwrap();
+    assert!(save_formatted_token(dir, name, content, Some(&expected), format, Some(&preview.output_token)).is_err());
+    assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), "newer bytes");
+    std::fs::write(dir.join(name), before).unwrap();
+    std::fs::write(dir.join(".gitattributes"), "review.txt working-tree-encoding=UTF-16\n").unwrap();
+    assert!(preview_save_format(dir, name, content, Some(&expected), format).unwrap_err().contains("working-tree"));
+    assert!(save_formatted_token(dir, name, content, Some(&expected), format, Some(&preview.output_token)).is_err());
+    std::fs::write(dir.join(".gitattributes"), "review.txt -working-tree-encoding\n").unwrap();
+    save_formatted_token(dir, name, content, Some(&expected), format, Some(&preview.output_token)).unwrap();
+    assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"\xef\xbb\xbffirst\nsecond\nthird\n");
+}
+
+#[test]
 fn undecodable_editor_previews_keep_original_bytes_until_explicit_conversion() {
     struct Restore(crate::prefs::RuntimeSettings);impl Drop for Restore {fn drop(&mut self){crate::prefs::set_runtime(self.0.clone());}}
     let original=crate::prefs::runtime();let _restore=Restore(original.clone());
