@@ -46,6 +46,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Choose which Git job, hosting and update notices appear in the notification inbox. Follow an error to Activity Log, Launchpad or the update check.
 - Review the source, merge targets, tag and source-branch deletion before finishing Gitflow work. A resumed release shows the existing tag it will reuse.
 - Save named instructions for each AI feature, preview a commit message’s request locally, and choose whether to review the suggestion before replacing the draft.
+- Preview Git LFS cache cleanup before freeing disk space. GitCraft shows the estimated savings and asks Git LFS to verify that every candidate is backed up before removing its local copy.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

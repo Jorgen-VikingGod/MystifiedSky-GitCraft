@@ -940,6 +940,44 @@ impl App {
         self.dialog = Some(Dialog::prompt("Track with Git LFS", "Pattern (for example *.psd or assets/**)", "*.psd", "Track", move |app, v| app.act(tab, Action::LfsTrack { pattern: s(v, "value"), lockable: false })));
     }
 
+    pub(crate) fn review_lfs_cache(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        self.spawn(move || {
+            let preview = gitcraft_core::manage::preview_lfs_prune(Path::new(&path));
+            super::Msg::Apply(Box::new(move |app| {
+                if app.repo(tab).is_none_or(|repo| repo.path != path) { return; }
+                let preview = match preview {
+                    Ok(preview) => preview,
+                    Err(message) => return app.toast(false, message),
+                };
+                if preview.objects.is_empty() {
+                    app.dialog = Some(Dialog::new("Git LFS cache", Body::Text("Git LFS found no cached objects eligible for cleanup.".into())).cancel_label("Close"));
+                    return;
+                }
+                let count = preview.objects.len();
+                let objects = if count == 1 { "object" } else { "objects" };
+                let size = if preview.bytes >= 1024 * 1024 * 1024 {
+                    format!("{:.1} GiB", preview.bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+                } else if preview.bytes >= 1024 * 1024 {
+                    format!("{:.1} MiB", preview.bytes as f64 / (1024.0 * 1024.0))
+                } else if preview.bytes >= 1024 {
+                    format!("{:.1} KiB", preview.bytes as f64 / 1024.0)
+                } else {
+                    format!("{} bytes", preview.bytes)
+                };
+                let estimate = format!("{path}\n\nGit LFS found {count} cached {objects} totaling {size}. Older revisions may need to download these files again.");
+                if !preview.supports_verification {
+                    let message = format!("{estimate}\n\n{} has no Git LFS batch endpoint to verify these backups. The cache can be reviewed here.", preview.remote);
+                    app.dialog = Some(Dialog::new("Git LFS cache", Body::Text(message)).cancel_label("Close"));
+                    return;
+                }
+                let message = format!("{estimate}\n\nBefore clearing the cache, Git LFS checks that every candidate is backed up on {}. If verification fails, the cleanup stops.", preview.remote);
+                app.dialog = Some(Dialog::new("Review Git LFS cache cleanup", Body::Text(message))
+                    .choice("Verify and prune", Kind::Danger, move |app, _| app.act(tab, Action::LfsPrune { preview })));
+            }))
+        });
+    }
+
     /// After a worktree action succeeded: a new worktree opens in a tab of its own, and a removed
     /// one's tab closes.
     pub(crate) fn worktree_done(&mut self, tab: u64, action: &Action) {

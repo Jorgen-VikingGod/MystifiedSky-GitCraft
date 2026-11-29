@@ -115,6 +115,7 @@ pub const COMMANDS: &[Command] = &[
     c("repo:externalDiff", "Open in External Diff/Merge Tool", R, &["Ctrl+D"], true),
     c("repo:gitflow", "Configure Gitflow", R, &[], true),
     words(c("repo:lfs", "Initialize LFS on this repo", R, &[], true), "configure lfs"),
+    words(c("repo:lfs-cache", "Review Git LFS Cache Cleanup", R, &[], true), "prune lfs storage"),
     words(c("repo:signing", "Configure Commit Signing", R, &[], false), "gpg ssh accounts identity"),
     c("repo:addRemote", "Add Remote", R, &[], true),
     c("repo:setUpstream", "Set Upstream", R, &[], true),
@@ -381,6 +382,7 @@ impl App {
             }
             "repo:gitflow" => self.init_gitflow(tab),
             "repo:lfs" => self.act(tab, Action::LfsInstall),
+            "repo:lfs-cache" => self.review_lfs_cache(tab),
             "repo:signing" => self.open_prefs(Some("gpg")),
             "repo:addRemote" => self.add_remote(tab),
             "repo:setUpstream" => {
