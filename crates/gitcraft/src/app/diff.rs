@@ -474,131 +474,132 @@ impl App {
             let path_rect = Rect::from_min_size(pos2(bar.left() + 34.0, bar.top()), vec2(rest - 2.0, bar.height()));
             ui.interact(path_rect, ui.scope_id().with("diff_renamed_path"), Sense::hover()).tip(format!("{old} → {}", target.file));
         }
-        // Tools bar.
-        let (tools, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
-        ui.painter().line_segment([tools.left_bottom(), tools.right_bottom()], Stroke::new(1.0, c.white(0.05)));
-        let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(tools.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        left_ui.spacing_mut().item_spacing.x = 6.0;
-        if lockable {
-            let text = match (&lock, &r.side.locks) {
-                (Some(l), _) if l.ours => "LFS locked by you".to_owned(),
-                (Some(l), _) => format!("LFS locked by {}", if l.owner.is_empty() { "another user" } else { &l.owner }),
-                (None, Some(Err(_))) => "Could not verify LFS lock".into(),
-                (None, None) => "Checking LFS lock…".into(),
-                (None, Some(Ok(_))) => "LFS read-only".into(),
-            };
-            left_ui.label(egui::RichText::new(text).size(11.0).color(c.fg3));
-            if lock.is_none() && matches!(r.side.locks, Some(Ok(_))) && widgets::small(&mut left_ui, Kind::Default, "Lock file").clicked() {
-                let f = target.file.clone();
-                later.push(Box::new(move |app| app.act(tab, Action::LfsLock { path: f })));
-            }
-        }
-        if editable && !r.diff_ui.editing {
-            let label = if target.source == DiffSource::Staged { "Edit in Working Directory" } else { "Edit This File" };
-            if widgets::button(&mut left_ui, Kind::Primary, Some(Icon::Pencil), label, 22.0, true).tip("Edit the working-folder copy of this file").clicked() {
-                r.diff_ui.token = v.and_then(|v| v.new_token.clone());
-                r.diff_ui.editor = super::unique_id();
-                r.diff_ui.cursors.clear();
-                r.diff_ui.folds.unfold_all();
-                r.diff_ui.editor_positions = None;
-                r.diff_ui.find_original = false;
-                r.diff_ui.find.source_changed();
-                r.diff_ui.editing = true;
-                r.diff_ui.file_view = true;
-            }
-        }
-        if r.diff_ui.editing {
-            if widgets::button(&mut left_ui, Kind::Success, Some(Icon::Save), "Save Changes", 22.0, r.diff_ui.draft.is_some()).tip("Save (Ctrl+S)").clicked() {
-                later.push(Box::new(move |app| {
-                    app.save_draft(tab, false);
-                }));
-            }
-            if widgets::button(&mut left_ui, Kind::Default, None, "Cancel", 22.0, true).clicked() {
-                if r.diff_ui.draft.is_none() {
-                    r.diff_ui.editing = false;
-                } else {
-                    later.push(Box::new(move |app| {
-                        app.ask_unsaved(vec![tab], true, Box::new(|_| {}));
-                    }));
-                }
-            }
-        }
-        // The source and File / Diff switch, centred.
-        let src = source_label(&target.source);
-        let sw: f32 = [src.as_str(), "File View", "Diff View"].iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.0), c.fg).size().x + 20.0).sum();
-        // Centred, but clear of the buttons on both sides.
-        let left_end = left_ui.min_rect().right() + 12.0;
-        let controls_width = |file_view| if file_view { 50.0 } else { 24.0 * 7.0 + 2.0 * 6.0 + 16.0 };
-        let right_start = tools.right() - controls_width(r.diff_ui.file_view) - 20.0;
-        let sx = (tools.center().x - sw / 2.0).min(right_start - sw).max(left_end);
-        let mut x = sx;
-        let seg = Rect::from_min_size(pos2(sx, tools.center().y - 10.0), vec2(sw, 20.0));
-        ui.painter().rect_stroke(seg, CornerRadius::same(3), Stroke::new(1.0, c.white(0.1)), StrokeKind::Inside);
-        for (i, t) in [src.as_str(), "File View", "Diff View"].iter().enumerate() {
-            let tw = ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.0), c.fg).size().x + 20.0;
-            let pr = Rect::from_min_size(pos2(x, seg.top()), vec2(tw, 20.0));
-            let on = (i == 1 && r.diff_ui.file_view) || (i == 2 && !r.diff_ui.file_view);
-            let fill = if i == 0 { ACCENT.gamma_multiply(0.25) } else if on { c.white(0.15) } else { Color32::TRANSPARENT };
-            ui.painter().rect_filled(pr.shrink(1.0), CornerRadius::ZERO, fill);
-            let resp = ui.interact(pr, ui.scope_id().with(("fileview_seg", i)), if i == 0 { Sense::hover() } else { Sense::click() });
-            ui.painter().text(pr.center(), Align2::CENTER_CENTER, *t, FontId::proportional(12.0), if i == 0 || on || resp.hovered() { c.white(1.0) } else { c.fg2 });
-            if resp.clicked() {
-                if r.diff_ui.file_view != (i == 1) {
-                    r.diff_ui.find.source_changed();
-                }
-                r.diff_ui.file_view = i == 1;
-            }
-            x += tw;
-        }
-        let controls = if tools.right() - seg.right() >= controls_width(r.diff_ui.file_view) + 20.0 {
-            tools
-        } else {
-            let (row, _) = ui.allocate_exact_size(vec2(tools.width(), 26.0), Sense::hover());
-            ui.painter().rect_filled(row, CornerRadius::ZERO, c.toolbar);
-            row
-        };
-        let mut tools_right = ui.new_child(egui::UiBuilder::new().max_rect(controls.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        tools_right.spacing_mut().item_spacing.x = 2.0;
-        let toggle = |ui: &mut Ui, icon: Icon, tip: &str, on: bool| -> bool {
-            let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tip));
-            if on {
-                ui.painter().rect_filled(rect, CornerRadius::same(3), ACCENT.gamma_multiply(0.3));
-            } else if resp.hovered() {
-                ui.painter().rect_filled(rect, CornerRadius::same(3), c.white(0.1));
-            }
-            icons::paint(ui, rect, icon, 14.0, if on || resp.hovered() { c.white(1.0) } else { c.fg2 });
-            resp.tip(tip).clicked()
-        };
-        if toggle(&mut tools_right, Icon::WrapText, "Word Wrap", wrap) {
-            later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
-        }
-        let (next, prev) = if r.diff_ui.file_view {
-            let markdown = is_markdown(&target.file) && v.is_some_and(|v| !v.binary && !v.too_large) && !r.diff_ui.editing;
-            if markdown && toggle(&mut tools_right, Icon::FileText, if r.diff_ui.md_preview { "Show the Markdown code" } else { "Preview the Markdown" }, r.diff_ui.md_preview) {
-                r.diff_ui.md_preview = !r.diff_ui.md_preview;
-            }
-            if v.is_some_and(|v| !v.binary && !v.too_large)
-                && toggle(&mut tools_right, Icon::Search, "Find in file", r.diff_ui.find.open)
-            {
-                r.diff_ui.find.show();
-            }
-            (false, false)
-        } else {
-            if toggle(&mut tools_right, Icon::Pilcrow, "Ignore Leading/Trailing Whitespace", ignore_ws) {
-                later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
-            }
-            tools_right.add_space(8.0);
-            for (m, icon, tip) in [("split", Icon::Columns2, "Split View"), ("inline", Icon::TextQuote, "Inline View"), ("hunk", Icon::Rows3, "Hunk View")] {
-                if toggle(&mut tools_right, icon, tip, requested_mode == m) {
-                    later.push(Box::new(move |app| app.settings.set("diffMode", m)));
-                }
-            }
-            tools_right.add_space(8.0);
-            let next = toggle(&mut tools_right, Icon::ArrowDown, "Next change", false);
-            let prev = toggle(&mut tools_right, Icon::ArrowUp, "Previous change", false);
-            (next, prev)
-        };
+        let (next, prev) = egui::Frame::new()
+            .fill(c.toolbar)
+            .inner_margin(egui::Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if lockable {
+                        let text = match (&lock, &r.side.locks) {
+                            (Some(l), _) if l.ours => "LFS locked by you".to_owned(),
+                            (Some(l), _) => format!("LFS locked by {}", if l.owner.is_empty() { "another user" } else { &l.owner }),
+                            (None, Some(Err(_))) => "Could not verify LFS lock".into(),
+                            (None, None) => "Checking LFS lock…".into(),
+                            (None, Some(Ok(_))) => "LFS read-only".into(),
+                        };
+                        ui.label(egui::RichText::new(text).size(11.0).color(c.fg3));
+                        if lock.is_none() && matches!(r.side.locks, Some(Ok(_))) && widgets::small(ui, Kind::Default, "Lock file").clicked() {
+                            let f = target.file.clone();
+                            later.push(Box::new(move |app| app.act(tab, Action::LfsLock { path: f })));
+                        }
+                    }
+                    if editable && !r.diff_ui.editing {
+                        let label = if target.source == DiffSource::Staged { "Edit in Working Directory" } else { "Edit This File" };
+                        if widgets::button(ui, Kind::Primary, Some(Icon::Pencil), label, 22.0, true).tip("Edit the working-folder copy of this file").clicked() {
+                            r.diff_ui.token = v.and_then(|v| v.new_token.clone());
+                            r.diff_ui.editor = super::unique_id();
+                            r.diff_ui.cursors.clear();
+                            r.diff_ui.folds.unfold_all();
+                            r.diff_ui.editor_positions = None;
+                            r.diff_ui.find_original = false;
+                            r.diff_ui.find.source_changed();
+                            r.diff_ui.editing = true;
+                            r.diff_ui.file_view = true;
+                        }
+                    }
+                    if r.diff_ui.editing {
+                        if widgets::button(ui, Kind::Success, Some(Icon::Save), "Save Changes", 22.0, r.diff_ui.draft.is_some()).tip("Save (Ctrl+S)").clicked() {
+                            later.push(Box::new(move |app| {
+                                app.save_draft(tab, false);
+                            }));
+                        }
+                        if widgets::button(ui, Kind::Default, None, "Cancel", 22.0, true).clicked() {
+                            if r.diff_ui.draft.is_none() {
+                                r.diff_ui.editing = false;
+                            } else {
+                                later.push(Box::new(move |app| {
+                                    app.ask_unsaved(vec![tab], true, Box::new(|_| {}));
+                                }));
+                            }
+                        }
+                    }
+                    let src = source_label(&target.source);
+                    ui.label(egui::RichText::new(src).size(12.0).monospace().color(c.fg2));
+                    for (label, file_view) in [("File View", true), ("Diff View", false)] {
+                        if ui.selectable_label(r.diff_ui.file_view == file_view, label).clicked() && r.diff_ui.file_view != file_view {
+                            r.diff_ui.find.source_changed();
+                            r.diff_ui.file_view = file_view;
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if !r.diff_ui.editing {
+                        let historical = match &target.source {
+                        DiffSource::Commit(sha) => Some(if status == 'D' { target.parent.clone().unwrap_or_else(|| format!("{sha}^")) } else { sha.clone() }),
+                        DiffSource::Range(_, to) if to != WORKDIR => Some(to.clone()),
+                        _ => None,
+                        };
+                        for (label, mode) in [("Blame", super::repo::HistoryMode::Blame), ("History", super::repo::HistoryMode::History)] {
+                            if widgets::small(ui, Kind::Default, label).clicked() {
+                                let (file, start) = (target.file.clone(), historical.clone());
+                                later.push(Box::new(move |app| app.open_history_at(tab, &file, mode, start)));
+                            }
+                        }
+                        if historical.is_some() && widgets::small(ui, Kind::Default, "Open Working Copy").tip("Open the current file in your configured editor").clicked() {
+                            let file = target.file.clone();
+                            later.push(Box::new(move |app| {
+                                if app.repo(tab).is_some_and(|repo| std::path::Path::new(&repo.path).join(&file).is_file()) {
+                                    app.open_in_editor(tab, Some(&file));
+                                } else {
+                                    app.toast(false, "This file does not exist in the working directory.");
+                                }
+                            }));
+                        }
+                    }
+                    ui.add_space(6.0);
+                    let toggle = |ui: &mut Ui, icon: Icon, tip: &str, on: bool| -> bool {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 22.0), Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tip));
+                        if on {
+                            ui.painter().rect_filled(rect, CornerRadius::same(3), ACCENT.gamma_multiply(0.3));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, CornerRadius::same(3), c.white(0.1));
+                        }
+                        icons::paint(ui, rect, icon, 14.0, if on || resp.hovered() { c.white(1.0) } else { c.fg2 });
+                        resp.tip(tip).clicked()
+                    };
+                    if toggle(ui, Icon::WrapText, "Word Wrap", wrap) {
+                        later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
+                    }
+                    if r.diff_ui.file_view {
+                        let markdown = is_markdown(&target.file) && v.is_some_and(|v| !v.binary && !v.too_large) && !r.diff_ui.editing;
+                        if markdown && toggle(ui, Icon::FileText, if r.diff_ui.md_preview { "Show the Markdown code" } else { "Preview the Markdown" }, r.diff_ui.md_preview) {
+                            r.diff_ui.md_preview = !r.diff_ui.md_preview;
+                        }
+                        if v.is_some_and(|v| !v.binary && !v.too_large)
+                            && toggle(ui, Icon::Search, "Find in file", r.diff_ui.find.open)
+                        {
+                            r.diff_ui.find.show();
+                        }
+                        (false, false)
+                    } else {
+                        if toggle(ui, Icon::Pilcrow, "Ignore Leading/Trailing Whitespace", ignore_ws) {
+                            later.push(Box::new(move |app| app.settings.set("ignoreWhitespace", !ignore_ws)));
+                        }
+                        ui.add_space(4.0);
+                        for (m, icon, tip) in [("hunk", Icon::Rows3, "Hunk View"), ("inline", Icon::TextQuote, "Inline View"), ("split", Icon::Columns2, "Split View")] {
+                            if toggle(ui, icon, tip, requested_mode == m) {
+                                later.push(Box::new(move |app| app.settings.set("diffMode", m)));
+                            }
+                        }
+                        ui.add_space(4.0);
+                        let prev = toggle(ui, Icon::ArrowUp, "Previous change", false);
+                        let next = toggle(ui, Icon::ArrowDown, "Next change", false);
+                        (next, prev)
+                    }
+                }).inner
+            }).inner;
         // Keys: Esc closes, S / U stage and unstage, Ctrl+S saves.
         let typing = ui.ctx().egui_wants_keyboard_input();
         if !super::dialog_open(ui.ctx()) {
@@ -631,32 +632,6 @@ impl App {
                     later.push(Box::new(move |app| app.act_quiet(tab, Action::Unstage { paths: vec![f] }, true)));
                 }
             }
-        }
-        if !r.diff_ui.editing {
-            let historical = match &target.source {
-                DiffSource::Commit(sha) => Some(if status == 'D' { target.parent.clone().unwrap_or_else(|| format!("{sha}^")) } else { sha.clone() }),
-                DiffSource::Range(_, to) if to != WORKDIR => Some(to.clone()),
-                _ => None,
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(8.0);
-                for (label, mode) in [("Blame", super::repo::HistoryMode::Blame), ("History", super::repo::HistoryMode::History)] {
-                    if widgets::small(ui, Kind::Default, label).clicked() {
-                        let (file, start) = (target.file.clone(), historical.clone());
-                        later.push(Box::new(move |app| app.open_history_at(tab, &file, mode, start)));
-                    }
-                }
-                if historical.is_some() && widgets::small(ui, Kind::Default, "Edit in Working Directory").tip("Open the current file in your configured editor").clicked() {
-                    let file = target.file.clone();
-                    later.push(Box::new(move |app| {
-                        if app.repo(tab).is_some_and(|repo| std::path::Path::new(&repo.path).join(&file).is_file()) {
-                            app.open_in_editor(tab, Some(&file));
-                        } else {
-                            app.toast(false, "This file does not exist in the working directory.");
-                        }
-                    }));
-                }
-            });
         }
         // Body.
         let note = |ui: &mut Ui, text: &str, error: bool| {

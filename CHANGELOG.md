@@ -6,7 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
-- Browse the full file tree at a selected commit, open folders, filter entries, and read files as they existed at that commit.
+- Browse the full file tree at a selected commit, expand folders in place, filter visible files, and read files as they existed at that commit. File View, Diff View, Blame, and History share a toolbar.
 
 - Search loaded Launchpad results and switch between all results, pull requests, and issues. Your search stays in place when you refresh. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 - Filter staged and unstaged files by path and see how many match without closing the selected diff. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
