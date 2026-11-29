@@ -409,6 +409,10 @@ impl App {
 
     /// Save the editor's text to the working-folder copy. Returns whether a save was started.
     pub(crate) fn save_draft(&mut self, tab: u64, utf8: bool) -> bool {
+        self.save_draft_format(tab, gitcraft_core::files::SaveFormat { utf8_bom: utf8, line_ending: None }, None)
+    }
+
+    fn save_draft_format(&mut self, tab: u64, format: gitcraft_core::files::SaveFormat, reviewed: Option<String>) -> bool {
         let Some(r) = self.repo_mut(tab) else { return false };
         let (Some(target), Some(draft)) = (r.diff_ui.target.clone(), r.diff_ui.draft.clone()) else { return false };
         if r.diff_ui.saving {
@@ -419,7 +423,14 @@ impl App {
         self.spawn(move || {
             let dir = std::path::Path::new(&path);
             // The token is of the bytes this save wrote, for the next save of edits made meanwhile.
-            let saved = gitcraft_core::files::save_checked_token(dir, &target.file, &draft, token.as_deref(), utf8);
+            let saved = gitcraft_core::files::save_formatted_token(dir, &target.file, &draft, token.as_deref(), format, reviewed.as_deref())
+                .map_err(|error| {
+                    if reviewed.is_some() && (error.contains("ENCODING_UNREPRESENTABLE") || error.contains("ENCODING_DECODE_LOSS")) {
+                        "The file no longer matches the encoding preview. Review the format again before saving.".into()
+                    } else {
+                        error
+                    }
+                });
             let (token, result) = match saved {
                 Ok(token) => (Some(token), Ok(())),
                 Err(error) => (None, Err(error)),
@@ -427,6 +438,73 @@ impl App {
             super::Msg::Saved { tab, file: target.file, editor, edits, token, result }
         });
         true
+    }
+
+    fn choose_file_format(&mut self, tab: u64, text: String, token: String) {
+        use super::dialogs::{Dialog, Field, FieldKind};
+        use gitcraft_core::files::{LineEnding, SaveFormat};
+        let Some(repo) = self.repo(tab) else { return };
+        let Some(target) = &repo.diff_ui.target else { return };
+        let (path, file, editor, edits) = (repo.path.clone(), target.file.clone(), repo.diff_ui.editor, repo.diff_ui.edits);
+        let fields = vec![
+            Field::new("encoding", "Encoding", FieldKind::Select(vec![
+                ("current".into(), "Keep current encoding".into()),
+                ("utf8".into(), "UTF-8 with BOM".into()),
+            ])),
+            Field::new("endings", "Line endings", FieldKind::Select(vec![
+                ("current".into(), "Keep normal save behavior".into()),
+                ("lf".into(), "Convert all to LF".into()),
+                ("crlf".into(), "Convert all to CRLF".into()),
+            ])),
+        ];
+        self.dialog = Some(Dialog::form("Review file format", fields, "Preview", move |app, values| {
+            let format = SaveFormat {
+                utf8_bom: values.text("encoding") == "utf8",
+                line_ending: match values.text("endings").as_str() {
+                    "lf" => Some(LineEnding::Lf),
+                    "crlf" => Some(LineEnding::Crlf),
+                    _ => None,
+                },
+            };
+            app.spawn(move || {
+                let preview = gitcraft_core::files::preview_save_format(std::path::Path::new(&path), &file, &text, Some(&token), format);
+                super::Msg::Apply(Box::new(move |app| {
+                    let current_file = file.clone();
+                    let is_current = move |app: &App| app.active == tab && app.repo(tab).is_some_and(|repo| {
+                        let diff = &repo.diff_ui;
+                        diff.editing && !diff.saving && diff.editor == editor && diff.edits == edits
+                            && diff.token.as_deref() == Some(token.as_str())
+                            && repo.ui.diff.as_ref().is_some_and(|target| target.file == current_file)
+                    });
+                    if !is_current(app) || app.dialog.is_some() {
+                        return;
+                    }
+                    let preview = match preview {
+                        Ok(preview) => preview,
+                        Err(error) => {
+                            app.dialog = Some(Dialog::info("File format preview unavailable", &error));
+                            return;
+                        }
+                    };
+                    let editor_endings = if app.editor_prefs(&app.ctx).crlf { "CRLF" } else { "LF" };
+                    let summary = format!(
+                        "{file}\n\nRepository decoder · {}\nNew editor lines · {editor_endings}\n\nOn disk\n{} · {} · {} bytes\n\nAfter saving\n{} · {} · {} bytes",
+                        preview.configured_encoding, preview.original_encoding, preview.original_lines,
+                        preview.original_bytes, preview.output_encoding, preview.output_lines, preview.output_bytes,
+                    );
+                    app.dialog = Some(Dialog::confirm_with("Preview file format", &summary, "Save Reviewed Format", false, move |app, _| {
+                        if !is_current(app) {
+                            app.toast(false, "The editor changed. Review the file format again.");
+                            return;
+                        }
+                        if let Some(repo) = app.repo_mut(tab) {
+                            repo.diff_ui.draft = Some(text);
+                        }
+                        app.save_draft_format(tab, format, Some(preview.output_token));
+                    }));
+                }))
+            });
+        }).text_value("encoding", "current").text_value("endings", "current"));
     }
 
     /// A save finished. It ends editing only if the same editor still shows that file with the
@@ -734,6 +812,12 @@ impl App {
                                     app.ask_unsaved(vec![tab], true, Box::new(|_| {}));
                                 }));
                             }
+                        }
+                        if widgets::small(ui, Kind::Default, "Review Format…").clicked()
+                            && let Some(token) = r.diff_ui.token.clone()
+                            && let Some(text) = r.diff_ui.draft.clone().or_else(|| v.and_then(|v| v.new.clone()))
+                        {
+                            later.push(Box::new(move |app| app.choose_file_format(tab, text, token)));
                         }
                     }
                     let src = source_label(&target.source);

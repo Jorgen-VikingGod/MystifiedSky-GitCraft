@@ -554,6 +554,105 @@ pub fn save_checked_mode(dir: &Path, file: &str, content: &str, expected: Option
 /// [`save_checked_mode`], returning the content token of the exact bytes it wrote, so a later save can expect them
 /// without reading the file again (which could pick up an edit made meanwhile by another program).
 pub fn save_checked_token(dir: &Path, file: &str, content: &str, expected: Option<&str>, utf8: bool) -> Result<String, String> {
+    save_formatted_token(dir, file, content, expected, SaveFormat { utf8_bom: utf8, line_ending: None }, None)
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct SaveFormat {
+    pub utf8_bom: bool,
+    pub line_ending: Option<LineEnding>,
+}
+
+#[derive(Clone, Copy)]
+pub enum LineEnding {
+    Lf,
+    Crlf,
+}
+
+#[derive(Debug)]
+pub struct FormatPreview {
+    pub configured_encoding: &'static str,
+    pub original_encoding: &'static str,
+    pub output_encoding: &'static str,
+    pub original_lines: String,
+    pub output_lines: String,
+    pub original_bytes: usize,
+    pub output_bytes: usize,
+    pub output_token: String,
+}
+
+pub fn preview_save_format(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat) -> Result<FormatPreview, String> {
+    repo_file(dir, file)?;
+    validate_format(dir, file, format)?;
+    let before = preview_contents(dir, WORKDIR, file, LARGE_PREVIEW_MAX)
+        .map_err(|_| "The file is too large for format preview.")?;
+    check_content_token(before.as_deref(), expected)?;
+    let before = before.unwrap_or_default();
+    let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
+    let prior = encoding_rs::Encoding::for_bom(&before).map_or(configured, |(enc, _)| enc);
+    let (original, _) = crate::prefs::decode_preview(&before, Some(prior));
+    let (text, bytes) = save_bytes(content, &before, configured, format)?;
+    let describe_encoding = |bytes: &[u8], encoding: &'static encoding_rs::Encoding| {
+        if let Some((encoding, _)) = encoding_rs::Encoding::for_bom(bytes) {
+            if encoding == encoding_rs::UTF_8 { "UTF-8 with BOM" } else { encoding.name() }
+        } else {
+            encoding.name()
+        }
+    };
+    Ok(FormatPreview {
+        configured_encoding: configured.name(),
+        original_encoding: describe_encoding(&before, prior),
+        output_encoding: describe_encoding(&bytes, prior),
+        original_lines: describe_line_endings(&original),
+        output_lines: describe_line_endings(&text),
+        original_bytes: before.len(),
+        output_bytes: bytes.len(),
+        output_token: content_token(Some(&bytes)),
+    })
+}
+
+fn describe_line_endings(text: &str) -> String {
+    let mut crlf = 0;
+    let mut lf = 0;
+    let mut cr = 0;
+    let mut bytes = text.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\r' if bytes.next_if_eq(&b'\n').is_some() => crlf += 1,
+            b'\r' => cr += 1,
+            b'\n' => lf += 1,
+            _ => {}
+        }
+    }
+    let labels: Vec<_> = [("CRLF", crlf), ("LF", lf), ("CR", cr)].into_iter()
+        .filter(|(_, count)| *count != 0).map(|(label, count)| format!("{count} {label}")).collect();
+    if labels.is_empty() { "No line endings".into() } else { labels.join(" · ") }
+}
+
+fn validate_format(dir: &Path, file: &str, format: SaveFormat) -> Result<(), String> {
+    if !format.utf8_bom {
+        return Ok(());
+    }
+    let attributes = run(dir, &["check-attr", "-z", "working-tree-encoding", "--", file]);
+    if !attributes.ok {
+        return Err("Git could not verify the file’s working-tree-encoding attribute.".into());
+    }
+    let encoding = attributes.stdout.split('\0').nth(2).unwrap_or_default();
+    if matches!(encoding, "unspecified" | "unset") {
+        Ok(())
+    } else {
+        Err("Git specifies a working-tree encoding for this file. Review .gitattributes before converting it to UTF-8.".into())
+    }
+}
+
+fn check_content_token(bytes: Option<&[u8]>, expected: Option<&str>) -> Result<(), String> {
+    if expected.is_some_and(|expected| content_token(bytes) != expected) {
+        return Err("The file changed outside this editor. Your draft was kept; reopen the file and compare before saving.".into());
+    }
+    Ok(())
+}
+
+pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat, reviewed: Option<&str>) -> Result<String, String> {
     let root = dir.canonicalize().map_err(|error| error.to_string())?;
     let path = repo_file(&root, file)?;
     let destination = match std::fs::symlink_metadata(&path) {
@@ -576,16 +675,6 @@ pub fn save_checked_token(dir: &Path, file: &str, content: &str, expected: Optio
     if inside_metadata {
         return Err("The file resolves into the repository's Git metadata and cannot be saved here.".into());
     }
-    if let Some(expected) = expected {
-        let current = match std::fs::read(&destination) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
-        if content_token(current.as_deref()) != expected {
-            return Err("The file changed outside this editor. Your draft was kept; reopen the file and compare before saving.".into());
-        }
-    }
     let destination_file = destination.strip_prefix(&root).map_err(|error| error.to_string())?.to_string_lossy();
     let destination_file = if cfg!(windows) { destination_file.replace('\\', "/") } else { destination_file.into_owned() };
     let checked_file = if crate::manage::lfs_lockable(dir, &destination_file)? { Some(destination_file.as_str()) }
@@ -596,27 +685,44 @@ pub fn save_checked_token(dir: &Path, file: &str, content: &str, expected: Optio
             return Err(format!("Lock {file} with Git LFS before editing it."));
         }
     }
-    save_mode(dir, &destination, content, utf8)
+    validate_format(dir, file, format)?;
+    if destination_file != file {
+        validate_format(dir, &destination_file, format)?;
+    }
+    let before = match std::fs::read(&destination) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    check_content_token(before.as_deref(), expected)?;
+    let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
+    let (_, bytes) = save_bytes(content, &before.unwrap_or_default(), configured, format)?;
+    let output = content_token(Some(&bytes));
+    if reviewed.is_some_and(|reviewed| reviewed != output) {
+        return Err("The output format changed after preview. Review the file format again before saving.".into());
+    }
+    replace_file_at(&destination, |file| std::io::Write::write_all(file, &bytes)).map_err(|error| error.to_string())?;
+    Ok(output)
 }
 
-fn save_mode(dir: &Path, p: &Path, content: &str, utf8: bool) -> Result<String, String> {
-    // Keep the file's existing line endings.
-    let before = match std::fs::read(p) {
-        Ok(bytes)=>bytes,Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Vec::new(),Err(error)=>return Err(error.to_string()),
+fn save_bytes(content: &str, before: &[u8], configured: &'static encoding_rs::Encoding, format: SaveFormat) -> Result<(String, Vec<u8>), String> {
+    let enc = encoding_rs::Encoding::for_bom(before).map_or(configured, |(encoding, _)| encoding);
+    let (old_text, decoding_loss) = crate::prefs::decode_preview(before, Some(enc));
+    if decoding_loss && !format.utf8_bom {
+        return Err("ENCODING_DECODE_LOSS: Existing bytes cannot be decoded with this encoding. Choose the correct repository encoding or explicitly convert the reviewed text to UTF-8; the original file was kept.".into());
+    }
+    let text = match format.line_ending {
+        Some(LineEnding::Lf) => content.replace("\r\n", "\n").replace('\r', "\n"),
+        Some(LineEnding::Crlf) => content.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n"),
+        None if old_text.contains("\r\n") => content.replace("\r\n", "\n").replace('\n', "\r\n"),
+        None => content.to_owned(),
     };
-    let enc = encoding_rs::Encoding::for_bom(&before).map(|(encoding, _)| encoding).or_else(|| crate::prefs::encoding_for(dir));
-    let (old_text,decoding_loss)=crate::prefs::decode_preview(&before,enc);
-    if decoding_loss && !utf8 {return Err("ENCODING_DECODE_LOSS: Existing bytes cannot be decoded with this encoding. Choose the correct repository encoding or explicitly convert the reviewed text to UTF-8; the original file was kept.".into());}
-    let crlf = old_text.contains("\r\n");
-    let text = if crlf { content.replace("\r\n", "\n").replace('\n', "\r\n") } else { content.to_string() };
-    let bytes = if utf8 || before.starts_with(&[0xEF, 0xBB, 0xBF]) {
+    let bytes = if format.utf8_bom || before.starts_with(&[0xEF, 0xBB, 0xBF]) {
         [vec![0xEF, 0xBB, 0xBF], text.as_bytes().to_vec()].concat()
-    } else { match enc {
-        Some(e) => crate::prefs::encode(&text, e, before.starts_with(&[0xFF, 0xFE]) || before.starts_with(&[0xFE, 0xFF]))?,
-        None => text.into_bytes(),
-    } };
-    replace_file_at(p, |file| std::io::Write::write_all(file, &bytes)).map_err(|e| e.to_string())?;
-    Ok(content_token(Some(&bytes)))
+    } else {
+        crate::prefs::encode(&text, enc, before.starts_with(&[0xFF, 0xFE]) || before.starts_with(&[0xFE, 0xFF]))?
+    };
+    Ok((text, bytes))
 }
 
 /// Follow an existing symlink while keeping the link itself intact. A same-directory

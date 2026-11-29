@@ -35,6 +35,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - Open Local Work from Launchpad to see the branches, changes, linked worktrees and fetch status of open repositories without signing in.
 - Save and switch graph layouts per repository, including resized columns and Smart Branch Visibility. Return to the profile defaults from the graph menu.
+- Review a file’s encoding, line endings and byte count before saving it as UTF-8 with a byte-order mark or converting its line endings.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
