@@ -19,6 +19,33 @@ type Review = Arc<Mutex<(u64, Option<Vec<CleanupBranch>>)>>;
 /// A repository's pull mode and its autostash preference for a rebase pull.
 type PullMode = (String, Option<bool>);
 
+fn activity_repo_label(path: &str) -> &str {
+    Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path)
+}
+
+fn shareable_activity(rows: &[&gitcraft_core::git::LogEntry]) -> String {
+    rows.iter().map(|entry| {
+        format!("{}  |  {}  |  {}", entry.time, entry.operation, if entry.ok { "Succeeded" } else { "Failed" })
+    }).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn shareable_activity_excludes_commands_output_and_repository_paths() {
+    let entry = gitcraft_core::git::LogEntry {
+        time: "10:20:30".into(),
+        command: "git push https://user:secret@example.test".into(),
+        ok: false,
+        output: "private commit message or network error".into(),
+        repository: Some("folder-with-a-private-name".into()),
+        operation: "Push",
+        pull: None,
+    };
+    assert_eq!(shareable_activity(&[&entry]), "10:20:30  |  Push  |  Failed");
+    let serialized = serde_json::to_value(entry).unwrap();
+    assert!(serialized.get("repository").is_none());
+    assert!(serialized.get("operation").is_none());
+}
+
 #[test]
 fn headless_branch_cleanup_fits_results_and_keeps_actions_visible() {
     let ctx = egui::Context::default();
@@ -637,58 +664,113 @@ impl App {
     /// Human-readable pull steps and their underlying Git output, newest first.
     pub(crate) fn log_dialog(&mut self) {
         let rows = self.engine.log_entries();
+        let repositories: std::collections::BTreeSet<_> = rows.iter().filter_map(|entry| entry.repository.clone()).collect();
+        let operations: std::collections::BTreeSet<_> = rows.iter().map(|entry| entry.operation).collect();
+        let mut repository = None::<String>;
+        let mut operation = None::<&'static str>;
+        let mut result = None::<bool>;
         let draw = move |app: &mut App, ui: &mut Ui| {
             let c = p();
-            if rows.is_empty() {
-                ui.label(egui::RichText::new("No Git activity yet.").size(12.5).color(c.fg2));
-            }
-            for (index, entry) in rows.iter().enumerate().rev() {
-                let title = format!("{}  {}", entry.time, entry.command);
-                let color = if entry.ok { c.fg } else { REMOVED };
-                if ui.push_id(index, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(title).strong().size(12.5).color(color)).wrap());
-                    if !entry.output.is_empty() {
-                        ui.add(egui::Label::new(egui::RichText::new(&entry.output).size(12.5).color(c.fg2)).wrap());
-                    }
-                    let Some(link) = &entry.pull else { return false };
-                    let Some((tab, view)) = app.repos.iter().find_map(|(tab, repo)| {
-                        (repo.path == link.repo).then(|| repo.view.as_ref().map(|view| (*tab, view))).flatten()
-                    }) else { return false };
-                    let stash = link.stash.as_ref().filter(|oid| view.data.stashes.iter().any(|stash| stash.sha == **oid));
-                    let conflict = (link.conflicted && view.data.head_sha == link.head && view.data.head_branch.as_deref() == Some(link.branch.as_str()))
-                        .then(|| view.data.status.unstaged.iter().find(|file| file.status == 'U')).flatten();
-                    let mut target = None;
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(file) = conflict
-                            && widgets::small(ui, Kind::Primary, "Open Conflict").clicked()
-                        {
-                            target = Some((super::repo::Selection::Wip, Some(file.path.clone())));
-                        }
-                        if let Some(oid) = stash
-                            && widgets::small(ui, Kind::Default, "Review Stash").clicked()
-                        {
-                            target = Some((super::repo::Selection::Commit(oid.clone()), None));
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("activity_repo_filter")
+                    .selected_text(repository.as_deref().map_or("All repositories", activity_repo_label))
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut repository, None, "All repositories");
+                        for path in &repositories {
+                            ui.selectable_value(&mut repository, Some(path.clone()), activity_repo_label(path)).on_hover_text(path);
                         }
                     });
-                    if let Some((selection, conflict)) = target {
-                        app.open_repo(&link.repo);
-                        if let Some(repo) = app.repo_mut(tab) {
-                            repo.ui.select(selection);
-                            repo.ui.conflict = conflict;
-                            repo.ui.issue = None;
-                            repo.ui.pr = None;
+                egui::ComboBox::from_id_salt("activity_operation_filter")
+                    .selected_text(operation.unwrap_or("All operations"))
+                    .width(122.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut operation, None, "All operations");
+                        for category in &operations {
+                            ui.selectable_value(&mut operation, Some(*category), *category);
                         }
+                    });
+                egui::ComboBox::from_id_salt("activity_result_filter")
+                    .selected_text(match result { None => "Any result", Some(true) => "Succeeded", Some(false) => "Failed" })
+                    .width(92.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut result, None, "Any result");
+                        ui.selectable_value(&mut result, Some(true), "Succeeded");
+                        ui.selectable_value(&mut result, Some(false), "Failed");
+                    });
+            });
+            let visible: Vec<_> = rows.iter().rev().filter(|entry| {
+                repository.as_ref().is_none_or(|path| entry.repository.as_ref() == Some(path))
+                    && operation.is_none_or(|category| category == entry.operation)
+                    && result.is_none_or(|ok| ok == entry.ok)
+            }).collect();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(format!("{} of {} entries", visible.len(), rows.len())).size(12.0).color(c.fg2));
+                if widgets::button(ui, Kind::Default, Some(Icon::Copy), "Copy Summary", 23.0, !visible.is_empty())
+                    .tip("Copy the time, operation and result for each matching entry. Commands, output and repository paths are omitted.")
+                    .clicked()
+                {
+                    app.copy(&shareable_activity(&visible));
+                }
+            });
+            ui.separator();
+            if visible.is_empty() {
+                ui.label(egui::RichText::new(if rows.is_empty() { "No Git activity yet." } else { "No activity matches these filters." }).size(12.5).color(c.fg2));
+                return false;
+            }
+            egui::ScrollArea::vertical().id_salt(("activity_rows", repository.as_deref(), operation, result))
+                .auto_shrink([false, false]).show(ui, |ui| {
+                for (index, entry) in visible.into_iter().enumerate() {
+                    let title = format!("{}  {}", entry.time, entry.command);
+                    let color = if entry.ok { c.fg } else { REMOVED };
+                    if ui.push_id(index, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(title).strong().size(12.5).color(color)).wrap());
+                        if let Some(repo) = &entry.repository {
+                            ui.add(egui::Label::new(egui::RichText::new(activity_repo_label(repo)).size(11.5).color(c.fg3)).truncate()).tip(repo);
+                        }
+                        if !entry.output.is_empty() {
+                            ui.add(egui::Label::new(egui::RichText::new(&entry.output).size(12.5).color(c.fg2)).wrap());
+                        }
+                        let Some(link) = &entry.pull else { return false };
+                        let Some((tab, view)) = app.repos.iter().find_map(|(tab, repo)| {
+                            (repo.path == link.repo).then(|| repo.view.as_ref().map(|view| (*tab, view))).flatten()
+                        }) else { return false };
+                        let stash = link.stash.as_ref().filter(|oid| view.data.stashes.iter().any(|stash| stash.sha == **oid));
+                        let conflict = (link.conflicted && view.data.head_sha == link.head && view.data.head_branch.as_deref() == Some(link.branch.as_str()))
+                            .then(|| view.data.status.unstaged.iter().find(|file| file.status == 'U')).flatten();
+                        let mut target = None;
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(file) = conflict
+                                && widgets::small(ui, Kind::Primary, "Open Conflict").clicked()
+                            {
+                                target = Some((super::repo::Selection::Wip, Some(file.path.clone())));
+                            }
+                            if let Some(oid) = stash
+                                && widgets::small(ui, Kind::Default, "Review Stash").clicked()
+                            {
+                                target = Some((super::repo::Selection::Commit(oid.clone()), None));
+                            }
+                        });
+                        if let Some((selection, conflict)) = target {
+                            app.open_repo(&link.repo);
+                            if let Some(repo) = app.repo_mut(tab) {
+                                repo.ui.select(selection);
+                                repo.ui.conflict = conflict;
+                                repo.ui.issue = None;
+                                repo.ui.pr = None;
+                            }
+                            return true;
+                        }
+                        false
+                    }).inner {
                         return true;
                     }
-                    false
-                }).inner {
-                    return true;
+                    ui.separator();
                 }
-                ui.separator();
-            }
-            false
+                false
+            }).inner
         };
-        self.dialog = Some(Dialog::new("Activity Log", Body::Custom(Box::new(draw))).width(720.0).cancel_label("Close"));
+        self.dialog = Some(Dialog::new("Activity Log", Body::Custom(Box::new(draw))).width(760.0).resizable_height(420.0).cancel_label("Close"));
     }
 
     pub(crate) fn plan_dialog(&mut self) {

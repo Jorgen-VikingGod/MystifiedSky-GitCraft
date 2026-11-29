@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Activity Log can filter by repository, operation, and result. Copy Summary shares the matching timestamps and outcomes without command arguments, output, or repository paths.
+
 - Identify stash and pull-autostash conflicts in Working Changes. Review the retained stash and see which affected paths are unresolved, staged, or unstaged before deciding whether to delete the saved copy.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))

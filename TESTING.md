@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Create successful and failed actions in two disposable repos, then open **Activity Log**. Filter by repository, operation, and result. Verify **Copy Summary** contains only matching timestamps, operation names, and outcomes. Run `cargo test -p gitcraft shareable_activity` and `cargo test -p gitcraft-core log_` to check the export and existing log behavior.
+
 - Pull upstream changes with an overlapping local edit and choose **Stash and Pull**. In **Activity Log**, verify the stash, pull, and reapply steps appear in order. **Open Conflict** should open the unresolved file. After saving a resolution, reopen Activity Log and use **Review Stash** to open the retained stash.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.

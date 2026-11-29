@@ -668,8 +668,17 @@ impl App {
         let mut browse: Option<(String, String)> = None;
         let mut connect = None;
         let mut reload_targets = false;
+        let shade_id = egui::Id::NULL.with("dialog_shade");
+        let dialog_id = egui::Id::NULL.with("dialog");
+        let shade_layer = egui::LayerId::new(egui::Order::Foreground, shade_id);
+        let dialog_layer = egui::LayerId::new(egui::Order::Foreground, dialog_id);
+        if dialog.first_frame {
+            ctx.move_to_top(shade_layer);
+        }
+        // Select menus share the foreground order and must be able to sit above the form.
+        ctx.set_sublayer(shade_layer, dialog_layer);
         // The dimmed window behind; a click on it closes the dialog.
-        egui::Area::new(egui::Id::NULL.with("dialog_shade")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        egui::Area::new(shade_id).order(shade_layer.order).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(128));
             if response.clicked() && dialog.busy.is_none() {
@@ -690,7 +699,7 @@ impl App {
         let max_height = if stacked { available_height } else { (screen.height() * 0.75).max(180.0).min(available_height) };
         let token = dialog.token;
         let blocked = dialog.blocked();
-        egui::Area::new(egui::Id::NULL.with("dialog")).order(egui::Order::Tooltip)
+        egui::Area::new(dialog_id).order(dialog_layer.order)
             .fixed_pos(pos2(left, top)).constrain(resizable_height.is_none()).show(ctx, |ui| {
             let frame = egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.12))).corner_radius(CornerRadius::same(6)).shadow(egui::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(110) });
             frame.show(ui, |ui| {

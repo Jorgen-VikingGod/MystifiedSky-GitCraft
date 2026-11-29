@@ -536,6 +536,34 @@ fn log_output(o: &git::GitOut) -> String {
     }
 }
 
+fn activity_operation(args: &[&str]) -> &'static str {
+    match git::command_args(args).first().copied() {
+        Some("add") => "Stage",
+        Some("am" | "apply") => "Patch",
+        Some("branch") => "Branch",
+        Some("checkout" | "switch") => "Checkout",
+        Some("cherry-pick") => "Cherry-pick",
+        Some("clone" | "init") => "Repository setup",
+        Some("commit") => "Commit",
+        Some("config") => "Configuration",
+        Some("fetch") => "Fetch",
+        Some("lfs") => "Git LFS",
+        Some("merge" | "merge-tree") => "Merge",
+        Some("pull") => "Pull",
+        Some("push") => "Push",
+        Some("rebase") => "Rebase",
+        Some("remote") => "Remote",
+        Some("reset" | "restore" | "clean") => "Working changes",
+        Some("revert") => "Revert",
+        Some("stash") => "Stash",
+        Some("submodule") => "Submodule",
+        Some("tag") => "Tag",
+        Some("worktree") => "Worktree",
+        Some("status" | "rev-parse" | "ls-files" | "for-each-ref" | "log" | "diff" | "show") => "Inspect",
+        _ => "Other",
+    }
+}
+
 impl Engine {
     pub fn log_entries(&self) -> Vec<LogEntry> {
         self.log.lock().unwrap().clone()
@@ -572,7 +600,7 @@ impl Engine {
     fn save_undo(&self, repo: &str, snapshot: Stacks) {
         if let Some(store) = &snapshot.store {
             if let Err(error) = store.save(Path::new(repo), &snapshot) {
-                self.record("Save undo history", &git::GitOut::failed(&error));
+                self.record(Some(Path::new(repo)), "Undo", "Save undo history", &git::GitOut::failed(&error));
             }
         }
     }
@@ -599,14 +627,7 @@ impl Engine {
             literal.as_slice()
         } else { args };
         let o = git::run(dir, args);
-        let entry = LogEntry {
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
-            command: format!("git {}", args.join(" ")),
-            ok: o.ok,
-            output: log_output(&o),
-            pull: None,
-        };
-        self.append_log(entry);
+        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
         o
     }
 
@@ -614,7 +635,7 @@ impl Engine {
     pub fn job(&self, repo: &str, kind: &str, dir: &Path, args: &[&str]) -> git::GitOut {
         let o = self.jobs.run(&format!("{repo}|{kind}"), dir, args);
         let o = if !o.ok && o.stderr.trim().is_empty() { git::GitOut { ok: false, stdout: o.stdout, stderr: "Cancelled".into() } } else { o };
-        self.record(&format!("git {}", args.join(" ")), &o);
+        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
         o
     }
 
@@ -632,8 +653,12 @@ impl Engine {
         self.log_version.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
     }
 
-    fn record(&self, command: &str, o: &git::GitOut) {
-        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: o.ok, output: log_output(o), pull: None });
+    fn record(&self, dir: Option<&Path>, operation: &'static str, command: &str, o: &git::GitOut) {
+        self.append_log(LogEntry {
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            command: command.to_owned(), ok: o.ok, output: log_output(o), pull: None,
+            repository: dir.map(|path| path.to_string_lossy().into_owned()), operation,
+        });
     }
 
     fn in_progress(&self, dir: &Path, what: &str) -> bool {
@@ -641,8 +666,8 @@ impl Engine {
         Path::new(&gd).join(what).exists()
     }
 
-    fn log_note(&self, command: &str) {
-        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: true, output: String::new(), pull: None });
+    fn log_note(&self, dir: Option<&Path>, operation: &'static str, command: &str) {
+        self.record(dir, operation, command, &git::GitOut { ok: true, stdout: String::new(), stderr: String::new() });
     }
 
     fn rev(&self, dir: &Path, r: &str) -> String {
@@ -1313,7 +1338,7 @@ impl Engine {
                     // Push the reviewed object and URL even if an external process changes HEAD/config
                     // after validation. An explicit remote lease also protects the final network race.
                     let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                    self.record(&format!("git push --force-with-lease {} {}",review.remote,review.remote_ref),&out);
+                    self.record(Some(dir), "Push", &format!("git push --force-with-lease {} {}",review.remote,review.remote_ref), &out);
                     return done(out,"Pushed the reviewed commit");
                 }
                 let branch = git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim().strip_prefix("refs/heads/").unwrap_or_default().to_string();
@@ -1858,7 +1883,7 @@ impl Engine {
                 if let Err(e) = crate::files::check_hunks_exact(&current, &patch, true) {
                     return ActionResult { ok: false, message: format!("Could not revert the hunk: {e} ({file} has changed since that commit)") };
                 }
-                self.log_note(&format!("git apply --reverse (revert hunk of {file} from {})", &sha[..sha.len().min(7)]));
+                self.log_note(Some(dir), "Patch", &format!("git apply --reverse (revert hunk of {file} from {})", &sha[..sha.len().min(7)]));
                 match crate::files::apply_patch(dir, &patch, false, true) {
                     Ok(()) => {
                         self.push_undo(repo, UndoRec::Patch { patch, cached: false, reverse: true, label: format!("revert hunk in {file}") });
@@ -1936,7 +1961,7 @@ impl Engine {
                 }
                 let before = self.rev(dir, "HEAD");
                 let o = crate::rewrite::interactive_rebase(dir, &expected.base, &items, skip_hooks);
-                self.record(&format!("git rebase -i {base} ({} steps)", items.len()), &o);
+                self.record(Some(dir), "Rebase", &format!("git rebase -i {base} ({} steps)", items.len()), &o);
                 if o.ok && crate::rewrite::edit_stop(dir) {
                     ActionResult { ok: true, message: "Rebase paused. Amend or split the commit, then choose Continue Rebase.".into() }
                 } else if o.ok {
@@ -2126,7 +2151,7 @@ impl Engine {
                     crate::files::PatchOp::Unstage => "unstage",
                     crate::files::PatchOp::Discard => "discard",
                 };
-                self.log_note(&format!("git apply ({verb} {what} of {file})"));
+                self.log_note(Some(dir), "Patch", &format!("git apply ({verb} {what} of {file})"));
                 match crate::files::apply_part_checked(dir, &file, untracked, op, hunk, lines.as_deref(), &expected) {
                     Ok((patch, cached, reverse)) => {
                         // Staging is easy to reverse by hand; discards are recorded for Undo.
@@ -2170,7 +2195,7 @@ impl Engine {
         command.env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
         let output = crate::read_jobs::run_bounded(command, None, std::time::Duration::from_secs(30),
             "Auto-fetch timed out. Fetch manually to retry.");
-        self.record(&format!("git {}", args.join(" ")), &output);
+        self.record(Some(dir), "Fetch", &format!("git {}", args.join(" ")), &output);
         // With multiple remotes, a fetch can update refs even if another remote failed.
         let after = read_refs();
         let refs_changed = !before.ok || !after.ok || before.stdout != after.stdout;
@@ -2315,6 +2340,8 @@ impl Engine {
             command: format!("Pull · {}", link.branch),
             ok: out.ok && !link.conflicted,
             output: steps.join("\n"),
+            repository: Some(link.repo.clone()),
+            operation: "Pull",
             pull: Some(link),
         });
     }
@@ -2769,9 +2796,9 @@ mod tests {
     #[test]
     fn every_log_writer_bounds_entries_and_notifies_snapshot_readers() {
         let engine=Engine::default();let output=git::GitOut {ok:false,stdout:String::new(),stderr:"\u{e9}".repeat(50000)};
-        for i in 0..1000 {engine.record(&format!("job {i}"),&output);}
+        for i in 0..1000 {engine.record(None, "Other", &format!("job {i}"), &output);}
         let (version,entries)=engine.log_snapshot(None).unwrap();assert_eq!(entries.len(),500);assert_eq!(entries[0].command,"job 500");assert!(!entries[0].ok);assert!(entries[0].output.len()<=65536+12);assert!(entries[0].output.ends_with("[truncated]"));
-        engine.log_note("hunk operation");let (next,entries)=engine.log_snapshot(Some(version)).unwrap();assert!(next>version);assert_eq!(entries.len(),500);assert_eq!(entries.last().unwrap().command,"hunk operation");
+        engine.log_note(None, "Patch", "hunk operation");let (next,entries)=engine.log_snapshot(Some(version)).unwrap();assert!(next>version);assert_eq!(entries.len(),500);assert_eq!(entries.last().unwrap().command,"hunk operation");
         assert!(engine.log_snapshot(Some(next)).is_none());
         let folder=tempfile::tempdir().unwrap();assert!(engine.git(folder.path(),&["--version"]).ok);assert!(engine.log_snapshot(Some(next)).is_some());assert_eq!(engine.log_entries().len(),500);
     }
@@ -2782,7 +2809,7 @@ mod tests {
         let url="https://audit-user:SYNTHETIC_AUDIT_SECRET@fixture.example/repo.git";
         assert!(engine.git(folder.path(),&["remote","add","origin",url]).ok);
         assert!(engine.job("fixture","config",folder.path(),&["remote","set-url","origin",url]).ok);
-        let error=git::GitOut {ok:false,stdout:String::new(),stderr:format!("failed: {url}")};engine.record(&format!("fetch {url}"),&error);engine.log_note(&format!("note {url}"));
+        let error=git::GitOut {ok:false,stdout:String::new(),stderr:format!("failed: {url}")};engine.record(Some(folder.path()), "Fetch", &format!("fetch {url}"), &error);engine.log_note(None, "Other", &format!("note {url}"));
         for entry in engine.log_entries() {assert!(!entry.command.contains("SYNTHETIC_AUDIT_SECRET"));assert!(!entry.output.contains("SYNTHETIC_AUDIT_SECRET"));}
         assert!(!error.message().contains("SYNTHETIC_AUDIT_SECRET"));
         assert_eq!(git::redact_diagnostic("https://fixture.example/repo.git"),"https://fixture.example/repo.git");
