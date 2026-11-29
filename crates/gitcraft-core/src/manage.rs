@@ -216,17 +216,45 @@ pub fn cleanup_list(dir: &Path) -> Vec<CleanupBranch> {
 }
 
 pub fn review_cleanup(dir: &Path, detect_patches: bool) -> Vec<CleanupBranch> {
-    let Some((target, default)) = default_branch(dir) else { return vec![]; };
+    cleanup_review(dir, detect_patches).map(|review| review.candidates).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CleanupReview {
+    pub candidates: Vec<CleanupBranch>,
+    pub excluded: Vec<CleanupExclusion>,
+}
+
+#[derive(Clone, Debug)]
+pub enum CleanupExclusion {
+    DefaultBranch(String),
+    CheckedOut { branch: String, worktree: String },
+}
+
+pub fn cleanup_review(dir: &Path, detect_patches: bool) -> Result<CleanupReview, String> {
+    let (target, default) = default_branch(dir)
+        .ok_or("A default branch could not be determined. Branch cleanup needs a default branch to compare against.")?;
     let merged = git::run(dir, &["for-each-ref", "--merged", &target, "--format=%(refname)", "refs/heads/"]);
+    if !merged.ok { return Err(merged.message()); }
     let merged: std::collections::HashSet<_> = merged.stdout.lines().collect();
     let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)", "refs/heads/"]);
+    if !refs.ok { return Err(refs.message()); }
     let target_patches = if detect_patches {
         read_patch_ids(dir, &["log", "--first-parent", "--no-merges", "-n512", "--format=commit %H", "-p", "--no-ext-diff", "--no-textconv", &target])
     } else { Default::default() };
-    refs.stdout.lines().filter_map(|line| {
-        let [reference, time, remote, remote_ref, worktree, track] = line.split('\0').collect::<Vec<_>>().try_into().ok()?;
-        let name = reference.strip_prefix("refs/heads/")?;
-        if name == default || !worktree.is_empty() { return None; }
+    let mut review = CleanupReview::default();
+    for line in refs.stdout.lines() {
+        let [reference, time, remote, remote_ref, worktree, track] = line.split('\0').collect::<Vec<_>>().try_into()
+            .map_err(|_| "Git returned an incomplete branch record.")?;
+        let Some(name) = reference.strip_prefix("refs/heads/") else { continue };
+        if name == default {
+            review.excluded.push(CleanupExclusion::DefaultBranch(name.into()));
+            continue;
+        }
+        if !worktree.is_empty() {
+            review.excluded.push(CleanupExclusion::CheckedOut { branch: name.into(), worktree: worktree.into() });
+            continue;
+        }
         let upstream = match remote_ref.strip_prefix("refs/heads/") {
             Some(branch) if branch != default && !remote.is_empty() && remote != "." => format!("{remote}/{branch}"),
             _ => String::new(),
@@ -234,9 +262,10 @@ pub fn review_cleanup(dir: &Path, detect_patches: bool) -> Vec<CleanupBranch> {
         let merged = merged.contains(reference);
         let patch_equivalent = detect_patches && !merged && crate::read_jobs::check().is_ok()
             && patch_equivalent(dir, &target, reference, &target_patches);
-        Some(CleanupBranch { name: name.into(), time: time.parse().unwrap_or_default(), upstream, merged,
-            patch_equivalent, upstream_gone: track == "[gone]", remote: remote.into(), remote_ref: remote_ref.into() })
-    }).collect()
+        review.candidates.push(CleanupBranch { name: name.into(), time: time.parse().unwrap_or_default(), upstream, merged,
+            patch_equivalent, upstream_gone: track == "[gone]", remote: remote.into(), remote_ref: remote_ref.into() });
+    }
+    Ok(review)
 }
 
 fn read_patch_ids(dir: &Path, args: &[&str]) -> std::collections::HashSet<String> {
