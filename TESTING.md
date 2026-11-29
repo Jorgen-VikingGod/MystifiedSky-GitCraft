@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Rebase a disposable branch onto a branch with an independent file edit. Verify that the result shows both tips and **Compare** opens the expected file changes, with the old tip on the left. Repeat in a conflict fixture and check that the result appears only once the rebase is finished.
+
 - Run `cargo test -p gitcraft closing_comparison`. Select a commit, Ctrl-click another, and close the comparison using Escape from the graph. Then right-click another commit and compare it with the working directory. Open a file in that comparison, close the comparison from the details pane, and confirm the original commit is selected.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.

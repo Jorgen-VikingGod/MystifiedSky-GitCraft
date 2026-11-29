@@ -325,8 +325,16 @@ pub enum DesktopActionResult {
     /// The worktree is gone even if a subsequent branch deletion failed.
     WorktreeRemoved(ActionResult),
     Performed(ActionResult),
+    Rebased { result: ActionResult, review: RebaseReview },
     PushRejected { result: ActionResult, review: PushReview },
     OpenWorktree { path: String, action: Option<Action> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseReview {
+    pub branch: String,
+    pub before: String,
+    pub after: String,
 }
 
 impl Action {
@@ -547,6 +555,17 @@ impl Engine {
                 redo: st.redo.last().map(|r| r.label()),
             },
             None => UndoInfo::default(),
+        }
+    }
+
+    fn latest_rewrite(&self, repo: &str) -> Option<RebaseReview> {
+        self.load_undo(repo);
+        let stacks = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
+        match stacks.get(undo_key(repo).as_ref())?.undo.last()? {
+            UndoRec::Rewrite { before, after, branch, .. } => {
+                Some(RebaseReview { branch: branch.clone(), before: before.clone(), after: after.clone() })
+            }
+            _ => None,
         }
     }
 
@@ -901,7 +920,16 @@ impl Engine {
         } else {
             None
         };
+        let rebase = matches!(action, Action::Rebase { .. } | Action::InteractiveRebase { .. } | Action::ContinueRebase | Action::SkipRebase);
+        // A paused rebase has yet to add an undo entry. Only report a rewrite
+        // recorded by this action while we hold the repository operation lock.
+        let previous_rebase = if rebase { self.latest_rewrite(repo) } else { None };
         let result = self.perform_locked(repo, action);
+        if result.ok && rebase {
+            if let Some(review) = self.latest_rewrite(repo).filter(|review| review.before != review.after && previous_rebase.as_ref() != Some(review)) {
+                return DesktopActionResult::Rebased { result, review };
+            }
+        }
         // A worktree can be added by another process while the checkout is in progress.
         if !result.ok {
             if let Some(review) = push.and_then(|target| rejected_push_review(dir, target, &result.message)) {

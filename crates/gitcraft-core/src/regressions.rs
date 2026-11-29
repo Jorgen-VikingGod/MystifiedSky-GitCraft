@@ -992,6 +992,36 @@ fn replay_plan_continues_remaining_commits_after_a_conflict() {
 }
 
 #[test]
+fn desktop_rebase_review_records_the_original_tip_only_after_completion() {
+    use crate::actions::{DesktopActionResult, RebaseReview};
+
+    let fixture = fixture("gitcraft-rebase-review-");
+    let path = fixture.path();
+    let repo = path.to_string_lossy();
+    let engine = Engine::default();
+    assert!(git::run(path, &["switch", "-qc", "feature"]).ok);
+    std::fs::write(path.join("file.txt"), "feature\n").unwrap();
+    assert!(git::run(path, &["commit", "-qam", "feature"]).ok);
+    let before = head(path);
+
+    assert!(git::run(path, &["switch", "-q", "main"]).ok);
+    std::fs::write(path.join("file.txt"), "main\n").unwrap();
+    assert!(git::run(path, &["commit", "-qam", "main"]).ok);
+    assert!(git::run(path, &["switch", "-q", "feature"]).ok);
+
+    let rebase = || Action::Rebase { onto: "main".into(), branch: None, changes: Default::default() };
+    assert!(matches!(engine.perform_for_desktop(&repo, rebase()), DesktopActionResult::Performed(result) if !result.ok));
+    std::fs::write(path.join("file.txt"), "resolved\n").unwrap();
+    assert!(git::run(path, &["add", "file.txt"]).ok);
+    let DesktopActionResult::Rebased { result, review } = engine.perform_for_desktop(&repo, Action::ContinueRebase) else {
+        panic!("the completed rebase did not yield a review");
+    };
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(review, RebaseReview { branch: "refs/heads/feature".into(), before, after: head(path) });
+    assert!(matches!(engine.perform_for_desktop(&repo, rebase()), DesktopActionResult::Performed(result) if result.ok));
+}
+
+#[test]
 fn rebase_refuses_a_plan_after_external_commits_or_checkout() {
     let f=fixture("gitcraft-stale-plan-");let d=f.path();let base=head(d);
     std::fs::write(d.join("file.txt"),"B\n").unwrap();assert!(git::run(d,&["commit","-qam","B"]).ok);
