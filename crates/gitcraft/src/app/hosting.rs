@@ -17,6 +17,7 @@ use gitcraft_core::hosting::{self, RemoteRepo};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A list read page by page.
@@ -51,14 +52,24 @@ pub struct Hosted {
 }
 
 enum OpenPrCache {
-    Loading(u64),
+    Loading { request: u64, previous: Option<OpenPrList> },
     Cached { until: Instant, list: Option<OpenPrList> },
+}
+
+impl OpenPrCache {
+    fn list(&self) -> Option<&OpenPrList> {
+        match self {
+            Self::Loading { previous, .. } => previous.as_ref(),
+            Self::Cached { list, .. } => list.as_ref(),
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct OpenPrList {
-    items: Vec<OpenPr>,
+    items: Arc<[OpenPr]>,
     remotes: HashMap<String, RemoteRepo>,
+    query: String,
 }
 
 struct OpenPr {
@@ -66,6 +77,76 @@ struct OpenPr {
     branch: String,
     sha: String,
     remote: Option<RemoteRepo>,
+}
+
+const OPEN_PR_PAGES: usize = 4;
+const OPEN_PR_REFRESH: Duration = Duration::from_secs(300);
+const OPEN_PR_RETRY: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+struct OpenPrQueryResult {
+    until: Instant,
+    items: Option<Arc<[OpenPr]>>,
+}
+
+type OpenPrSlot = Arc<Mutex<Option<OpenPrQueryResult>>>;
+
+#[derive(Clone, Default)]
+pub(super) struct OpenPrQueries {
+    queries: Arc<Mutex<HashMap<String, OpenPrSlot>>>,
+}
+
+impl OpenPrQueries {
+    fn read(&self, key: &str, fetch: impl FnOnce() -> Option<(Arc<[OpenPr]>, bool)>) -> OpenPrQueryResult {
+        let slot = {
+            let mut queries = self.queries.lock().unwrap_or_else(|err| err.into_inner());
+            let now = Instant::now();
+            queries.retain(|_, slot| {
+                Arc::strong_count(slot) > 1 || slot.try_lock().is_ok_and(|cached| cached.as_ref().is_some_and(|cached| cached.until > now))
+            });
+            queries.entry(key.into()).or_default().clone()
+        };
+        // A linked worktree that reaches the same provider repository shares this request.
+        // Other repositories use different locks and can continue loading independently.
+        let mut slot = slot.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(cached) = slot.as_ref().filter(|cached| cached.until > Instant::now()) {
+            return cached.clone();
+        }
+        let (items, complete) = fetch().map_or((None, false), |(items, complete)| (Some(items), complete));
+        let until = Instant::now() + if complete { OPEN_PR_REFRESH } else { OPEN_PR_RETRY };
+        let resolved = OpenPrQueryResult { until, items };
+        *slot = Some(resolved.clone());
+        resolved
+    }
+
+    fn invalidate(&self, key: Option<&str>) {
+        let mut queries = self.queries.lock().unwrap_or_else(|err| err.into_inner());
+        match key {
+            Some(key) => { queries.remove(key); }
+            None => queries.clear(),
+        }
+    }
+}
+
+fn open_pr_pages(
+    mut page: impl FnMut(Option<&str>) -> Result<gitcraft_core::pagination::Page<Vec<hosting::PullRequest>>, String>,
+) -> Option<(Vec<hosting::PullRequest>, bool)> {
+    let mut cursor: Option<String> = None;
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for index in 0..OPEN_PR_PAGES {
+        match page(cursor.as_deref()) {
+            Ok(page) => {
+                items.extend(page.items.into_iter().filter(|pr| seen.insert(pr.number)));
+                let Some(next) = page.cursor else { return Some((items, true)) };
+                if cursor.as_ref() == Some(&next) { return Some((items, false)) }
+                cursor = Some(next);
+            }
+            Err(_) if index == 0 => return None,
+            Err(_) => return Some((items, false)),
+        }
+    }
+    Some((items, true))
 }
 
 impl OpenPrList {
@@ -241,57 +322,77 @@ impl App {
         let gitlab = self.gitlab();
         let h = self.hosted_mut(tab);
         match &h.open {
-            Some(OpenPrCache::Loading(_)) => return,
+            Some(OpenPrCache::Loading { .. }) => return,
             Some(OpenPrCache::Cached { until, .. }) if *until > Instant::now() => return,
             _ => {}
         }
         let request = super::unique_id();
-        h.open = Some(OpenPrCache::Loading(request));
+        let previous = match h.open.take() {
+            Some(OpenPrCache::Cached { list, .. }) => list,
+            _ => None,
+        };
+        h.open = Some(OpenPrCache::Loading { request, previous });
+        let queries = self.open_pr_queries.clone();
         self.spawn(move || {
-            let list = (|| {
+            let resolved = (|| {
                 let repo = gitcraft_core::session::remote_of(&path, &gitlab).ok()?;
-                let page = hosting::pull_requests_page(&repo, None, hosting::PullFilter::Open).ok()?;
+                let query = format!("{}\0{}\0{}", repo.service, repo.host, repo.path);
+                let result = queries.read(&query, || {
+                    let (items, complete) = open_pr_pages(|cursor| hosting::pull_requests_page(&repo, cursor, hosting::PullFilter::Open))?;
+                    let items = items.into_iter().map(|pr| OpenPr {
+                        number: pr.number,
+                        branch: pr.source,
+                        sha: pr.source_sha,
+                        remote: hosting::parse_remote(&pr.source_url, &gitlab),
+                    }).collect::<Vec<_>>().into();
+                    Some((items, complete))
+                });
                 let remotes = git::run(Path::new(&path), &["remote", "-v"]).stdout.lines()
                     .filter_map(|line| line.split_once('\t'))
                     .filter_map(|(name, url)| {
                         let remote = hosting::parse_remote(url.strip_suffix(" (fetch)")?, &gitlab)?;
                         Some((name.to_owned(), remote))
                     }).collect();
-                let items = page.items.into_iter().map(|pr| OpenPr {
-                    number: pr.number,
-                    branch: pr.source,
-                    sha: pr.source_sha,
-                    remote: hosting::parse_remote(&pr.source_url, &gitlab),
-                }).collect();
-                Some(OpenPrList { items, remotes })
+                let list = result.items.map(|items| OpenPrList { items, remotes, query });
+                Some((result.until, list))
             })();
-            super::Msg::Apply(Box::new(move |app: &mut App| app.open_prs_loaded(tab, request, list)))
+            let (until, list) = resolved.unwrap_or_else(|| (Instant::now() + OPEN_PR_RETRY, None));
+            super::Msg::Apply(Box::new(move |app: &mut App| app.open_prs_loaded(tab, request, until, list)))
         });
     }
 
-    fn open_prs_loaded(&mut self, tab: u64, request: u64, list: Option<OpenPrList>) {
+    fn open_prs_loaded(&mut self, tab: u64, request: u64, until: Instant, list: Option<OpenPrList>) {
         let Some(h) = self.hosted.get_mut(&tab) else { return };
-        if matches!(h.open, Some(OpenPrCache::Loading(current)) if current == request) {
-            h.open = Some(OpenPrCache::Cached { until: Instant::now() + Duration::from_secs(300), list });
+        if matches!(h.open, Some(OpenPrCache::Loading { request: current, .. }) if current == request) {
+            h.open = Some(OpenPrCache::Cached { until, list });
         }
     }
 
     pub(super) fn invalidate_open_prs(&mut self, tab: u64) {
-        if let Some(h) = self.hosted.get_mut(&tab) {
-            h.open = None;
+        let previous = self.hosted.get_mut(&tab).and_then(|h| h.open.take());
+        if let Some(cache) = previous {
+            let query = cache.list().map(|list| list.query.as_str());
+            self.open_pr_queries.invalidate(query);
+            if let Some(query) = query {
+                for hosted in self.hosted.values_mut() {
+                    if hosted.open.as_ref().and_then(OpenPrCache::list).is_some_and(|list| list.query == query) {
+                        hosted.open = None;
+                    }
+                }
+            }
         }
     }
 
     pub(super) fn graph_open_prs(&self, tab: u64, ui: &Ui, later: &mut Vec<Later>) -> Option<&OpenPrList> {
         match self.hosted.get(&tab).and_then(|h| h.open.as_ref()) {
-            Some(OpenPrCache::Loading(_)) => None,
+            Some(OpenPrCache::Loading { previous, .. }) => previous.as_ref(),
             Some(OpenPrCache::Cached { until, list }) if *until > Instant::now() => {
                 ui.ctx().request_repaint_after(until.saturating_duration_since(Instant::now()));
                 list.as_ref()
             }
-            _ => {
+            previous => {
                 later.push(Box::new(move |app| app.want_open_prs(tab)));
-                None
+                previous.and_then(OpenPrCache::list)
             }
         }
     }
@@ -331,6 +432,7 @@ impl App {
     /// A service was connected or disconnected: read the hosted lists again.
     pub(crate) fn hosting_changed(&mut self) {
         self.hosted.clear();
+        self.open_pr_queries.invalidate(None);
         self.reset_launchpad();
     }
 
@@ -1909,8 +2011,9 @@ mod review_tests {
                 OpenPr { number: 2, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("other")) },
                 OpenPr { number: 3, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("mine")) },
                 OpenPr { number: 4, branch: "merge-request".into(), sha: "exact".into(), remote: None },
-            ],
+            ].into(),
             remotes: HashMap::from([("team".into(), fork("other")), ("team/fork".into(), fork("mine"))]),
+            ..Default::default()
         };
         let view = gitcraft_core::session::RepoView {
             path: String::new(), name: String::new(),
@@ -1934,15 +2037,67 @@ mod review_tests {
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
         let tab = 12;
-        app.hosted_mut(tab).open = Some(OpenPrCache::Loading(1));
+        let expires = Instant::now() + OPEN_PR_REFRESH;
+        app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: 1, previous: None });
         app.invalidate_open_prs(tab);
-        app.open_prs_loaded(tab, 1, Some(OpenPrList::default()));
+        app.open_prs_loaded(tab, 1, expires, Some(OpenPrList::default()));
         assert!(app.hosted_mut(tab).open.is_none());
-        app.hosted_mut(tab).open = Some(OpenPrCache::Loading(2));
-        app.open_prs_loaded(tab, 1, Some(OpenPrList::default()));
-        assert!(matches!(app.hosted_mut(tab).open, Some(OpenPrCache::Loading(2))));
-        app.open_prs_loaded(tab, 2, Some(OpenPrList::default()));
+        app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: 2, previous: None });
+        app.open_prs_loaded(tab, 1, expires, Some(OpenPrList::default()));
+        assert!(matches!(app.hosted_mut(tab).open, Some(OpenPrCache::Loading { request: 2, .. })));
+        app.open_prs_loaded(tab, 2, expires, Some(OpenPrList::default()));
         assert!(matches!(app.hosted_mut(tab).open, Some(OpenPrCache::Cached { list: Some(_), .. })));
+    }
+
+    #[test]
+    fn open_pr_pages_keep_later_results_and_deduplicate_with_a_fixed_budget() {
+        let mut read = 0;
+        let (items, complete) = open_pr_pages(|cursor| {
+            if read == 0 {
+                assert!(cursor.is_none());
+            } else {
+                assert_eq!(cursor, Some(read.to_string().as_str()));
+            }
+            read += 1;
+            Ok(gitcraft_core::pagination::Page {
+                items: vec![
+                    hosting::PullRequest { number: 1, ..Default::default() },
+                    hosting::PullRequest { number: 10 + read as u64, ..Default::default() },
+                ],
+                cursor: Some(read.to_string()),
+            })
+        }).unwrap();
+        assert!(complete);
+        assert_eq!(read, OPEN_PR_PAGES);
+        assert_eq!(items.iter().map(|pr| pr.number).collect::<Vec<_>>(), [1, 11, 12, 13, 14]);
+        let early = open_pr_pages(|cursor| if cursor.is_some() { Err("Unavailable".into()) } else {
+            Ok(gitcraft_core::pagination::Page {
+                items: vec![hosting::PullRequest { number: 1, ..Default::default() }],
+                cursor: Some("next".into()),
+            })
+        }).unwrap();
+        assert_eq!(early.0.len(), 1);
+        assert!(!early.1);
+    }
+
+    #[test]
+    fn open_pr_cache_shares_concurrent_reads_and_refreshes_when_invalidated() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let queries = OpenPrQueries::default();
+        let calls = AtomicUsize::new(0);
+        let read = || queries.read("github\0github.com\0owner/repo", || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some((Arc::new([]), true))
+        });
+        std::thread::scope(|scope| {
+            let linked = scope.spawn(read);
+            assert!(read().items.is_some());
+            assert!(linked.join().unwrap().items.is_some());
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        queries.invalidate(Some("github\0github.com\0owner/repo"));
+        assert!(read().items.is_some());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     #[test]

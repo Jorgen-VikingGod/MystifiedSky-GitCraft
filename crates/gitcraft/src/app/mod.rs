@@ -263,6 +263,7 @@ pub struct App {
     pub(crate) term_pending: terminal::Pending,
     pub(crate) term_exits: Arc<std::sync::Mutex<Vec<u32>>>,
     pub(crate) hosted: HashMap<u64, hosting::Hosted>,
+    open_pr_queries: hosting::OpenPrQueries,
     pub(crate) launchpad: hosting::Launchpad,
     /// Counts the Launchpad resets, so a page requested before one is dropped.
     pub(crate) launchpad_generation: u64,
@@ -353,6 +354,7 @@ impl App {
             term_pending: Default::default(),
             term_exits: Default::default(),
             hosted: HashMap::new(),
+            open_pr_queries: hosting::OpenPrQueries::default(),
             launchpad: Default::default(),
             launchpad_generation: 0,
             pr_waiting: None,
