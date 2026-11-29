@@ -166,6 +166,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 ### Fixed
 
 - Closing a commit comparison restores the previously selected commit or file. Press Escape from the graph or use Close comparison in the details pane.
+- Launchpad explains when accounts, permissions, or filters leave its list empty. Retry one provider while results from other services stay visible.
 
 - Keep branch names and commit messages readable in narrow graph panes when wide author, date, and other metadata columns are enabled. Scroll horizontally to reach the metadata. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

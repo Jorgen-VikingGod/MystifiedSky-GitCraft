@@ -254,6 +254,7 @@ pub struct Launchpad {
     pub statuses: Option<Loaded<Vec<gitcraft_core::hosting::ServiceStatus>>>,
     pub pages: HashMap<String, List>,
     checking_connections: bool,
+    checking_provider: std::collections::HashSet<&'static str>,
     search: String,
     scope: LaunchpadScope,
     provider: String,
@@ -271,8 +272,52 @@ pub struct Launchpad {
 
 enum LaunchpadOpen {
     Accounts,
+    ProviderAccount(&'static str),
     Browser(String),
     PullRequest { url: String, number: u64 },
+}
+
+struct LaunchpadProblem {
+    service: &'static str,
+    error: String,
+    connection: bool,
+    has_results: bool,
+}
+
+impl LaunchpadProblem {
+    fn access_issue(&self) -> bool {
+        self.error.lines().any(|line| line.split(':').take(2).any(|part| matches!(part.trim(), "401" | "403")))
+    }
+
+    fn heading(&self) -> &'static str {
+        if self.access_issue() {
+            "Check permissions or reconnect"
+        } else if self.connection {
+            "Connection check failed"
+        } else if self.has_results {
+            "Some results are unavailable"
+        } else {
+            "Results unavailable"
+        }
+    }
+}
+
+fn same_review_request(left: &Value, right: &Value) -> bool {
+    left["url"] == right["url"] && left["number"] == right["number"] && left["repo"] == right["repo"]
+}
+
+fn retain_partial_results(fresh: &mut Value, previous: &[Value]) {
+    for key in ["pull_requests", "issues"] {
+        let Some(rows) = fresh[key].as_array_mut() else { continue };
+        for row in previous.iter().filter_map(|page| page[key].as_array()).flatten() {
+            let exists = rows.iter().any(|current| {
+                if key == "issues" { issue_identity(current) == issue_identity(row) } else { same_review_request(current, row) }
+            });
+            if !exists {
+                rows.push(row.clone());
+            }
+        }
+    }
 }
 
 fn launchpad_pr_matches(remote: &RemoteRepo, pr: &url::Url, number: u64) -> bool {
@@ -1933,15 +1978,16 @@ impl App {
         if self.launchpad.statuses.is_none() {
             self.launchpad_connections(false);
         }
+        let connected = self.launchpad_connected();
         for svc in LAUNCHPAD_SERVICES {
-            if self.launchpad_connected().iter().any(|c| c == svc) && !self.launchpad.pages.contains_key(svc) {
+            if connected.iter().any(|c| c == svc) && !self.launchpad.pages.contains_key(svc) {
                 self.want_launchpad(svc, false, false);
             }
         }
     }
 
     fn launchpad_connections(&mut self, refresh: bool) {
-        if self.launchpad.checking_connections { return }
+        if self.launchpad.checking_connections || !self.launchpad.checking_provider.is_empty() { return }
         self.launchpad.checking_connections = true;
         let generation = self.launchpad_generation;
         self.spawn(move || {
@@ -1968,19 +2014,18 @@ impl App {
         }
     }
 
-    /// Pull requests and issues across the connected services, newest first, and the errors.
-    fn launchpad_items(&self) -> (Vec<Value>, Vec<Value>, Vec<String>) {
+    /// Pull requests and issues across the connected services, newest first.
+    fn launchpad_items(&self) -> (Vec<Value>, Vec<Value>) {
         let connected = self.launchpad_connected();
         let mut prs: Vec<Value> = Vec::new();
         let mut issues: Vec<Value> = Vec::new();
-        let mut errors: Vec<String> = Vec::new();
         for (k, l) in &self.launchpad.pages {
             if !connected.contains(k) {
                 continue;
             }
             for page in &l.items {
                 for mut pr in page["pull_requests"].as_array().cloned().unwrap_or_default() {
-                    if !prs.iter().any(|x| x["url"] == pr["url"] && x["number"] == pr["number"] && x["repo"] == pr["repo"]) {
+                    if !prs.iter().any(|x| same_review_request(x, &pr)) {
                         pr["provider"] = k.as_str().into();
                         prs.push(pr);
                     }
@@ -1993,15 +2038,53 @@ impl App {
                     }
                 }
             }
-            if let Some(e) = &l.error {
-                errors.push(e.clone());
-            } else if let Some(last) = l.items.last() {
-                errors.extend(last["errors"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|e| e.as_str().map(str::to_owned)));
-            }
         }
         prs.sort_by(|a, b| s(b, "updated").cmp(&s(a, "updated")));
         issues.sort_by(|a, b| s(b, "updated").cmp(&s(a, "updated")));
-        (prs, issues, errors)
+        (prs, issues)
+    }
+
+    fn launchpad_problems(&self) -> Vec<LaunchpadProblem> {
+        let statuses = match self.launchpad.statuses.as_ref() {
+            Some(Loaded::Ready(statuses)) => statuses,
+            _ => return Vec::new(),
+        };
+        LAUNCHPAD_SERVICES.iter().filter_map(|&service| {
+            let status = statuses.iter().find(|status| status.id == service)?;
+            let page = self.launchpad.pages.get(service);
+            let error = status.error.as_ref().or_else(|| page.and_then(|page| page.error.as_ref()))?;
+            let has_results = page.is_some_and(|page| page.items.iter().any(|item| {
+                ["pull_requests", "issues"].into_iter().any(|key| item[key].as_array().is_some_and(|list| !list.is_empty()))
+            }));
+            Some(LaunchpadProblem { service, error: git::redact_diagnostic(error), connection: status.error.is_some(), has_results })
+        }).collect()
+    }
+
+    fn retry_launchpad_provider(&mut self, service: &'static str, connection: bool) {
+        if !connection {
+            self.want_launchpad(service, false, true);
+            return;
+        }
+        if self.launchpad.checking_connections || !self.launchpad.checking_provider.insert(service) {
+            return;
+        }
+        let generation = self.launchpad_generation;
+        self.spawn(move || {
+            let status = hosting::status(service);
+            super::Msg::Apply(Box::new(move |app| {
+                if app.launchpad_generation != generation { return; }
+                app.launchpad.checking_provider.remove(service);
+                let ready = status.connected && status.error.is_none();
+                if let Some(Loaded::Ready(all)) = &mut app.launchpad.statuses {
+                    if let Some(item) = all.iter_mut().find(|item| item.id == service) {
+                        *item = status;
+                    }
+                }
+                if ready {
+                    app.want_launchpad(service, false, true);
+                }
+            }))
+        });
     }
 
     fn open_launchpad_pr(&mut self, url: String, number: u64) {
@@ -2083,12 +2166,14 @@ impl App {
             self.launchpad.workspace_remotes = None;
         }
         self.want_launchpad_workspace(&workspaces);
-        let (mut prs, mut issues, errors) = self.launchpad_items();
+        let (mut prs, mut issues) = self.launchpad_items();
+        let problems = self.launchpad_problems();
         let pages: Vec<&List> = self.launchpad.pages.iter().filter(|(k, _)| connected.contains(k)).map(|(_, v)| v).collect();
-        let loading = self.launchpad.checking_connections || pages.iter().any(|l| l.loading);
+        let loading = self.launchpad.checking_connections || !self.launchpad.checking_provider.is_empty() || pages.iter().any(|l| l.loading);
         let has_more = pages.iter().any(|l| l.cursor.is_some());
         let mut open = None;
         let mut view_action = None;
+        let mut retry_provider = None;
         let mut refresh = false;
         let mut more = false;
         egui::ScrollArea::vertical().id_salt("launchpad").auto_shrink([false, false]).show(ui, |ui| {
@@ -2206,7 +2291,7 @@ impl App {
                     if !connected.is_empty() {
                         ui.label(egui::RichText::new(format!("{} of {loaded_total} loaded results", count(prs.len(), issues.len()))).size(12.0).color(c.fg3));
                     }
-                    let disconnected = statuses.is_some() && connected.is_empty();
+                    let disconnected = statuses.is_some() && connected.is_empty() && problems.is_empty();
                     if disconnected {
                         egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.1))).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
@@ -2218,8 +2303,30 @@ impl App {
                         });
                         ui.add_space(16.0);
                     }
-                    for e in &errors {
-                        ui.label(egui::RichText::new(e).size(12.0).color(REMOVED));
+                    for problem in &problems {
+                        let service = problem.service;
+                        let busy = self.launchpad.checking_connections || self.launchpad.checking_provider.contains(service)
+                            || self.launchpad.pages.get(service).is_some_and(|page| page.loading);
+                        ui.add_space(7.0);
+                        egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.10))).corner_radius(CornerRadius::same(4))
+                            .inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(egui::RichText::new(hosting::label(service)).strong().size(13.0));
+                                    ui.label(egui::RichText::new(problem.heading()).size(12.0).color(super::theme::WARN));
+                                });
+                                ui.add(egui::Label::new(egui::RichText::new(&problem.error).size(12.0).color(c.fg2)).wrap());
+                                ui.horizontal_wrapped(|ui| {
+                                    if widgets::button_labeled(ui, Kind::Default, None, if busy { "Retrying…" } else { "Retry" },
+                                        &format!("Retry {}", hosting::label(service)), 24.0, !busy).clicked()
+                                    {
+                                        retry_provider = Some((service, problem.connection));
+                                    }
+                                    if problem.access_issue() && widgets::link(ui, "Account Settings", 12.5).clicked() {
+                                        open = Some(LaunchpadOpen::ProviderAccount(service));
+                                    }
+                                });
+                            });
                     }
                     let list = |ui: &mut Ui, title: &str, rows: &[&Value], issue: bool, open: &mut Option<LaunchpadOpen>| {
                         ui.add_space(12.0);
@@ -2232,7 +2339,11 @@ impl App {
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     ui.add_space(12.0);
-                                    let empty = if loading { "Loading results…" } else if filtered { "No loaded results match your search." } else if issue { "No open issues assigned to you." } else { "Nothing needs you right now." };
+                                    let empty = if loading { "Loading results…" }
+                                        else if filtered { "No loaded results match these filters." }
+                                        else if !problems.is_empty() { "Some connected services could not return results." }
+                                        else if issue { "No open issues assigned to you." }
+                                        else { "Nothing needs you right now." };
                                     ui.label(egui::RichText::new(empty).size(12.5).color(c.fg3));
                                 });
                                 ui.add_space(10.0);
@@ -2306,7 +2417,7 @@ impl App {
                             }
                         });
                     };
-                    if !disconnected && self.launchpad.scope != LaunchpadScope::Issues {
+                    if !connected.is_empty() && self.launchpad.scope != LaunchpadScope::Issues {
                         if prs.is_empty() {
                             list(ui, "Pull requests", &[], false, &mut open);
                         } else {
@@ -2327,7 +2438,7 @@ impl App {
                             }
                         }
                     }
-                    if !disconnected && self.launchpad.scope != LaunchpadScope::PullRequests {
+                    if !connected.is_empty() && self.launchpad.scope != LaunchpadScope::PullRequests {
                         if self.launchpad.group == LaunchpadGroup::Repository && !issues.is_empty() {
                             for (repo, rows) in launchpad_repository_groups(&issues) {
                                 list(ui, &format!("{repo} issues"), &rows, true, &mut open);
@@ -2339,7 +2450,8 @@ impl App {
                     }
                     if loading {
                         ui.add_space(12.0);
-                        ui.label(egui::RichText::new("Loading connected services...").size(13.0).color(c.fg3));
+                        let label = if statuses.is_none() { "Checking account connections…" } else { "Loading results from connected services…" };
+                        ui.label(egui::RichText::new(label).size(13.0).color(c.fg3));
                     }
                     if self.launchpad.opening_pr.is_some() {
                         ui.label(egui::RichText::new("Looking for a matching repository…").size(12.0).color(c.fg3));
@@ -2359,6 +2471,12 @@ impl App {
         }
         match open {
             Some(LaunchpadOpen::Accounts) => self.open_prefs(Some("integrations")),
+            Some(LaunchpadOpen::ProviderAccount(service)) => {
+                self.open_prefs(Some("integrations"));
+                if let Some(prefs) = &mut self.prefs {
+                    prefs.service = service.into();
+                }
+            }
             Some(LaunchpadOpen::Browser(url)) => {
                 self.launchpad.opening_pr = None;
                 self.open_url(&url);
@@ -2367,6 +2485,9 @@ impl App {
             None => {}
         }
         self.want_launchpad_workspace(&workspaces);
+        if let Some((service, connection)) = retry_provider {
+            self.retry_launchpad_provider(service, connection);
+        }
         if refresh {
             self.launchpad_connections(true);
         }
@@ -2384,6 +2505,7 @@ impl App {
         self.launchpad.statuses = None;
         self.launchpad.pages.clear();
         self.launchpad.checking_connections = false;
+        self.launchpad.checking_provider.clear();
         self.launchpad.workspace_remotes = None;
         self.launchpad.opening_pr = None;
         self.launchpad_generation += 1;
@@ -2407,16 +2529,18 @@ impl App {
                 let list = app.launchpad.pages.entry(service.to_owned()).or_default();
                 list.loading = false;
                 match r {
-                    Ok(page) if refresh && !page.items.errors.is_empty() => {
-                        list.error = Some(page.items.errors.join("\n"));
-                    }
                     Ok(page) => {
+                        let errors = (!page.items.errors.is_empty()).then(|| page.items.errors.join("\n"));
+                        let mut entries = serde_json::to_value(page.items).unwrap_or_default();
                         if refresh {
+                            if errors.is_some() {
+                                retain_partial_results(&mut entries, &list.items);
+                            }
                             list.items.clear();
                         }
-                        list.items.push(serde_json::to_value(page.items).unwrap_or_default());
+                        list.items.push(entries);
                         list.cursor = page.cursor;
-                        list.error = None;
+                        list.error = errors;
                     }
                     Err(e) => list.error = Some(e),
                 }
@@ -2450,7 +2574,7 @@ impl App {
         if pages.items.is_empty() {
             return None;
         }
-        let (prs, _, _) = self.launchpad_items();
+        let (prs, _) = self.launchpad_items();
         Some((prs.iter().find(|p| p["draft"].as_bool().unwrap_or(false)).map(|p| format!("{}#{} is in draft", s(p, "repo"), p["number"].as_u64().unwrap_or(0))).unwrap_or_else(|| "No Pull Requests".into()), true))
     }
 }
@@ -2458,6 +2582,57 @@ impl App {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn partial_provider_reload_keeps_old_rows_and_takes_fresh_versions() {
+        let previous = serde_json::json!({
+            "pull_requests": [
+                {"url":"https://example.invalid/pull/5","number":5,"repo":"demo/app","title":"Old title"},
+                {"url":"https://example.invalid/pull/6","number":6,"repo":"demo/app","title":"Previous result"},
+            ],
+            "issues": []
+        });
+        let mut fresh = serde_json::json!({
+            "pull_requests": [
+                {"url":"https://example.invalid/pull/5","number":5,"repo":"demo/app","title":"New title"}
+            ],
+            "issues": []
+        });
+        retain_partial_results(&mut fresh, &[previous]);
+        assert_eq!(fresh["pull_requests"].as_array().unwrap().len(), 2);
+        assert_eq!(fresh["pull_requests"][0]["title"], "New title");
+        assert_eq!(fresh["pull_requests"][1]["title"], "Previous result");
+    }
+
+    #[test]
+    fn headless_launchpad_keeps_rows_visible_beside_a_provider_access_error() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        let status = |id: &str| hosting::ServiceStatus { id: id.into(), connected: true, ..Default::default() };
+        app.launchpad.statuses = Some(Loaded::Ready(vec![status("github"), status("gitlab")]));
+        app.launchpad.pages.insert("github".into(), List {
+            items: vec![serde_json::json!({
+                "pull_requests": [{"title":"Successful provider result","repo":"demo/app","number":4}],
+                "issues": []
+            })],
+            started: true, ..Default::default()
+        });
+        app.launchpad.pages.insert("gitlab".into(), List {
+            error: Some("GitLab: 403: token lacks a required scope".into()),
+            started: true, ..Default::default()
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.launchpad(ui));
+        output.textures_delta.clear();
+        let visible: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect();
+        for label in ["Successful provider result", "GitLab", "Check permissions or reconnect", "Retry", "Account Settings"] {
+            assert!(visible.contains(&label), "missing {label}");
+        }
+        assert!(!visible.iter().any(|label| label.contains("Connect a hosting")));
+    }
 
     #[test]
     fn saved_launchpad_views_round_trip_and_are_scoped_to_the_profile_settings() {
