@@ -49,6 +49,17 @@ pub enum Loaded<T> {
     Failed(String),
 }
 
+#[derive(Clone)]
+pub(super) struct HistorySelection {
+    selection: Option<Selection>,
+    multi: Vec<String>,
+    diff: Option<DiffTarget>,
+    commit_tree_preview: Option<DiffTarget>,
+    compare_workdir: Option<String>,
+    comparison_order: Option<[String; 2]>,
+    history: Option<HistoryTarget>,
+}
+
 /// What the tab shows besides its data.
 #[derive(Clone, Default)]
 pub struct TabUi {
@@ -70,6 +81,7 @@ pub struct TabUi {
     /// Scroll the graph so the selection shows.
     pub reveal: bool,
     pub reveal_more: bool,
+    pub(super) working_return: Option<HistorySelection>,
 }
 
 impl TabUi {
@@ -79,6 +91,7 @@ impl TabUi {
 
     /// Show a commit (or the working changes) in the right panel, closing whatever the centre showed.
     pub fn select(&mut self, sel: Selection) {
+        self.working_return = None;
         self.selection = Some(sel);
         self.diff = None;
         self.commit_tree_preview = None;
@@ -86,6 +99,43 @@ impl TabUi {
         self.compare_workdir = None;
         self.comparison_order = None;
         self.history = None;
+        self.reveal = true;
+        self.reveal_more = false;
+    }
+
+    pub(super) fn show_working_changes(&mut self) {
+        let previous = HistorySelection {
+            selection: self.selection.take(),
+            multi: std::mem::take(&mut self.multi),
+            diff: self.diff.take(),
+            commit_tree_preview: self.commit_tree_preview.take(),
+            compare_workdir: self.compare_workdir.take(),
+            comparison_order: self.comparison_order.take(),
+            history: self.history.take(),
+        };
+        self.select(Selection::Wip);
+        self.working_return = Some(previous);
+        self.conflict = None;
+        self.pr = None;
+        self.issue = None;
+    }
+
+    pub(super) fn can_return_from_working_changes(&self) -> bool {
+        self.working_return.is_some()
+    }
+
+    pub(super) fn return_from_working_changes(&mut self) {
+        let Some(previous) = self.working_return.take() else { return };
+        self.selection = previous.selection;
+        self.multi = previous.multi;
+        self.diff = previous.diff;
+        self.commit_tree_preview = previous.commit_tree_preview;
+        self.compare_workdir = previous.compare_workdir;
+        self.comparison_order = previous.comparison_order;
+        self.history = previous.history;
+        self.conflict = None;
+        self.pr = None;
+        self.issue = None;
         self.reveal = true;
         self.reveal_more = false;
     }
@@ -104,6 +154,35 @@ impl TabUi {
             target.source = DiffSource::Range(to.into(), from.into());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn returning_from_working_changes_restores_the_selected_comparison_file() {
+    let diff = DiffTarget {
+        source: DiffSource::Range("tip".into(), "base".into()),
+        file: "old.txt".into(), untracked: false, parent: None,
+    };
+    let mut ui = TabUi {
+        selection: Some(Selection::Commit("tip".into())),
+        multi: vec!["base".into(), "tip".into()],
+        diff: Some(diff.clone()),
+        comparison_order: Some(["tip".into(), "base".into()]),
+        ..Default::default()
+    };
+    ui.show_working_changes();
+    assert_eq!(ui.selection(), Selection::Wip);
+    assert!(ui.diff.is_none());
+    assert!(ui.can_return_from_working_changes());
+    ui.diff = Some(DiffTarget {
+        source: DiffSource::Unstaged, file: "draft.txt".into(), untracked: true, parent: None,
+    });
+    ui.return_from_working_changes();
+    assert_eq!(ui.selection(), Selection::Commit("tip".into()));
+    assert_eq!(ui.diff, Some(diff));
+    assert_eq!(ui.multi, ["base", "tip"]);
+    assert_eq!(ui.comparison_order, Some(["tip".into(), "base".into()]));
+    assert!(!ui.can_return_from_working_changes());
 }
 
 /// A commit draft: what the commit box holds, kept per repository.

@@ -79,6 +79,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- After opening Working Changes from commit details or a historical file, use Back to History to return to the selected commit, comparison, or file.
+
 - Working Changes marks files that have both staged and unstaged edits. After staging or unstaging lines, the diff stays on the same file and moves to the nearest remaining hunk.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))

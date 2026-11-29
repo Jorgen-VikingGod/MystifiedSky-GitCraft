@@ -367,7 +367,9 @@ impl App {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, c.panel);
         let Some(v) = r.view.as_ref() else { return };
         let (total, ..) = working_changes(&v.data.status);
-        let inspecting = matches!(r.ui.selection(), Selection::Commit(_)) || r.ui.multi.len() > 1 || r.ui.compare_workdir.is_some();
+        let inspecting = matches!(r.ui.selection(), Selection::Commit(_)) || r.ui.multi.len() > 1
+            || r.ui.compare_workdir.is_some() || r.ui.history.as_ref().is_some_and(|view| view.sha.is_some())
+            || r.ui.diff.as_ref().is_some_and(|diff| matches!(diff.source, DiffSource::Commit(_) | DiffSource::Range(_, _)));
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         if inspecting && total > 0 {
             let w = ui.available_width();
@@ -384,11 +386,15 @@ impl App {
             ui.painter().rect(br, CornerRadius::same(2), if resp.hovered() { c.white(0.15) } else { egui::Color32::TRANSPARENT }, Stroke::new(1.0, c.white(0.4)), StrokeKind::Inside);
             ui.painter().text(br.center(), Align2::CENTER_CENTER, "View Changes", FontId::proportional(12.0), c.white(1.0));
             if resp.clicked() {
-                r.ui.select(Selection::Wip);
-                r.ui.conflict = None;
-                r.ui.pr = None;
-                r.ui.issue = None;
+                r.ui.show_working_changes();
             }
+        } else if r.ui.can_return_from_working_changes() {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                if widgets::button(ui, Kind::Default, Some(Icon::ArrowLeft), "Back to History", 24.0, true).clicked() {
+                    r.ui.return_from_working_changes();
+                }
+            });
         }
         let bottom = self.settings.flag("rightPanelBottom", false);
         let tip = self.locale().text(if bottom { "Move to right" } else { "Move to bottom" });
