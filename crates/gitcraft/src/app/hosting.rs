@@ -278,6 +278,19 @@ impl OpenPrList {
         let url = self.items.iter().find(|pr| pr.number == number).map(|pr| pr.url.clone())?;
         (!url.is_empty()).then_some((number, url))
     }
+
+    /// The link for a branch's menu: the branch's own pull request, or the one its label's paired
+    /// branch matches (a local branch and the remote branch shown with it), as the graph's mark does.
+    pub(super) fn link_for_branch(&self, view: &gitcraft_core::session::RepoView, reference: &GitRef) -> Option<(u64, String)> {
+        if let Some(link) = self.link_for_ref(view, reference) {
+            return Some(link);
+        }
+        let same_commit: Vec<&GitRef> = view.data.refs.iter().filter(|r| r.sha == reference.sha).collect();
+        let paired = super::graph::group_refs(&same_commit).into_iter().find_map(|(first, pair)| {
+            if first.full == reference.full { pair } else if pair.is_some_and(|p| p.full == reference.full) { Some(first) } else { None }
+        })?;
+        self.link_for_ref(view, paired)
+    }
 }
 
 /// A merged pull request: its number, source branch, source commit and URL.
@@ -1017,9 +1030,14 @@ impl App {
         }
     }
 
-    /// The open pull requests already read for `tab`, without asking for them again (for menus).
+    /// The open pull requests read for `tab`'s current remote, without asking for them again (for menus). Only a
+    /// current list counts: the previous list kept while a reload runs, or one expired by a remote change, may
+    /// belong to another remote.
     pub(super) fn cached_open_prs(&self, tab: u64) -> Option<&OpenPrList> {
-        self.hosted.get(&tab).and_then(|h| h.open.as_ref()).and_then(OpenPrCache::list)
+        match self.hosted.get(&tab).and_then(|h| h.open.as_ref()) {
+            Some(OpenPrCache::Cached { until, list }) if *until > Instant::now() => list.as_ref(),
+            _ => None,
+        }
     }
 
     pub(super) fn graph_open_prs(&self, tab: u64, ui: &Ui, later: &mut Vec<Later>) -> Option<&OpenPrList> {
@@ -3439,6 +3457,14 @@ mod review_tests {
         assert_eq!(list.link_for_ref(&view, &reference(RefKind::Local, "topic", "shared", "")), None);
         // Without a web address from the hosting service there is nothing to open.
         assert_eq!(list.link_for_ref(&view, &reference(RefKind::Local, "merge-request", "exact", "")), None);
+        // A branch the graph shows with a paired remote branch gets that pair's pull request in its menu.
+        let mut paired_view = view;
+        paired_view.data.refs = vec![
+            GitRef { full: "refs/heads/topic".into(), ..reference(RefKind::Local, "topic", "shared", "") },
+            GitRef { full: "refs/remotes/team/topic".into(), ..reference(RefKind::Remote, "team/topic", "shared", "") },
+        ];
+        assert_eq!(list.link_for_ref(&paired_view, &paired_view.data.refs[0]), None);
+        assert_eq!(list.link_for_branch(&paired_view, &paired_view.data.refs[0]), Some((2, "https://github.com/other/app/pull/2".into())));
     }
 
     #[test]
@@ -3484,6 +3510,17 @@ mod review_tests {
         app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: unresolved, previous });
         app.open_prs_loaded(tab, unresolved, expires, None, None);
         assert!(app.hosted_mut(tab).open.as_ref().unwrap().list().is_none());
+
+        // Branch menus use only a current list: not the previous one kept during a reload, nor an expired one.
+        let menu_list = || Some(OpenPrList { query: "example/repo".into(), items: vec![OpenPr {
+            number: 4, branch: "dev".into(), sha: "tip".into(), remote: None, url: "https://example.test/pr/4".into(),
+        }].into(), remotes: HashMap::new() });
+        app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: super::super::unique_id(), previous: menu_list() });
+        assert!(app.cached_open_prs(tab).is_none());
+        app.hosted_mut(tab).open = Some(OpenPrCache::Cached { until: std::time::Instant::now() - std::time::Duration::from_secs(1), list: menu_list() });
+        assert!(app.cached_open_prs(tab).is_none());
+        app.hosted_mut(tab).open = Some(OpenPrCache::Cached { until: std::time::Instant::now() + std::time::Duration::from_secs(60), list: menu_list() });
+        assert!(app.cached_open_prs(tab).is_some());
     }
 
     #[test]

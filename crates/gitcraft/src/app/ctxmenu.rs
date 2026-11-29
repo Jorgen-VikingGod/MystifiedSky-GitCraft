@@ -357,8 +357,8 @@ impl App {
             let n = name.clone();
             items.push(item(format!("Start a pull request from {name}"), move |app| app.start_pull_request(tab, &n)));
         }
-        // The branch's open pull request, from the list the graph's pull request marks already read.
-        if let Some((number, url)) = self.cached_open_prs(tab).and_then(|prs| prs.link_for_ref(repo, r)) {
+        // The branch's open pull request, from the current list the graph's pull request marks already read.
+        if let Some((number, url)) = self.cached_open_prs(tab).and_then(|prs| prs.link_for_branch(repo, r)) {
             let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| "the hosting service".into());
             let open = url.clone();
             items.push(item(format!("View pull request #{number} on {host}"), move |app| app.open_url(&open)));
