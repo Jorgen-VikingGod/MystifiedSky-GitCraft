@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Run `cargo test -p gitcraft-core blame`. In a disposable repository, rename a text file and add a line in the same commit. Open Blame and the revision menu for that line. Verify **View previous revision** opens the file at its old path, **Copy commit SHA** matches the line's origin, and **View originating commit** shows that commit.
+
 - Run `cargo test -p gitcraft-core file_history_keeps_its_tip`. Rename a file between two folders in a disposable repo. Open its commit diff and File History, then use both copy buttons. Verify the previous and current paths match Git's rename detection, including when the history crosses a page boundary.
 
 - Open a working-file diff with multiple hunks in a narrow window. Check that the back button and previous/next change controls stay visible. Open **Display**, choose **Split View**, then reopen Display and press Escape. The menu should close and the diff should stay open. Use **Back to working changes** and confirm the selected file is still available in the list.

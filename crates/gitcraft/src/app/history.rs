@@ -9,7 +9,7 @@ use super::repo::{DiffTarget, HistoryMode, HistoryTarget, Loaded, RepoTab, Selec
 use super::theme::{GOOD, p};
 use super::widgets::{self, MODIFIED, REMOVED, lane_color};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use gitcraft_core::files::{BlameLine, FileHistoryCursor, HistoryEntry};
+use gitcraft_core::files::{BlameLine, BlameRevision, FileHistoryCursor, HistoryEntry};
 use gitcraft_core::git::DiffSource;
 use std::collections::HashMap;
 
@@ -146,7 +146,9 @@ impl App {
         let room = right.available_width() - (title.right() - bar.left()) - 8.0;
         let g = widgets::fit(ui, &target.file, FontId::proportional(12.5), c.fg2, room.max(20.0));
         ui.painter().galley(pos2(title.right() + 8.0, bar.center().y - g.size().y / 2.0), g, c.fg2);
-        if !ui.ctx().egui_wants_keyboard_input() && !super::dialog_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !ui.ctx().egui_wants_keyboard_input() && !super::dialog_open(ui.ctx()) && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             close = true;
         }
         // List and detail.
@@ -283,8 +285,15 @@ impl App {
                             dui.label(egui::RichText::new(e).size(13.0).color(REMOVED));
                         }
                         Some(Loaded::Ready(lines)) => {
-                            if let Some(sha) = blame_view(&mut dui, lines, &mut h.hover, self.settings.flag("wordWrap", false), later) {
-                                on_graph = Some(sha);
+                            match blame_view(&mut dui, lines, &mut h.hover, self.settings.flag("wordWrap", false), later) {
+                                Some(BlameAction::Origin(sha)) => on_graph = Some(sha),
+                                Some(BlameAction::Previous(revision)) => {
+                                    set = Some(HistoryTarget {
+                                        file: revision.path, mode: HistoryMode::Blame,
+                                        start: Some(revision.sha.clone()), sha: Some(revision.sha),
+                                    });
+                                }
+                                None => {}
                             }
                         }
                     }
@@ -296,12 +305,7 @@ impl App {
             },
         }
         if let Some(sha) = on_graph {
-            if r.index.contains_key(&sha) {
-                r.ui.history = None;
-                r.ui.select(Selection::Commit(sha));
-            } else {
-                later.push(Box::new(|app| app.toast(false, "This commit is not visible on the graph")));
-            }
+            r.ui.select(Selection::Commit(sha));
             return;
         }
         if close {
@@ -372,9 +376,13 @@ struct BlameMeta {
     longest: f32,
 }
 
+enum BlameAction {
+    Origin(String),
+    Previous(BlameRevision),
+}
+
 /// Blame: each run of lines from one commit has a coloured bar with its author, age and sha.
-/// Returns a commit to show on the graph.
-fn blame_view(ui: &mut Ui, lines: &[BlameLine], hover: &mut Option<String>, wrap: bool, later: &mut Vec<Later>) -> Option<String> {
+fn blame_view(ui: &mut Ui, lines: &[BlameLine], hover: &mut Option<String>, wrap: bool, later: &mut Vec<Later>) -> Option<BlameAction> {
     let c = p();
     let font = FontId::monospace(12.0);
     // What is worked out once for a blame result (found again by where its lines are) rather than every frame.
@@ -468,13 +476,39 @@ fn blame_view(ui: &mut Ui, lines: &[BlameLine], hover: &mut Option<String>, wrap
                 let (since, sc) = if uncommitted(l) { ("uncommitted".to_owned(), c.fg3) } else { time_since(l.time, now) };
                 ui.painter().text(pos2(row.left() + 14.0 + gw, row.center().y), Align2::LEFT_CENTER, since, small, sc);
                 if !uncommitted(l) {
-                    ui.painter().text(pos2(row.left() + 222.0, row.center().y), Align2::RIGHT_CENTER, l.sha.chars().take(6).collect::<String>(), FontId::monospace(11.5), c.link);
+                    ui.painter().text(pos2(row.left() + 205.0, row.center().y), Align2::RIGHT_CENTER, l.sha.chars().take(6).collect::<String>(), FontId::monospace(11.5), c.link);
                 }
-                let meta_rect = Rect::from_min_size(row.min, vec2(230.0, 19.0));
+                let meta_rect = Rect::from_min_size(row.min, vec2(208.0, 19.0));
                 let mresp = ui.interact(meta_rect, ui.scope_id().with(("blame_meta", i)), Sense::click());
                 let tip = if uncommitted(l) { "Not committed yet".to_owned() } else { format!("{}\n{}\nClick to view on the graph", l.summary, widgets::format_date(l.time, "MM/DD/YYYY @ h:mm A")) };
                 if mresp.tip(tip).clicked() && !uncommitted(l) {
-                    pick = Some(l.sha.clone());
+                    pick = Some(BlameAction::Origin(l.sha.clone()));
+                }
+                if !uncommitted(l) || l.previous.is_some() {
+                    let bounds = Rect::from_min_size(row.min + vec2(208.0, 0.0), vec2(22.0, 19.0));
+                    let mut actions = ui.new_child(egui::UiBuilder::new().id_salt(("blame_actions", i)).max_rect(bounds));
+                    let response = widgets::icon_button(&mut actions, Icon::EllipsisVertical, 12.0, "Blame revision actions");
+                    egui::Popup::menu(&response).show(|ui| {
+                        if let Some(revision) = &l.previous {
+                            if ui.button("View previous revision").on_hover_text(format!("{} · {}", &revision.sha[..7], revision.path)).clicked() {
+                                pick = Some(BlameAction::Previous(revision.clone()));
+                                ui.close();
+                            }
+                        } else {
+                            ui.add_enabled(false, egui::Button::new("No previous revision"));
+                        }
+                        if !uncommitted(l) {
+                            if ui.button("View originating commit").clicked() {
+                                pick = Some(BlameAction::Origin(l.sha.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Copy commit SHA").clicked() {
+                                let sha = l.sha.clone();
+                                later.push(Box::new(move |app| app.copy(&sha)));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
             }
             // The line number and text start at the row's first line when the text wraps.

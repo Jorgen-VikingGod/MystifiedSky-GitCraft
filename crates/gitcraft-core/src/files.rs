@@ -666,6 +666,12 @@ fn read_file_history(dir: &Path, file: &str, tip: &str, max: usize) -> Result<Ve
 }
 
 #[derive(Serialize, Clone, Debug)]
+pub struct BlameRevision {
+    pub sha: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
 pub struct BlameLine {
     pub sha: String,
     pub author: String,
@@ -673,6 +679,38 @@ pub struct BlameLine {
     pub summary: String,
     pub line: usize,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<BlameRevision>,
+}
+
+fn blame_path(raw: &str) -> Option<String> {
+    let Some(quoted) = raw.strip_prefix('"') else { return Some(raw.to_owned()) };
+    let mut input = quoted.strip_suffix('"')?.bytes();
+    let mut path = Vec::with_capacity(raw.len());
+    while let Some(byte) = input.next() {
+        if byte != b'\\' {
+            path.push(byte);
+            continue;
+        }
+        path.push(match input.next()? {
+            b'\\' => b'\\',
+            b'"' => b'"',
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            b @ b'0'..=b'3' => {
+                let second = input.next()?.checked_sub(b'0').filter(|value| *value < 8)?;
+                let third = input.next()?.checked_sub(b'0').filter(|value| *value < 8)?;
+                (b - b'0') * 64 + second * 8 + third
+            }
+            _ => return None,
+        });
+    }
+    String::from_utf8(path).ok()
 }
 
 /// Who last changed each line (`git blame --porcelain`). `rev` None = working folder.
@@ -686,7 +724,7 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
     if line_count > 100_000 { return Err("This file exceeds the 100,000 line blame limit.".into()); }
     let repository_list = ignore_revs && std::fs::symlink_metadata(dir.join(".git-blame-ignore-revs")).is_ok_and(|file| file.is_file());
     let run_blame = |ignore: Option<&str>| {
-        let mut args = vec!["--literal-pathspecs", "blame", "--porcelain"];
+        let mut args = vec!["--literal-pathspecs", "-c", "core.quotePath=false", "blame", "--porcelain"];
         if let Some(list) = ignore { args.extend(["--ignore-revs-file", list]); }
         if let Some(r) = rev { args.push(r); }
         args.extend(["--", file]);
@@ -702,37 +740,41 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
     if !o.ok {
         return Err(o.message());
     }
-    let mut info: std::collections::HashMap<String, (String, i64, String)> = Default::default();
+    #[derive(Clone, Default)]
+    struct BlameMetadata {
+        author: String,
+        time: i64,
+        summary: String,
+        previous: Option<BlameRevision>,
+    }
+    let valid_sha = |sha: &str| matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut info: std::collections::HashMap<String, BlameMetadata> = Default::default();
     let mut out = Vec::new();
     let mut cur_sha = String::new();
     let mut cur_line = 0usize;
-    let mut author = String::new();
-    let mut time = 0i64;
-    let mut summary = String::new();
+    let mut current = BlameMetadata::default();
     for l in o.stdout.lines() {
         if let Some(t) = l.strip_prefix('\t') {
-            let (a, tm, s) = info
-                .entry(cur_sha.clone())
-                .or_insert_with(|| (author.clone(), time, summary.clone()))
-                .clone();
-            out.push(BlameLine { sha: cur_sha.clone(), author: a, time: tm, summary: s, line: cur_line, text: t.to_string() });
+            info.entry(cur_sha.clone()).or_insert_with(|| current.clone());
+            out.push(BlameLine {
+                sha: cur_sha.clone(), author: current.author.clone(), time: current.time,
+                summary: current.summary.clone(), line: cur_line, text: t.to_owned(), previous: current.previous.clone(),
+            });
         } else if let Some(v) = l.strip_prefix("author ") {
-            author = v.to_string();
+            current.author = v.to_owned();
         } else if let Some(v) = l.strip_prefix("author-time ") {
-            time = v.parse().unwrap_or(0);
+            current.time = v.parse().unwrap_or(0);
         } else if let Some(v) = l.strip_prefix("summary ") {
-            summary = v.to_string();
+            current.summary = v.to_owned();
+        } else if let Some((sha, path)) = l.strip_prefix("previous ").and_then(|value| value.split_once(' ')).filter(|(sha, _)| valid_sha(sha)) {
+            current.previous = blame_path(path).map(|path| BlameRevision { sha: sha.to_owned(), path });
         } else {
             let mut it = l.split_whitespace();
             if let (Some(sha), Some(_orig), Some(fin)) = (it.next(), it.next(), it.next()) {
-                if matches!(sha.len(), 40 | 64) && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                if valid_sha(sha) {
                     cur_sha = sha.to_string();
                     cur_line = fin.parse().unwrap_or(0);
-                    if let Some((a, tm, s)) = info.get(&cur_sha) {
-                        author = a.clone();
-                        time = *tm;
-                        summary = s.clone();
-                    }
+                    current = info.get(sha).cloned().unwrap_or_default();
                 }
             }
         }
