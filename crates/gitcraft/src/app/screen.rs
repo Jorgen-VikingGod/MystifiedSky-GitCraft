@@ -27,7 +27,7 @@ impl App {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar));
             self.toolbar(&mut child, tab, Some(&r), &mut later);
         }
-        if popup_was_open {
+        if popup_was_open && !egui::Popup::is_any_open(ui.ctx()) {
             ui.input_mut(|input| input.consume_key(input.modifiers, egui::Key::Escape));
         }
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);

@@ -61,6 +61,116 @@ fn click_modifiers(ui: &Ui, response: &egui::Response) -> egui::Modifiers {
     })
 }
 
+#[derive(Clone, Default)]
+struct RefPicker {
+    filter: String,
+    selected: Option<String>,
+}
+
+/// The overflow button opens a searchable picker. Mouse hover and branch drops still use the stack.
+fn ref_picker(ui: &Ui, trigger: &egui::Response, groups: &[(&GitRef, Option<&GitRef>)]) -> (bool, Option<GitRef>) {
+    let id = trigger.id.with("picker");
+    let mut state = if trigger.clicked() {
+        RefPicker::default()
+    } else {
+        ui.data(|data| data.get_temp(id)).unwrap_or_default()
+    };
+    let popup = egui::Popup::menu(trigger)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(290.0);
+    let mut checkout = None;
+    let shown = popup.show(|ui| {
+        let key = |ui: &mut Ui, key| ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+        if key(ui, egui::Key::Escape) {
+            trigger.request_focus();
+            ui.close();
+            return;
+        }
+        let up = key(ui, egui::Key::ArrowUp);
+        let down = key(ui, egui::Key::ArrowDown);
+        let field_id = id.with("filter");
+        let focus_checkout = ui.memory(|memory| memory.has_focus(field_id)) && key(ui, egui::Key::Enter);
+        let field = ui.add(egui::TextEdit::singleline(&mut state.filter).id(field_id).hint_text("Filter branches and tags").desired_width(ui.available_width()));
+        if trigger.clicked() {
+            field.request_focus();
+        }
+        let query = state.filter.trim().to_lowercase();
+        let matches: Vec<_> = groups.iter()
+            .flat_map(|(reference, remote)| std::iter::once(*reference).chain(*remote))
+            .filter(|reference| query.is_empty() || reference.name.to_lowercase().contains(&query))
+            .collect();
+        if matches.is_empty() {
+            state.selected = None;
+            ui.label("No matching branches or tags.");
+            return;
+        }
+        let current = if field.changed() { None } else { matches.iter().position(|reference| state.selected.as_deref() == Some(&reference.full)) };
+        let selected = ref_picker_index(current, matches.len(), up, down);
+        state.selected = Some(matches[selected].full.clone());
+        let height = (matches.len() as f32 * ROW).min(ROW * 7.0);
+        let mut scroll = egui::ScrollArea::vertical().id_salt("ref_picker_results").max_height(height);
+        if up || down || field.changed() {
+            scroll = scroll.vertical_scroll_offset((selected as f32 * ROW - height / 2.0).max(0.0));
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        scroll.show_rows(ui, ROW, matches.len(), |ui, visible| {
+            let width = ui.available_width();
+            let c = p();
+            for index in visible {
+                let reference = matches[index];
+                let selected = state.selected.as_deref() == Some(&reference.full);
+                let rect = ui.allocate_space(vec2(width, ROW)).1;
+                let response = commit_row_target(ui, rect, ui.scope_id().with(&reference.full), &reference.name, selected).tip(&reference.name);
+                if selected || response.hovered() {
+                    ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(4), if selected { c.selrow } else { c.hoverrow });
+                }
+                let icon = match reference.kind {
+                    RefKind::Local => Icon::Laptop,
+                    RefKind::Remote => Icon::Cloud,
+                    RefKind::Tag => Icon::Tag,
+                };
+                let icon_rect = Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(14.0));
+                icons::paint(ui, icon_rect, icon, 14.0, c.fg2);
+                let label = widgets::fit_path(ui, &reference.name, FontId::proportional(13.0), c.fg, (rect.width() - 34.0).max(0.0));
+                ui.painter().galley(pos2(rect.left() + 28.0, rect.center().y - label.size().y / 2.0), label, c.fg);
+                if response.clicked() {
+                    state.selected = Some(reference.full.clone());
+                }
+            }
+        });
+        let reference = matches.iter()
+            .find(|reference| state.selected.as_deref() == Some(&reference.full)).copied().unwrap_or(matches[selected]);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let label = if reference.kind == RefKind::Tag { "Check Out Detached" } else { "Check Out" };
+            let confirm = widgets::small(ui, Kind::Primary, label).tip(format!("Check out {}", reference.name));
+            if focus_checkout {
+                confirm.request_focus();
+            }
+            if confirm.clicked() {
+                checkout = Some(reference.clone());
+                ui.close();
+            }
+            ui.add(egui::Label::new(&reference.name).truncate()).tip(&reference.name);
+        });
+    });
+    if shown.is_some() {
+        ui.data_mut(|data| data.insert_temp(id, state));
+    } else {
+        ui.data_mut(|data| data.remove::<RefPicker>(id));
+    }
+    (shown.is_some(), checkout)
+}
+
+fn ref_picker_index(current: Option<usize>, count: usize, up: bool, down: bool) -> usize {
+    match current {
+        Some(index) if up => index.saturating_sub(1),
+        Some(index) if down => (index + 1).min(count - 1),
+        Some(index) => index,
+        None => 0,
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn headless_graph_row_has_a_name_and_keyboard_activation() {
@@ -91,6 +201,58 @@ fn headless_graph_row_has_a_name_and_keyboard_activation() {
     };
     ctx.run_ui(egui::RawInput { events: vec![event], ..Default::default() }, &mut draw).textures_delta.clear();
     assert!(activated);
+}
+
+#[cfg(test)]
+#[test]
+fn headless_ref_picker_filters_and_requires_explicit_checkout() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::NULL.with("ref picker");
+    let make_ref = |name: &str, kind| GitRef {
+        name: name.into(), full: name.into(), kind, sha: "fixture".into(),
+        upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0,
+    };
+    let main = make_ref("main", RefKind::Local);
+    let topic = make_ref("topic", RefKind::Local);
+    let remote = make_ref("origin/topic", RefKind::Remote);
+    let tag = make_ref("v1", RefKind::Tag);
+    let groups = [(&main, None), (&topic, Some(&remote)), (&tag, None)];
+    let step = |events| {
+        let mut checked_out = None;
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let rect = ui.allocate_space(vec2(80.0, ROW)).1;
+            let trigger = commit_row_target(ui, rect, id, "Browse refs", false);
+            checked_out = ref_picker(ui, &trigger, &groups).1.map(|reference| reference.full);
+        }).textures_delta.clear();
+        checked_out
+    };
+    let key = |key| [true, false].into_iter().map(|pressed| egui::Event::Key {
+        key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+    }).collect();
+
+    step(Vec::new());
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    assert_eq!(step(key(egui::Key::Enter)), None);
+    step(Vec::new());
+    assert_eq!(step(key(egui::Key::Escape)), None);
+    step(Vec::new());
+    assert!(!egui::Popup::is_any_open(&ctx));
+    assert!(ctx.memory(|memory| memory.has_focus(id)));
+    assert_eq!(step(key(egui::Key::Enter)), None);
+    step(Vec::new());
+    assert_eq!(step(vec![egui::Event::Text("topic".into())]), None);
+    let picker = || ctx.data(|data| data.get_temp::<RefPicker>(id.with("picker"))).unwrap();
+    assert_eq!(picker().selected.as_deref(), Some("topic"));
+    assert_eq!(step(key(egui::Key::ArrowDown)), None);
+    assert_eq!(picker().selected.as_deref(), Some("origin/topic"));
+    assert_eq!(step(key(egui::Key::Enter)), None, "search confirmation only moves focus");
+    assert_eq!(step(key(egui::Key::Enter)).as_deref(), Some("origin/topic"));
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    assert_eq!(step(key(egui::Key::Enter)), None);
+    step(Vec::new());
+    assert_eq!(step(vec![egui::Event::Text("v1".into())]), None);
+    assert_eq!(step(key(egui::Key::Enter)), None);
+    assert_eq!(step(key(egui::Key::Enter)).as_deref(), Some("v1"));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -954,15 +1116,24 @@ impl App {
                             new_hover_ref = Some((i, first.kind == RefKind::Tag));
                             stack = Some((i, clock));
                         }
-                        if lresp.clicked() {
+                        let compact_stack = more > 0 && !show_more;
+                        if lresp.clicked() && !compact_stack {
                             clicked_row = Some((d, click_modifiers(ui, &lresp)));
                         }
-                        if lresp.double_clicked() {
+                        if lresp.double_clicked() && !compact_stack {
                             let target = first.clone();
                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                         }
                         let (f2, r2) = (first.clone(), remote.cloned());
-                        let lresp = lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr));
+                        let lresp = if compact_stack {
+                            lresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Browse branches and tags on this commit"));
+                            if lresp.has_focus() {
+                                painter.rect_stroke(label_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                            }
+                            lresp.tip("Search branches and tags on this commit")
+                        } else {
+                            lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr))
+                        };
                         ctxmenu::attach(&lresp, later, || {
                             let mut items = self.branch_menu(tab, v, &f2);
                             if let Some(rem) = &r2 {
@@ -971,17 +1142,30 @@ impl App {
                             }
                             items
                         });
-                        if show_more {
+                        let picker = if show_more {
                             painter.line_segment([pos2(end_x, rect.center().y), pos2(end_x + 5.0, rect.center().y)], Stroke::new(2.0, color));
                             let mr = Rect::from_min_size(pos2(end_x + 5.0, rect.center().y - INNER / 2.0), vec2(more_w - 5.0, INNER));
                             painter.rect_filled(mr, CornerRadius::same(2), fill);
                             painter.text(mr.center(), Align2::CENTER_CENTER, format!("+{more}"), FontId::proportional(11.0), c.fg);
-                            let mresp = ui.interact(mr, ui.scope_id().with(("more_refs", tab, i)), Sense::click());
+                            let mresp = commit_row_target(ui, mr, ui.scope_id().with(("more_refs", tab, &commit.sha)), "Browse branches and tags on this commit", false);
                             end_x = mr.right();
-                            if mresp.hovered() || mresp.clicked() || mresp.dnd_hover_payload::<GitRef>().is_some_and(|source| source.full != first.full) {
+                            if mresp.hovered() || mresp.dnd_hover_payload::<GitRef>().is_some_and(|source| source.full != first.full) {
                                 new_hover_ref = Some((i, first.kind == RefKind::Tag));
                                 stack = Some((i, clock));
                             }
+                            Some(mresp.tip("Search branches and tags on this commit"))
+                        } else {
+                            compact_stack.then_some(lresp)
+                        };
+                        let (picker_open, checkout) = picker.as_ref().map_or((false, None), |trigger| ref_picker(ui, trigger, &groups));
+                        if let Some(target) = checkout {
+                            later.push(Box::new(move |app| {
+                                if target.kind == RefKind::Tag {
+                                    app.act(tab, Action::Checkout { target: target.sha, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: false });
+                                } else {
+                                    app.checkout_ref(tab, &target);
+                                }
+                            }));
                         }
                         // Another worktree on this commit with uncommitted changes: a pill with their count that opens
                         // it (Preferences > Agents > Show other worktrees' changes in the graph).
@@ -1014,17 +1198,22 @@ impl App {
                                 end_x = pill.right();
                             }
                         }
-                        if more > 0 && stack.is_some_and(|(row, _)| row == i) {
+                        if more > 0 && !picker_open && stack.is_some_and(|(row, _)| row == i) {
                             let shown = groups.len().min(m::REF_ZONE_MAX_REFS as usize);
                             let widest = groups.iter().take(shown).map(|(g, rem)| ref_width(ui, g, *rem, v, open_pr(g, *rem))).fold(0.0_f32, f32::max);
                             let screen = ui.ctx().content_rect();
                             let w = (widest + 16.0).max(end_x - label_rect.left()).min(320.0).min(screen.width() - 16.0);
                             let desired = shown as f32 * INNER;
-                            let below = screen.bottom() - label_rect.top() - 8.0;
-                            let above = label_rect.bottom() - screen.top() - 8.0;
+                            let dragging = egui::DragAndDrop::has_payload_of_type::<GitRef>(ui.ctx());
+                            // Keep the overflow button reachable while hovering the main label.
+                            // During a drag use the original anchor so stationary drops still work.
+                            let bottom_anchor = if dragging { label_rect.top() } else { label_rect.bottom() };
+                            let top_anchor = if dragging { label_rect.bottom() } else { label_rect.top() };
+                            let below = screen.bottom() - bottom_anchor - 8.0;
+                            let above = top_anchor - screen.top() - 8.0;
                             let upwards = desired > below && above > below;
                             let h = desired.min(if upwards { above } else { below }).max(INNER);
-                            let top = if upwards { label_rect.bottom() - h } else { label_rect.top() };
+                            let top = if upwards { top_anchor - h } else { bottom_anchor };
                             let left = label_rect.left().min(screen.right() - w - 8.0).max(screen.left() + 8.0);
                             let mut stack_tag: Option<bool> = None;
                             egui::Area::new(stack_id.with("area")).order(egui::Order::Foreground).fixed_pos(pos2(left, top)).constrain(false).show(ui.ctx(), |ui| {
@@ -1067,7 +1256,7 @@ impl App {
                                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                                         }
                                         let (g2, r2) = ((*g).clone(), rem.cloned());
-                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("; {}", describe_ref(r, v))).unwrap_or_default() + &pr_note(g_pr));
+                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(g_pr));
                                         ctxmenu::attach(&rresp, later, || {
                                             let mut items = self.branch_menu(tab, v, &g2);
                                             if let Some(rem) = &r2 {
@@ -1504,7 +1693,7 @@ impl App {
 
 /// The tooltip's mention of a branch's open pull request.
 fn pr_note(pr: Option<u64>) -> String {
-    pr.map(|number| format!("; Pull request #{number}")).unwrap_or_default()
+    pr.map(|number| format!("\nPull request #{number}")).unwrap_or_default()
 }
 
 /// "v0.1.3 (Tag)", "main (Current Branch)".
@@ -1869,15 +2058,15 @@ mod tests {
         };
         assert_eq!(tracking_description(&branch), "No upstream branch configured.");
         branch.upstream = "origin/main".into();
-        assert!(tracking_description(&branch).starts_with("Up to date with the local ref"));
+        assert_eq!(tracking_description(&branch), "Up to date with the local ref for origin/main.");
         branch.ahead = 1;
-        assert!(tracking_description(&branch).starts_with("1 commit ahead"));
+        assert_eq!(tracking_description(&branch), "1 commit ahead of the local ref for origin/main.");
         branch.behind = 3;
-        assert!(tracking_description(&branch).starts_with("1 ahead and 3 behind"));
+        assert_eq!(tracking_description(&branch), "1 ahead and 3 behind the local ref for origin/main.");
         branch.ahead = 0;
-        assert!(tracking_description(&branch).starts_with("3 commits behind"));
+        assert_eq!(tracking_description(&branch), "3 commits behind the local ref for origin/main.");
         branch.upstream_gone = true;
-        assert!(tracking_description(&branch).starts_with("Upstream origin/main is missing locally"));
+        assert_eq!(tracking_description(&branch), "Upstream origin/main is missing locally. Fetch with pruning or set a new upstream.");
     }
 
     #[test]
