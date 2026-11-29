@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Focus the Local, Remote, or Worktrees sidebar section in its own scrolling list and restore the previous layout when finished.
+
 - See the target and time of a conflict prediction in the sidebar, and open a read-only comparison of each affected file at the two checked revisions.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))

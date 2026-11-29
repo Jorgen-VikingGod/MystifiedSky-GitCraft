@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Open Local and Remote in a repository with enough branches to scroll. Use the focus button on the Local header and scroll its branch list. Keep the other section headers in view, switch focus to Remote, and exit focus to confirm the original expanded sections and scroll position return.
+
 - Create two local branches with different committed edits to the same line. Set the other branch as a base in the repository conflict-prevention preferences. Open **Teams**, check the merge target and time, and select the predicted conflict. Confirm the preview compares the two committed versions while the checked-out branch, index, and working file stay unchanged.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
