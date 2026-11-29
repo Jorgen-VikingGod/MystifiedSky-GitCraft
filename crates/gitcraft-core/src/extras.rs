@@ -204,11 +204,13 @@ pub fn apply_patch_file(dir: &Path, file: &Path, run: &dyn Fn(&[&str]) -> git::G
 
 #[derive(Serialize, Default, Clone)]
 pub struct RepoSummary {
-    /// False when the folder is gone or isn't a repository ("Repo is unreachable and may have been deleted").
+    /// False when the folder or its Git working copy could not be read.
     pub exists: bool,
+    pub unavailable: Option<String>,
     pub branch: Option<String>,
     /// Changed files in the working folder (the "WIP summary").
     pub changes: usize,
+    pub conflicted: bool,
     pub ahead: u32,
     pub behind: u32,
     /// The checked-out branch's upstream (`origin/main`), when it has one.
@@ -218,15 +220,19 @@ pub struct RepoSummary {
 
 /// Branch, uncommitted-change count and ahead / behind for the Repository Management list.
 pub fn repo_summary(dir: &Path) -> RepoSummary {
-    if !dir.is_dir() {
-        return RepoSummary::default();
+    let unavailable = |reason| RepoSummary { unavailable: Some(reason), ..Default::default() };
+    match dir.metadata() {
+        Ok(metadata) if !metadata.is_dir() => return unavailable("The saved path is a file. Choose the repository folder.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return unavailable("The repository folder could not be found.".into()),
+        Err(error) => return unavailable(format!("Could not open the repository folder. {error}")),
+        Ok(_) => {}
     }
     // Use the same recursion and rename rules as the working-directory lists.
     // NUL records keep filenames containing line breaks from inflating the count.
     let options = git::status_options();
     let o = git::run(dir, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", &options[0], &options[1]]);
     if !o.ok {
-        return RepoSummary::default();
+        return unavailable(git::redact_diagnostic(&o.message()));
     }
     let mut s = RepoSummary { exists: true, ..Default::default() };
     if dir.join(".git").is_file() {
@@ -251,6 +257,7 @@ pub fn repo_summary(dir: &Path) -> RepoSummary {
         } else if line.starts_with("1 ") || line.starts_with("u ") || line.starts_with("? ") {
             // Each porcelain entry represents a path, even when both index and worktree changed.
             s.changes += 1;
+            s.conflicted |= line.starts_with("u ");
         }
     }
     s
@@ -544,14 +551,17 @@ mod tests {
 
     #[test]
     fn summary_of_a_missing_folder_and_a_repo() {
-        assert!(!repo_summary(Path::new("Z:/surely/not/here")).exists);
         let d = std::env::temp_dir().join(format!("gitcraft-summary-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
+        let absent = repo_summary(&d.join("missing"));
+        assert!(!absent.exists && absent.unavailable.as_deref() == Some("The repository folder could not be found."));
+        let empty = repo_summary(&d);
+        assert!(!empty.exists && empty.unavailable.is_some());
         assert!(git::run(&d, &["init", "-q", "-b", "main"]).ok);
         fs::write(d.join("x.txt"), "x").unwrap();
         let s = repo_summary(&d);
-        assert!(s.exists && s.changes == 1 && s.branch.as_deref() == Some("main"));
+        assert!(s.exists && s.unavailable.is_none() && s.changes == 1 && s.branch.as_deref() == Some("main"));
         // Personal settings must not hide files or collapse a new directory into one change.
         assert!(git::run(&d, &["config", "status.showUntrackedFiles", "no"]).ok);
         fs::create_dir_all(d.join("nested")).unwrap();

@@ -19,6 +19,28 @@ type Review = Arc<Mutex<(u64, Option<Vec<CleanupBranch>>)>>;
 /// A repository's pull mode and its autostash preference for a rebase pull.
 type PullMode = (String, Option<bool>);
 
+#[derive(Clone)]
+struct CheckedRepository {
+    summary: gitcraft_core::extras::RepoSummary,
+    time: String,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct RepositoryReads {
+    generation: u64,
+    running: bool,
+    requested: HashSet<String>,
+    rows: HashMap<String, CheckedRepository>,
+}
+
+impl RepositoryReads {
+    fn refresh(&mut self) {
+        self.generation += 1;
+        self.requested.clear();
+    }
+}
+
 #[test]
 fn headless_branch_cleanup_fits_results_and_keeps_actions_visible() {
     let ctx = egui::Context::default();
@@ -296,8 +318,7 @@ impl App {
     /// Repository Management: open, favourite and recent repositories with their branch and
     /// changes, and fetch, pull, open or remove one or all of them.
     pub(crate) fn repo_management_dialog(&mut self) {
-        let summaries: Arc<Mutex<HashMap<String, gitcraft_core::extras::RepoSummary>>> = Default::default();
-        let asked: Arc<Mutex<HashSet<String>>> = Default::default();
+        let reads: Arc<Mutex<RepositoryReads>> = Default::default();
         let mut query = String::new();
         let mut collapsed: HashSet<&'static str> = HashSet::new();
         let draw = move |app: &mut App, ui: &mut Ui| -> bool {
@@ -323,9 +344,12 @@ impl App {
                 }
             }
             let mut run: Option<(Vec<String>, bool)> = None;
-            ui.horizontal(|ui| {
-                let w = ui.available_width() - 200.0;
+            ui.horizontal_wrapped(|ui| {
+                let w = (ui.available_width() - 340.0).clamp(140.0, 370.0);
                 widgets::field(ui, &mut query, "Search repositories", w, 26.0, 12.5);
+                if widgets::button(ui, Kind::Default, None, "Refresh status", 26.0, true).tip("Read the working copy and branch status again").clicked() {
+                    reads.lock().unwrap_or_else(|e| e.into_inner()).refresh();
+                }
                 if widgets::button(ui, Kind::Default, Some(Icon::CloudDownload), "Fetch all", 26.0, true).tip("Fetch all repositories").clicked() {
                     run = Some((all.clone(), false));
                 }
@@ -424,18 +448,15 @@ impl App {
                         });
                     }
                     for path in list {
-                        // Read the summary once it shows.
-                        if asked.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone()) {
-                            let (s, p2, ctx) = (summaries.clone(), path.clone(), app.ctx.clone());
-                            std::thread::spawn(move || {
-                                let sum = gitcraft_core::extras::repo_summary(Path::new(&p2));
-                                s.lock().unwrap_or_else(|e| e.into_inner()).insert(p2, sum);
-                                ctx.request_repaint();
-                            });
-                        }
-                        let sum = summaries.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned();
+                        let (read, current) = {
+                            let reads = reads.lock().unwrap_or_else(|e| e.into_inner());
+                            (reads.rows.get(path).cloned(), reads.generation)
+                        };
+                        let sum = read.as_ref().map(|entry| &entry.summary);
+                        let job = app.tab_of(path).and_then(|tab| app.repo(tab)).and_then(|repo| repo.running.clone())
+                            .or_else(|| app.repo_pull_busy(path).then(|| "Git operation running".into()));
                         let w = ui.available_width();
-                        let (row, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+                        let (row, resp) = ui.allocate_exact_size(vec2(w, 46.0), Sense::hover());
                         let hovered = resp.hovered() || ui.rect_contains_pointer(row);
                         if hovered {
                             ui.painter().rect_filled(row, CornerRadius::same(4), c.hoverrow);
@@ -448,7 +469,7 @@ impl App {
                             toggle_fav = Some(path.clone());
                         }
                         let name = super::folder_name(path);
-                        let main = sum.as_ref().and_then(|s| s.main_worktree.as_deref());
+                        let main = sum.and_then(|s| s.main_worktree.as_deref());
                         let ng = widgets::fit(ui, &name, super::fonts::semibold(12.5), c.link, cols[0] - 12.0);
                         let label_y = if main.is_some() { row.center().y - 7.0 } else { row.center().y };
                         let nr = Rect::from_min_size(pos2(star.right() + 8.0, label_y - ng.size().y / 2.0), ng.size());
@@ -467,7 +488,7 @@ impl App {
                         let path_rect = Rect::from_min_size(pos2(location_x, row.center().y - pg.size().y / 2.0), pg.size());
                         ui.painter().galley(path_rect.min, pg, c.fg3);
                         ui.interact(path_rect, ui.scope_id().with(("location", title, path)), Sense::hover()).tip(path);
-                        if let Some(up) = sum.as_ref().and_then(|s| s.upstream.as_deref()) {
+                        if let Some(up) = sum.and_then(|s| s.upstream.as_deref()) {
                             let ug = widgets::fit(ui, up, FontId::proportional(12.0), c.fg2, cols[2] - 12.0);
                             ui.painter().galley(pos2(location_x + cols[1], row.center().y - ug.size().y / 2.0), ug, c.fg2);
                         }
@@ -478,7 +499,7 @@ impl App {
                                 buttons.insert(0, (Icon::Trash2, "Remove repository", 3));
                             }
                             for (icon, tip, what) in buttons {
-                                let br = Rect::from_min_size(pos2(x - 22.0, row.center().y - 11.0), Vec2::splat(22.0));
+                                let br = Rect::from_min_size(pos2(x - 22.0, row.top() + 2.0), Vec2::splat(22.0));
                                 let b = ui.interact(br, ui.scope_id().with(("btn", title, path, what)), Sense::click()).tip(tip);
                                 icons::paint(ui, br, icon, 13.0, if b.hovered() { c.white(1.0) } else { c.fg2 });
                                 if b.clicked() {
@@ -499,24 +520,44 @@ impl App {
                         let branch_left = location_x + cols[1] + cols[2];
                         let branch_area = Rect::from_min_max(pos2(branch_left, row.top()), row.right_bottom());
                         let branch_painter = ui.painter().with_clip_rect(branch_area);
+                        let status_y = row.top() + 14.0;
+                        let checked = read.as_ref().map(|entry| format!("Checked {}", entry.time));
+                        let detail = match (job.as_deref(), checked.as_deref()) {
+                            (Some(job), _) => job.to_owned(),
+                            (None, _) if read.as_ref().is_none_or(|entry| entry.generation != current) => "Checking…".into(),
+                            (None, Some(_)) => checked.clone().unwrap_or_default(),
+                            _ => "Checking…".into(),
+                        };
+                        let detail_width = (branch_area.width() - 8.0).max(0.0);
+                        let line = widgets::fit(ui, &detail, FontId::proportional(10.5), c.fg3, detail_width);
+                        let line_rect = Rect::from_min_size(pos2(row.right() - 8.0 - line.size().x, row.bottom() - 14.0), line.size());
+                        branch_painter.galley(line_rect.min, line, if job.is_some() { c.link } else { c.fg3 });
+                        let tip = read.as_ref().and_then(|entry| entry.summary.unavailable.as_deref())
+                            .or(checked.as_deref()).unwrap_or(&detail);
+                        ui.interact(line_rect, ui.scope_id().with(("readiness", title, path)), Sense::hover()).tip(tip);
                         match sum {
                             Some(s) if !s.exists => {
-                                let message = widgets::fit(ui, "Repo is unreachable and may have been deleted", FontId::proportional(11.5), REMOVED, x - branch_left);
-                                branch_painter.galley(pos2(x - message.size().x, row.center().y - message.size().y / 2.0), message, REMOVED);
+                                let error = s.unavailable.as_deref().unwrap_or("The repository is unavailable.");
+                                let message = widgets::fit(ui, error, FontId::proportional(11.5), REMOVED, (x - branch_left).max(0.0));
+                                let problem = Rect::from_min_size(pos2(x - message.size().x, status_y - message.size().y / 2.0), message.size());
+                                branch_painter.galley(problem.min, message, REMOVED);
+                                ui.interact(problem, ui.scope_id().with(("open_problem", title, path)), Sense::hover()).tip(error);
                             }
                             Some(s) => {
-                                let changes = if s.changes > 0 { format!("{} change{}", s.changes, if s.changes == 1 { "" } else { "s" }) } else { "clean".into() };
-                                let r = branch_painter.text(pos2(x, row.center().y), egui::Align2::RIGHT_CENTER, changes, FontId::proportional(11.5), if s.changes > 0 { WARN } else { c.fg3 });
+                                let changes = if s.conflicted { "Conflicts".into() } else if s.changes > 0 {
+                                    format!("{} change{}", s.changes, if s.changes == 1 { "" } else { "s" })
+                                } else { "Clean".into() };
+                                let r = branch_painter.text(pos2(x, status_y), egui::Align2::RIGHT_CENTER, changes, FontId::proportional(11.5), if s.changes > 0 { WARN } else { c.fg3 });
                                 x = r.left() - 8.0;
                                 if s.ahead > 0 || s.behind > 0 {
-                                    let r = branch_painter.text(pos2(x, row.center().y), egui::Align2::RIGHT_CENTER, format!("↑{} ↓{}", s.ahead, s.behind), FontId::proportional(11.5), c.fg2);
+                                    let r = branch_painter.text(pos2(x, status_y), egui::Align2::RIGHT_CENTER, format!("↑{} ↓{}", s.ahead, s.behind), FontId::proportional(11.5), c.fg2);
                                     x = r.left() - 8.0;
                                 }
                                 if let Some(b) = &s.branch
                                     && x - branch_left > 24.0
                                 {
                                     let g = widgets::fit(ui, b, FontId::proportional(11.5), c.white(0.85), x - branch_left - 12.0);
-                                    let br = Rect::from_min_size(pos2(x - g.size().x - 12.0, row.center().y - 9.0), vec2(g.size().x + 12.0, 18.0));
+                                    let br = Rect::from_min_size(pos2(x - g.size().x - 12.0, status_y - 9.0), vec2(g.size().x + 12.0, 18.0));
                                     branch_painter.rect_filled(br, CornerRadius::same(3), c.white(0.08));
                                     branch_painter.galley(pos2(br.left() + 6.0, br.center().y - g.size().y / 2.0), g, c.white(0.85));
                                     ui.interact(br, ui.scope_id().with(("branch", title, path)), Sense::hover()).tip(b);
@@ -528,6 +569,9 @@ impl App {
                     ui.add_space(8.0);
                 }
             });
+            let visible = groups.iter().filter(|(title, _)| !collapsed.contains(title)).flat_map(|(_, paths)| paths)
+                .filter(|path| q.is_empty() || path.to_lowercase().contains(&q));
+            App::check_repository_rows(&reads, &app.ctx, visible);
             if let Some(p) = toggle_fav {
                 let mut fav: Vec<String> = app.settings.get("favorites").unwrap_or_default();
                 if let Some(i) = fav.iter().position(|f| super::same_folder(f, &p)) {
@@ -546,15 +590,39 @@ impl App {
                 app.open_repo_checked(&p);
             }
             if let Some((paths, pull)) = run {
-                app.run_all(paths, pull, asked.clone());
+                app.run_all(paths, pull, reads.clone());
             }
             close
         };
         self.dialog = Some(Dialog::new("Repository Management", Body::Custom(Box::new(draw))).width(760.0).no_cancel());
     }
 
+    fn check_repository_rows<'a>(reads: &Arc<Mutex<RepositoryReads>>, ctx: &egui::Context, paths: impl Iterator<Item = &'a String>) {
+        let (generation, pending) = {
+            let mut reads = reads.lock().unwrap_or_else(|error| error.into_inner());
+            if reads.running { return }
+            let pending: Vec<_> = paths.filter(|path| reads.requested.insert((*path).clone())).cloned().collect();
+            if pending.is_empty() { return }
+            reads.running = true;
+            (reads.generation, pending)
+        };
+        let reads = reads.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for path in pending {
+                let summary = gitcraft_core::extras::repo_summary(Path::new(&path));
+                let mut reads = reads.lock().unwrap_or_else(|error| error.into_inner());
+                if reads.generation != generation { break }
+                reads.rows.insert(path, CheckedRepository { summary, time: chrono::Local::now().format("%H:%M:%S").to_string(), generation });
+                ctx.request_repaint();
+            }
+            reads.lock().unwrap_or_else(|error| error.into_inner()).running = false;
+            ctx.request_repaint();
+        });
+    }
+
     /// Fetch or pull several repositories, three at a time, with progress in the status bar.
-    fn run_all(&mut self, paths: Vec<String>, pull: bool, refresh: Arc<Mutex<HashSet<String>>>) {
+    fn run_all(&mut self, paths: Vec<String>, pull: bool, refresh: Arc<Mutex<RepositoryReads>>) {
         if paths.is_empty() {
             return self.toast(false, if pull { "No repositories to pull" } else { "No repositories to fetch" });
         }
@@ -625,7 +693,7 @@ impl App {
                     app.bulk_message = None;
                     app.update_busy();
                 }
-                refresh.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                refresh.lock().unwrap_or_else(|e| e.into_inner()).refresh();
                 let what = if pull { "Pulled" } else { "Fetched" };
                 app.toast(failed == 0, format!("{what} {} of {total} repositories{}", total - failed, if failed > 0 { format!("; {failed} failed") } else { String::new() }));
                 app.reload_all();
