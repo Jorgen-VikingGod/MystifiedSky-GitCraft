@@ -18,6 +18,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - A branch's context menu opens a comparison with its upstream, showing both commit IDs and the remote's latest fetch status.
 - Repository Management can scan a folder, group linked worktrees, and show the repositories it found before adding your selection to Favorites.
 - Import a local editor workspace into GitCraft. The preview resolves relative folders and identifies missing, non-Git, and duplicate entries before saving your chosen repositories.
+- Choose which files to stash from the working changes panel, and see what will be included before making a commit.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

@@ -1109,7 +1109,8 @@ impl App {
                 if result.ok && matches!(*action, Action::Pull { .. } | Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. }) {
                     self.update_submodules_after(tab);
                 }
-                if let Action::Stash { message } = &*action
+                if let Action::Stash { message } | Action::StashTracked { message } |
+                    Action::StashKeepIndex { message } | Action::StashUntracked { message } = &*action
                     && result.ok
                     && let Some(r) = self.repo_mut(tab)
                     && r.work.stash_message == *message
