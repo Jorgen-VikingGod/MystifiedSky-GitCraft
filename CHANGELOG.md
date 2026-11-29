@@ -90,6 +90,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - Working Changes marks files that have both staged and unstaged edits. After staging or unstaging lines, the diff stays on the same file and moves to the nearest remaining hunk.
 - Branch cleanup shows why the default branch and branches checked out in worktrees are excluded. Changing the filters clears selections for branches that are no longer visible.
+- Launchpad groups pull requests by available review and check status, keeps loaded rows visible during refresh, and filters by provider, workspace, role, or search with label matching. Pull requests open in GitCraft when an open repository matches, with a browser fallback.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
