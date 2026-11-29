@@ -146,7 +146,7 @@ pub fn config_get(dir: Option<&Path>, scope: &str, keys: &[String]) -> HashMap<S
     keys.iter().map(|key| {
         let lower=key.to_lowercase();
         let mut value=values.get(&lower).cloned().unwrap_or_default();
-        if matches!(lower.as_str(), "commit.gpgsign" | "tag.gpgsign") {
+        if matches!(lower.as_str(), "commit.gpgsign" | "tag.gpgsign" | "tag.forcesignannotated") {
             let enabled=match value.to_ascii_lowercase().as_str() {
                 "true" | "yes" | "on" => true,
                 "" | "false" | "no" | "off" => false,
