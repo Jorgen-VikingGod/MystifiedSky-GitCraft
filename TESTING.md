@@ -130,6 +130,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### General checks
 
+- In UI Customization, pick Dark, Light and both High Contrast themes in the preview. Verify that the sample colors switch independently of the main window's Theme setting. Narrow the window and verify the selected row and warning wrap without clipping.
+
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 
 - Edit a tracked file with CRLF line endings and repeated identifiers. Fold a function, find text inside it, edit repeated selections, and undo once. Switch among File, Inline, and Split views, then save and check that the file contains only the intended edits.
