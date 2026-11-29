@@ -45,6 +45,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Preview selection, warning and destructive-action colors in dark, light and high-contrast themes from UI Customization.
 - Choose which Git job, hosting and update notices appear in the notification inbox. Follow an error to Activity Log, Launchpad or the update check.
 - Review the source, merge targets, tag and source-branch deletion before finishing Gitflow work. A resumed release shows the existing tag it will reuse.
+- Save named instructions for each AI feature, preview a commit message’s request locally, and choose whether to review the suggestion before replacing the draft.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

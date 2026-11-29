@@ -106,6 +106,7 @@ pub const COMMANDS: &[Command] = &[
     c("repo:redo", "Redo", R, &["Ctrl+Y", "Ctrl+Shift+Z"], true),
     words(inputs(c("repo:focusCommit", "Focus commit message", R, &["Ctrl+Shift+M"], true)), "view working directory changes wip"),
     c("repo:searchCommits", "Search Commits", R, &["Ctrl+F"], true),
+    c("repo:reviewCommitAi", "Review Commit AI Context", R, &[], true),
     words(picker(c("repo:history", "History", R, &["Ctrl+Shift+H"], true), Picker::History), "file history"),
     picker(c("repo:blame", "Blame", R, &[], true), Picker::Blame),
     c("repo:openInEditor", "Open Repo in VS Code", R, &["Ctrl+Shift+E"], true),
@@ -350,6 +351,7 @@ impl App {
             "repo:redo" => self.act(tab, Action::Redo),
             "repo:focusCommit" => self.focus_commit_summary(tab),
             "repo:searchCommits" => self.open_search(tab),
+            "repo:reviewCommitAi" => self.preview_commit_ai_context(tab),
             "repo:goToHead" => {
                 if let Some(r) = self.repo_mut(tab)
                     && let Some(view) = &r.view
