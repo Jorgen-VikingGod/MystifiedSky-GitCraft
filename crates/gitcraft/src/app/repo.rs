@@ -145,7 +145,8 @@ pub struct TabUi {
     /// Scroll the graph so the selection shows.
     pub reveal: bool,
     pub reveal_more: bool,
-    pub(super) working_return: Option<HistorySelection>,
+    pub(super) working_return: Option<(HistorySelection, Option<HistorySelection>)>,
+    pub(super) comparison_return: Option<HistorySelection>,
 }
 
 impl TabUi {
@@ -156,6 +157,7 @@ impl TabUi {
     /// Show a commit (or the working changes) in the right panel, closing whatever the centre showed.
     pub fn select(&mut self, sel: Selection) {
         self.working_return = None;
+        self.comparison_return = None;
         self.selection = Some(sel);
         self.diff = None;
         self.commit_tree_preview = None;
@@ -168,15 +170,7 @@ impl TabUi {
     }
 
     pub(super) fn show_working_changes(&mut self) {
-        let previous = HistorySelection {
-            selection: self.selection.take(),
-            multi: std::mem::take(&mut self.multi),
-            diff: self.diff.take(),
-            commit_tree_preview: self.commit_tree_preview.take(),
-            compare_workdir: self.compare_workdir.take(),
-            comparison_order: self.comparison_order.take(),
-            history: self.history.take(),
-        };
+        let previous = (self.take_history_selection(), self.comparison_return.take());
         self.select(Selection::Wip);
         self.working_return = Some(previous);
         self.conflict = None;
@@ -184,12 +178,70 @@ impl TabUi {
         self.issue = None;
     }
 
+    fn take_history_selection(&mut self) -> HistorySelection {
+        HistorySelection {
+            selection: self.selection.take(),
+            multi: std::mem::take(&mut self.multi),
+            diff: self.diff.take(),
+            commit_tree_preview: self.commit_tree_preview.take(),
+            compare_workdir: self.compare_workdir.take(),
+            comparison_order: self.comparison_order.take(),
+            history: self.history.take(),
+        }
+    }
+
+    pub(super) fn set_graph_selection(&mut self, selection: Selection, commits: Vec<String>) {
+        if commits.len() < 2 {
+            self.comparison_return = None;
+            self.set_comparison(selection, Vec::new(), None);
+            return;
+        }
+        if self.comparison_return.is_none() {
+            self.comparison_return = Some(self.take_history_selection());
+        }
+        self.set_comparison(selection, commits, None);
+    }
+
+    pub(super) fn compare_with_workdir(&mut self, sha: String) {
+        if self.comparison_return.is_none() {
+            self.comparison_return = Some(self.take_history_selection());
+        }
+        self.set_comparison(Selection::Commit(sha.clone()), Vec::new(), Some(sha));
+    }
+
+    fn set_comparison(&mut self, selection: Selection, multi: Vec<String>, workdir: Option<String>) {
+        self.selection = Some(selection);
+        self.multi = multi;
+        self.compare_workdir = workdir;
+        self.comparison_order = None;
+        self.commit_tree_preview = None;
+        self.diff = None;
+        self.history = None;
+    }
+
+    pub(super) fn close_comparison(&mut self) -> bool {
+        if self.compare_workdir.is_none() && self.multi.len() < 2 {
+            return false;
+        }
+        if let Some(previous) = self.comparison_return.take() {
+            self.restore_history_selection(previous);
+        } else {
+            self.set_comparison(self.selection(), Vec::new(), None);
+        }
+        true
+    }
+
     pub(super) fn can_return_from_working_changes(&self) -> bool {
         self.working_return.is_some()
     }
 
     pub(super) fn return_from_working_changes(&mut self) {
-        let Some(previous) = self.working_return.take() else { return };
+        let Some((previous, comparison)) = self.working_return.take() else { return };
+        self.comparison_return = comparison;
+        self.restore_history_selection(previous);
+    }
+
+    fn restore_history_selection(&mut self, previous: HistorySelection) {
         self.selection = previous.selection;
         self.multi = previous.multi;
         self.diff = previous.diff;
@@ -218,6 +270,33 @@ impl TabUi {
             target.source = DiffSource::Range(to.into(), from.into());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn closing_comparison_restores_its_original_selection() {
+    let diff = DiffTarget {
+        source: DiffSource::Commit("first".into()),
+        file: "before.txt".into(), untracked: false, parent: None,
+    };
+    let mut ui = TabUi {
+        selection: Some(Selection::Commit("first".into())),
+        diff: Some(diff.clone()),
+        ..Default::default()
+    };
+    ui.set_graph_selection(Selection::Commit("second".into()), vec!["first".into(), "second".into()]);
+    ui.swap_comparison("first", "second", &[]);
+    ui.set_graph_selection(Selection::Commit("third".into()), vec!["first".into(), "third".into()]);
+    ui.show_working_changes();
+    ui.return_from_working_changes();
+    assert!(ui.close_comparison());
+    assert_eq!(ui.selection(), Selection::Commit("first".into()));
+    assert_eq!(ui.diff, Some(diff.clone()));
+    ui.compare_with_workdir("elsewhere".into());
+    assert!(ui.close_comparison());
+    assert_eq!(ui.selection(), Selection::Commit("first".into()));
+    assert_eq!(ui.diff, Some(diff));
+    assert!(!ui.close_comparison());
 }
 
 #[cfg(test)]

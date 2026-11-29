@@ -470,8 +470,11 @@ fn keyboard(r: &mut RepoTab, ctx: &egui::Context) {
         (k(egui::Key::J) || k(egui::Key::ArrowDown), k(egui::Key::K) || k(egui::Key::ArrowUp), k(egui::Key::Home), k(egui::Key::End), i.modifiers.shift, k(egui::Key::Escape))
     });
     let row_sel = |row: usize| if row < off { Selection::Wip } else { Selection::Commit(commits[row - off].sha.clone()) };
-    let next = if esc && (!r.ui.multi.is_empty() || matches!(r.ui.selection(), Selection::Commit(_))) {
-        r.ui.multi.clear();
+    if esc && r.ui.close_comparison() {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        return;
+    }
+    let next = if esc && matches!(r.ui.selection(), Selection::Commit(_)) {
         Some(Selection::Wip)
     } else if home {
         Some(row_sel(0))
@@ -1577,18 +1580,11 @@ impl App {
                         base.push(sha.clone());
                     }
                     let last = base.last().cloned().unwrap_or(sha);
-                    r.ui.multi = if base.len() > 1 { base } else { Vec::new() };
-                    r.ui.selection = Some(Selection::Commit(last));
-                    r.ui.diff = None;
-                    r.ui.compare_workdir = None;
-                    r.ui.history = None;
+                    r.ui.set_graph_selection(Selection::Commit(last), base);
                 } else if mods.shift && let Some(a) = cur.and_then(|c| r.index.get(&c).copied()) {
                     let (lo, hi) = (a.min(d - off), a.max(d - off));
                     let picked: Vec<String> = v.data.commits[lo..=hi].iter().map(|c| c.sha.clone()).collect();
-                    r.ui.multi = if picked.len() > 1 { picked } else { Vec::new() };
-                    r.ui.diff = None;
-                    r.ui.compare_workdir = None;
-                    r.ui.history = None;
+                    r.ui.set_graph_selection(Selection::Commit(v.data.commits[a].sha.clone()), picked);
                 } else {
                     r.ui.select(Selection::Commit(sha));
                     r.ui.reveal = false;

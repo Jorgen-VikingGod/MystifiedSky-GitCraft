@@ -1589,7 +1589,7 @@ impl App {
         let mut close = false;
         Self::panel_header(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !combined && widgets::icon_button(ui, Icon::X, 15.0, "Close (Esc)").clicked() {
+                if widgets::icon_button(ui, Icon::X, 15.0, "Close comparison (Esc)").clicked() {
                     close = true;
                 }
                 if let Some(base) = recompose {
@@ -1660,9 +1660,7 @@ impl App {
             r.ui.diff = Some(DiffTarget { source: DiffSource::Range(from.to_owned(), to.to_owned()), file: fc.path, untracked: false, parent: None });
         }
         if close {
-            r.ui.multi.clear();
-            r.ui.compare_workdir = None;
-            r.ui.diff = None;
+            r.ui.close_comparison();
         }
     }
 
@@ -1735,7 +1733,7 @@ impl App {
             }
         });
         if clear {
-            r.ui.multi.clear();
+            r.ui.close_comparison();
         }
     }
 }
