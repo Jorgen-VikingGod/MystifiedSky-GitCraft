@@ -194,7 +194,13 @@ impl App {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pill).layout(egui::Layout::left_to_right(egui::Align::Center)));
             self.merged_pill(&mut child, tab, Some(head), None, later);
         }
-        let branch_tip = head.map_or_else(|| bname.clone(), |branch| format!("{bname}\n{}", super::graph::tracking_description(branch)));
+        let branch_tip = head.map_or_else(|| bname.clone(), |branch| {
+            let mut tip = format!("{bname}\n{}", super::graph::tracking_description(branch));
+            if let Some(r) = r && let Some(v) = v {
+                tip.push_str(&super::graph::fetch_note(branch, v, &r.fetch_history));
+            }
+            tip
+        });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, v.is_some(), &branch_tip));
         let resp = resp.tip(branch_tip);
         if let Some(v) = v {
@@ -269,9 +275,11 @@ impl App {
         }
         x += 52.0;
         let pull_tip = locale.text(if detached && pull_mode != "fetch" { "Pull is not available when in a detached HEAD state" } else { PULL_LABELS.iter().find(|(m, _)| *m == pull_mode).map_or("Pull", |(_, l)| l) });
+        let pull_tip = r.filter(|r| r.view.as_ref().is_some_and(|v| !v.data.remotes.is_empty()))
+            .map_or_else(|| pull_tip.to_owned(), |r| format!("{pull_tip}\n{}", r.fetch_history.describe(None)));
         let pulling = matches!(spin, Some("pull" | "fetch"));
         let pull_label = locale.text(if spin == Some("fetch") { "Fetch" } else { "Pull" });
-        if tb(ui, slot(x, 52.0), Icon::ArrowDownToLine, pull_label, labels, pull_tip, !busy && v.is_some() && (!detached || pull_mode == "fetch"), head.map_or(0, |h| h.behind), pulling).clicked() {
+        if tb(ui, slot(x, 52.0), Icon::ArrowDownToLine, pull_label, labels, &pull_tip, !busy && v.is_some() && (!detached || pull_mode == "fetch"), head.map_or(0, |h| h.behind), pulling).clicked() {
             let mode = pull_mode.clone();
             later.push(Box::new(move |app| app.act(tab, if mode == "fetch" { Action::Fetch } else { Action::Pull { mode, autostash: None } })));
         }
@@ -387,6 +395,7 @@ impl App {
             item("Git LFS: enable for this repository", ctxmenu::act(tab, Action::LfsInstall)),
             item("Git LFS: track a pattern...", move |app| app.lfs_track_prompt(tab)),
             item("Git LFS: pull LFS files", ctxmenu::act(tab, Action::LfsPull)),
+            item("Git LFS: review cache cleanup...", move |app| app.review_lfs_cache(tab)),
         ]
     }
 

@@ -29,6 +29,24 @@ const REF_MARGIN: f32 = (m::REF_ZONE_MARGIN_LEFT + m::LEFT_PANEL_TO_GRAPH_GAP) a
 const SUMMARY_MARGIN: f32 = m::INLINE_SUMMARY_MARGIN_LEFT as f32;
 const MIN_ALPHA: f32 = m::NODE_MIN_ALPHA_PERCENT as f32 / 100.0;
 
+const SEARCH_PAGE_BUDGET: u8 = 3;
+
+#[derive(Clone)]
+pub(super) struct SearchAdvance {
+    loaded: usize,
+    remaining: u8,
+}
+
+fn search_match(matches: &[usize], current: Option<usize>, forward: bool, more: bool) -> Option<usize> {
+    if forward {
+        matches.iter().copied().find(|&index| current.is_none_or(|cursor| index > cursor))
+            .or_else(|| if more { None } else { matches.first().copied() })
+    } else {
+        matches.iter().rev().copied().find(|&index| current.is_none_or(|cursor| index < cursor))
+            .or_else(|| matches.last().copied())
+    }
+}
+
 /// Keeps a commit node inside the visible graph column when the column hides its lane.
 fn node_center(x: f32, left: f32, right: f32) -> f32 {
     let low = left + NODE / 2.0 + 2.0;
@@ -297,6 +315,43 @@ impl Default for Columns {
     }
 }
 
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+struct GraphPresentation {
+    columns: Columns,
+    widths: HashMap<String, f32>,
+    smart: bool,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct RepositoryGraphLayouts {
+    active: Option<GraphPresentation>,
+    named: std::collections::BTreeMap<String, GraphPresentation>,
+}
+
+fn graph_layout_key(path: &str) -> String {
+    format!("graphLayout:{path}")
+}
+
+impl GraphPresentation {
+    fn profile(settings: &crate::settings::Store) -> Self {
+        Self {
+            columns: settings.get("columns").unwrap_or_default(),
+            widths: settings.get("graphColumnWidths").unwrap_or_default(),
+            smart: settings.flag("smartBranches", false),
+        }
+    }
+}
+
+pub(super) fn smart_branches(settings: &crate::settings::Store, path: &str) -> bool {
+    branch_visibility_override(settings, path).unwrap_or_else(|| settings.flag("smartBranches", false))
+}
+
+pub(super) fn branch_visibility_override(settings: &crate::settings::Store, path: &str) -> Option<bool> {
+    settings.get::<RepositoryGraphLayouts>(&graph_layout_key(path))
+        .and_then(|layouts| layouts.active)
+        .map(|layout| layout.smart)
+}
+
 /// Branch and tag labels per commit, the checked-out branch first, then local, remote, tags.
 pub fn refs_by_commit<'a>(refs: &'a [GitRef], head: Option<&str>, hidden: &[String]) -> HashMap<&'a str, Vec<&'a GitRef>> {
     let mut out: HashMap<&str, Vec<&GitRef>> = HashMap::new();
@@ -470,8 +525,14 @@ fn keyboard(r: &mut RepoTab, ctx: &egui::Context) {
         (k(egui::Key::J) || k(egui::Key::ArrowDown), k(egui::Key::K) || k(egui::Key::ArrowUp), k(egui::Key::Home), k(egui::Key::End), i.modifiers.shift, k(egui::Key::Escape))
     });
     let row_sel = |row: usize| if row < off { Selection::Wip } else { Selection::Commit(commits[row - off].sha.clone()) };
-    let next = if esc && (!r.ui.multi.is_empty() || matches!(r.ui.selection(), Selection::Commit(_))) {
-        r.ui.multi.clear();
+    if esc && r.ui.search_open {
+        return;
+    }
+    if esc && r.ui.close_comparison() {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        return;
+    }
+    let next = if esc && matches!(r.ui.selection(), Selection::Commit(_)) {
         Some(Selection::Wip)
     } else if home {
         Some(row_sel(0))
@@ -552,6 +613,59 @@ fn dashed_circle(painter: &egui::Painter, c: Pos2, r: f32, stroke: Stroke) {
 }
 
 impl App {
+    fn change_graph_presentation(&mut self, path: &str, edit: impl FnOnce(&mut GraphPresentation)) {
+        let key = graph_layout_key(path);
+        let mut layouts: RepositoryGraphLayouts = self.settings.get(&key).unwrap_or_default();
+        if let Some(active) = &mut layouts.active {
+            edit(active);
+            self.settings.set(&key, layouts);
+        } else {
+            let mut presentation = GraphPresentation::profile(&self.settings);
+            edit(&mut presentation);
+            self.settings.set("columns", presentation.columns);
+            self.settings.set("graphColumnWidths", presentation.widths);
+        }
+    }
+
+    fn choose_graph_preset(&mut self, tab: u64, name: Option<&str>) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let key = graph_layout_key(&path);
+        let mut layouts: RepositoryGraphLayouts = self.settings.get(&key).unwrap_or_default();
+        let before = smart_branches(&self.settings, &path);
+        layouts.active = match name {
+            Some(name) => {
+                let Some(layout) = layouts.named.get(name) else { return };
+                Some(layout.clone())
+            }
+            None => None,
+        };
+        self.settings.set(&key, layouts);
+        if smart_branches(&self.settings, &path) != before {
+            self.load_repo(tab);
+        }
+    }
+
+    fn save_graph_preset(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        self.dialog = Some(super::dialogs::Dialog::prompt(
+            "Save graph preset", "Preset name", "", "Save Preset",
+            move |app, values| {
+                let key = graph_layout_key(&path);
+                let mut layouts: RepositoryGraphLayouts = app.settings.get(&key).unwrap_or_default();
+                let input = values.text("value");
+                let name = input.trim();
+                if layouts.named.keys().any(|existing| existing.eq_ignore_ascii_case(name)) {
+                    app.toast(false, "A graph preset already uses that name.");
+                    return;
+                }
+                let current = layouts.active.clone().unwrap_or_else(|| GraphPresentation::profile(&app.settings));
+                layouts.named.insert(name.to_owned(), current.clone());
+                layouts.active = Some(current);
+                app.settings.set(&key, layouts);
+            },
+        ).checked(|values| values.text("value").trim().is_empty().then(String::new)));
+    }
+
     pub(crate) fn graph_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, later: &mut Vec<Later>) {
         let ctx = ui.ctx().clone();
         keyboard(r, &ctx);
@@ -567,7 +681,10 @@ impl App {
             open_prs.and_then(|prs| prs.for_ref(v, reference).or_else(|| paired.and_then(|r| prs.for_ref(v, r))))
         };
         let path = v.path.clone();
-        let cols: Columns = self.settings.get("columns").unwrap_or_default();
+        let layout_path = r.path.clone();
+        let layouts: RepositoryGraphLayouts = self.settings.get(&graph_layout_key(&layout_path)).unwrap_or_default();
+        let presentation = layouts.active.clone().unwrap_or_else(|| GraphPresentation::profile(&self.settings));
+        let cols = presentation.columns;
         let show_worktree_wip = self.settings.flag("worktreeWipInGraph", true) && v.data.worktrees.len() > 1;
         // The branch being dragged follows the pointer.
         if let Some(dragged) = egui::DragAndDrop::payload::<GitRef>(ui.ctx())
@@ -579,7 +696,7 @@ impl App {
             layer.rect_filled(r, CornerRadius::same(3), ACCENT.gamma_multiply(0.85));
             layer.galley(r.min + vec2(7.0, 3.0), g, c.white(1.0));
         }
-        let widths: HashMap<String, f32> = self.settings.get("graphColumnWidths").unwrap_or_default();
+        let widths = &presentation.widths;
         let lazy = self.settings.flag("lazyLoad", true);
         let ghost_on = self.settings.flag("ghostRefs", true);
         let highlight_hover = self.settings.flag("highlightRowsOnHover", true);
@@ -618,7 +735,7 @@ impl App {
 
         // ---- Header row (and the bars under it) ----
         let pane_w = ui.available_width();
-        let lay = layout(&cols, &widths, v.graph.width.saturating_add(lanes.extra()), pane_w - 12.0);
+        let lay = layout(&cols, widths, v.graph.width.saturating_add(lanes.extra()), pane_w - 12.0);
         let scroll_id = ui.scope_id().with(("graph_scroll", tab));
         let scroll_x = ui.data(|d| d.get_temp::<f32>(scroll_id.with("x"))).unwrap_or(0.0);
         let (head_rect, _) = ui.allocate_exact_size(vec2(pane_w, HEADER), Sense::hover());
@@ -707,30 +824,62 @@ impl App {
         egui::Popup::menu(&gear_resp).show(|ui| {
             let mut entries = vec![Entry::Heading("Columns".into())];
             for (key, label, on) in [("refs", "Branch / Tag", cols.refs), ("graph", "Graph", cols.graph), ("description", "Commit Description", cols.description), ("author", "Author", cols.author), ("date", "Commit Date / Time", cols.date), ("sha", "Sha", cols.sha), ("changes", "Changes", cols.changes)] {
+                let path = layout_path.clone();
                 entries.push(item(format!("{}{label}", if on { "✓ " } else { "   " }), move |app| {
-                    let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
-                    match key {
-                        "refs" => cols.refs = !on,
-                        "graph" => cols.graph = !on,
-                        "description" => cols.description = !on,
-                        "author" => cols.author = !on,
-                        "date" => cols.date = !on,
-                        "sha" => cols.sha = !on,
-                        _ => cols.changes = !on,
-                    }
-                    app.settings.set("columns", cols);
+                    app.change_graph_presentation(&path, |layout| {
+                        match key {
+                            "refs" => layout.columns.refs = !on,
+                            "graph" => layout.columns.graph = !on,
+                            "description" => layout.columns.description = !on,
+                            "author" => layout.columns.author = !on,
+                            "date" => layout.columns.date = !on,
+                            "sha" => layout.columns.sha = !on,
+                            _ => layout.columns.changes = !on,
+                        }
+                    });
                 }));
             }
             entries.push(Entry::Separator);
-            entries.push(item("Reset column widths", |app| app.settings.set("graphColumnWidths", serde_json::json!({}))));
-            entries.push(item("Reset columns to default layout", |app| {
-                app.settings.set("columns", Columns::default());
-                app.settings.set("graphColumnWidths", serde_json::json!({}));
-            }));
-            entries.push(item("Reset columns to compact layout", |app| {
-                app.settings.set("columns", Columns { description: false, ..Columns::default() });
-                app.settings.set("graphColumnWidths", serde_json::json!({}));
-            }));
+            for (label, columns) in [
+                ("Reset column widths", None),
+                ("Reset columns to default layout", Some(Columns::default())),
+                ("Reset columns to compact layout", Some(Columns { description: false, ..Columns::default() })),
+            ] {
+                let path = layout_path.clone();
+                entries.push(item(label, move |app| app.change_graph_presentation(&path, |layout| {
+                    if let Some(columns) = columns {
+                        layout.columns = columns;
+                    }
+                    layout.widths.clear();
+                })));
+            }
+            let mut presets = Vec::new();
+            if layouts.active.is_none() {
+                let path = layout_path.clone();
+                presets.push(item("Customize this repository", move |app| {
+                    let key = graph_layout_key(&path);
+                    let mut layouts: RepositoryGraphLayouts = app.settings.get(&key).unwrap_or_default();
+                    layouts.active = Some(GraphPresentation::profile(&app.settings));
+                    app.settings.set(&key, layouts);
+                }));
+            } else {
+                let path = layout_path.clone();
+                presets.push(item(if presentation.smart { "✓ Smart Branch Visibility" } else { "Smart Branch Visibility" }, move |app| {
+                    app.change_graph_presentation(&path, |layout| layout.smart = !layout.smart);
+                    app.load_repo(tab);
+                }));
+            }
+            presets.push(item("Save current layout…", move |app| app.save_graph_preset(tab)));
+            for (name, preset) in &layouts.named {
+                let label = if layouts.active.as_ref() == Some(preset) { format!("✓ {name}") } else { name.clone() };
+                let name = name.clone();
+                presets.push(item(label, move |app| app.choose_graph_preset(tab, Some(&name))));
+            }
+            if layouts.active.is_some() {
+                presets.push(Entry::Separator);
+                presets.push(item("Use profile defaults", move |app| app.choose_graph_preset(tab, None)));
+            }
+            entries.push(ctxmenu::sub("Repository graph presets", presets));
             entries.push(Entry::Separator);
             entries.push(item(format!("{}Lazy Load Commits in Graph", if lazy { "✓ " } else { "   " }), move |app| app.settings.set("lazyLoad", !lazy)));
             ctxmenu::show(ui, entries, later);
@@ -741,11 +890,10 @@ impl App {
             let desc_resp = ui.interact(desc, ui.scope_id().with("desc_toggle"), Sense::click()).tip("Show commit description in graph");
             icons::paint(ui, desc, Icon::MessageSquare, 13.0, if cols.description || desc_resp.hovered() { c.white(1.0) } else { c.white(0.5) });
             if desc_resp.clicked() {
-                later.push(Box::new(move |app| {
-                    let mut cols: Columns = app.settings.get("columns").unwrap_or_default();
-                    cols.description = !cols.description;
-                    app.settings.set("columns", cols);
-                }));
+                let path = layout_path.clone();
+                later.push(Box::new(move |app| app.change_graph_presentation(&path, |layout| {
+                    layout.columns.description = !layout.columns.description;
+                })));
             }
         }
         let hidden_refs: Vec<&GitRef> = v.data.refs.iter().filter(|r| hidden.contains(&r.full)).collect();
@@ -796,8 +944,9 @@ impl App {
                 Col::Sha => 60.0,
                 Col::Changes => 80.0,
             };
-            later.push(Box::new(move |app| {
-                let mut w: HashMap<String, f32> = app.settings.get("graphColumnWidths").unwrap_or_default();
+            let path = layout_path;
+            later.push(Box::new(move |app| app.change_graph_presentation(&path, |layout| {
+                let w = &mut layout.widths;
                 match value {
                     None => {
                         w.remove(col.key());
@@ -814,20 +963,19 @@ impl App {
                         w.insert(col.key().into(), value.clamp(min, if col == Col::Message { 10000.0 } else { 1600.0_f32.max(min) }).round());
                     }
                 }
-                app.settings.set("graphColumnWidths", w);
-            }));
+            })));
         }
         let _ = msg_left;
 
         // ---- Search, filters, solo, bisect and operation bars ----
-        if r.ui.search_open {
-            self.search_bar(ui, tab, r, v, &matches, later);
-        }
+        let restore_search_offset = if r.ui.search_open {
+            r.ui.capture_search_origin(r.graph_offset);
+            self.search_bar(ui, tab, r, v, &matches, later)
+        } else {
+            None
+        };
         if let Some(f) = &r.ui.history_filter {
             bar(ui, 28.0, c.panel, |ui| {
-                let parts: Vec<&str> = [f.author.as_deref(), f.path.as_deref(), f.text.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect();
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(format!("Filtered history · {}", parts.join(" · "))).size(12.0).color(c.fg2));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(12.0);
                     if widgets::link(ui, "Clear filters", 12.0).clicked() {
@@ -836,6 +984,20 @@ impl App {
                     if widgets::link(ui, "Edit", 12.0).clicked() {
                         later.push(Box::new(move |app| app.edit_history_filter(tab)));
                     }
+                    let authors = f.author.as_deref().unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
+                    let dates = match (f.from_date.as_deref().filter(|date| !date.is_empty()), f.through_date.as_deref().filter(|date| !date.is_empty())) {
+                        (Some(from), Some(through)) => format!("Committer dates {from} through {through} UTC"),
+                        (Some(from), None) => format!("Committer date from {from} UTC"),
+                        (None, Some(through)) => format!("Committer date through {through} UTC"),
+                        (None, None) => String::new(),
+                    };
+                    let detail = [&authors, &dates, f.path.as_deref().unwrap_or_default(), f.text.as_deref().unwrap_or_default()]
+                        .into_iter().filter(|value| !value.is_empty()).collect::<Vec<_>>().join(" · ");
+                    let label = if detail.is_empty() { "Filtered history".to_owned() } else { format!("Filtered history · {detail}") };
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        ui.add(egui::Label::new(egui::RichText::new(&label).size(12.0).color(c.fg2)).truncate()).on_hover_text(label);
+                    });
                 });
             });
         }
@@ -918,6 +1080,9 @@ impl App {
         let multi: HashSet<&str> = r.ui.multi.iter().map(String::as_str).collect();
         let content_w = lay.content();
         let mut scroll = egui::ScrollArea::both().id_salt(("graph", tab)).auto_shrink([false, false]).content_margin(0);
+        if let Some(offset) = restore_search_offset {
+            scroll = scroll.scroll_offset(offset);
+        }
         let view_h = ui.available_height();
         if r.ui.reveal {
             if selected_idx.is_none() && r.ui.reveal_more && v.data.has_more && r.page_error.is_none() {
@@ -1132,7 +1297,7 @@ impl App {
                             }
                             lresp.tip("Search branches and tags on this commit")
                         } else {
-                            lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(first_pr))
+                            lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &fetch_note(first, v, &r.fetch_history) + &pr_note(first_pr))
                         };
                         ctxmenu::attach(&lresp, later, || {
                             let mut items = self.branch_menu(tab, v, &f2);
@@ -1171,7 +1336,7 @@ impl App {
                         // it (Preferences > Agents > Show other worktrees' changes in the graph).
                         if show_worktree_wip {
                             for g in refs.iter().filter(|g| g.kind == RefKind::Local) {
-                                let Some(wt) = v.data.worktrees.iter().find(|w| w.branch == g.name && !super::same_folder(&w.path, &v.path)) else { continue };
+                                let Some(wt) = v.data.worktrees.iter().find(|w| w.has_branch(&g.name) && !super::same_folder(&w.path, &v.path)) else { continue };
                                 // Read again every 10 seconds (the request returns at once while a read is fresh).
                                 let entry = r.agents.statuses.get(&wt.path);
                                 if entry.is_none_or(|(_, at)| at.elapsed().as_secs() >= 10) {
@@ -1256,7 +1421,7 @@ impl App {
                                             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
                                         }
                                         let (g2, r2) = ((*g).clone(), rem.cloned());
-                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &pr_note(g_pr));
+                                        let rresp = rresp.tip(describe_ref(g, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &fetch_note(g, v, &r.fetch_history) + &pr_note(g_pr));
                                         ctxmenu::attach(&rresp, later, || {
                                             let mut items = self.branch_menu(tab, v, &g2);
                                             if let Some(rem) = &r2 {
@@ -1499,6 +1664,7 @@ impl App {
                 }
             }
         });
+        r.graph_offset = output.state.clamped_offset();
         if show_markers {
             let strip = Rect::from_min_size(pos2(output.inner_rect.right(), output.inner_rect.top()), vec2(MARKER_STRIP, output.inner_rect.height()));
             let mut rows = MarkerRows { matches: matches.iter().map(|i| i + off).collect(), selection: selected_idx.into_iter().collect(), ..Default::default() };
@@ -1560,6 +1726,7 @@ impl App {
             later.push(Box::new(move |app| app.commit_from_wip(tab, all)));
         }
         if let Some((d, mods)) = clicked_row {
+            r.ui.search_advance = None;
             if d < off {
                 r.ui.select(Selection::Wip);
                 r.ui.reveal = false;
@@ -1577,18 +1744,11 @@ impl App {
                         base.push(sha.clone());
                     }
                     let last = base.last().cloned().unwrap_or(sha);
-                    r.ui.multi = if base.len() > 1 { base } else { Vec::new() };
-                    r.ui.selection = Some(Selection::Commit(last));
-                    r.ui.diff = None;
-                    r.ui.compare_workdir = None;
-                    r.ui.history = None;
+                    r.ui.set_graph_selection(Selection::Commit(last), base);
                 } else if mods.shift && let Some(a) = cur.and_then(|c| r.index.get(&c).copied()) {
                     let (lo, hi) = (a.min(d - off), a.max(d - off));
                     let picked: Vec<String> = v.data.commits[lo..=hi].iter().map(|c| c.sha.clone()).collect();
-                    r.ui.multi = if picked.len() > 1 { picked } else { Vec::new() };
-                    r.ui.diff = None;
-                    r.ui.compare_workdir = None;
-                    r.ui.history = None;
+                    r.ui.set_graph_selection(Selection::Commit(v.data.commits[a].sha.clone()), picked);
                 } else {
                     r.ui.select(Selection::Commit(sha));
                     r.ui.reveal = false;
@@ -1603,10 +1763,15 @@ impl App {
         }
     }
 
-    fn search_bar(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, matches: &[usize], later: &mut Vec<Later>) {
+    fn search_bar(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, matches: &[usize], later: &mut Vec<Later>) -> Option<Vec2> {
         let c = p();
         let mut jump: Option<bool> = None;
         let mut close = false;
+        let mut changed = false;
+        let current = match r.ui.selection() {
+            Selection::Commit(sha) => r.index.get(&sha).copied(),
+            Selection::Wip => None,
+        };
         let graph = ui.max_rect();
         let width = (graph.width() - 16.0).clamp(140.0, 426.0);
         let margin = egui::Margin::same(8);
@@ -1623,7 +1788,10 @@ impl App {
                         let focused = ui.memory(|m| m.has_focus(id));
                         ui.painter().rect(rect, CornerRadius::same(3), c.field, Stroke::new(1.0, if focused { ACCENT } else { c.white(0.1) }), StrokeKind::Inside);
                         let edit = egui::TextEdit::singleline(&mut r.ui.search).id(id).frame(egui::Frame::NONE).font(FontId::proportional(12.5)).hint_text(egui::RichText::new("Search commits by message, author or sha").color(c.fg3)).align(Align2::LEFT_CENTER).desired_width(w - 12.0);
+                        let escape = !super::dialog_open(ui.ctx()) && !egui::Popup::is_any_open(ui.ctx())
+                            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                         let resp = ui.put(rect.shrink2(vec2(6.0, 0.0)), edit);
+                        changed = resp.changed();
                         if r.ui.focus_search {
                             resp.request_focus();
                             r.ui.focus_search = false;
@@ -1632,7 +1800,8 @@ impl App {
                             jump = Some(!ui.input(|i| i.modifiers.shift));
                             resp.request_focus();
                         }
-                        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if escape {
+                            resp.surrender_focus();
                             close = true;
                         }
                         if widgets::icon_button(ui, Icon::ChevronUp, 15.0, "Previous (Shift+Enter)").clicked() {
@@ -1650,10 +1819,20 @@ impl App {
                             later.push(Box::new(move |app| app.edit_history_filter(tab)));
                         }
                         ui.add_space(8.0);
-                        if !r.ui.search.trim().is_empty() {
-                            ui.label(egui::RichText::new(format!("{} in {} loaded commits", matches.len(), v.data.commits.len())).size(11.5).color(c.fg2));
-                            if v.data.has_more && widgets::link(ui, "Search older commits", 11.5).clicked() {
-                                later.push(Box::new(move |app| app.load_more(tab)));
+                        if !r.ui.search.trim().is_empty() && !changed {
+                            let position = current.and_then(|i| matches.binary_search(&i).ok()).map_or(0, |i| i + 1);
+                            let count = if v.data.has_more { "loaded matches" } else { "matches" };
+                            let progress = if position == 0 { format!("{} {count}", matches.len()) } else { format!("{position} of {} {count}", matches.len()) };
+                            ui.label(egui::RichText::new(progress).size(11.5).color(c.fg2));
+                            if r.ui.search_advance.is_some() && (r.page_loading || r.loading) {
+                                ui.label(egui::RichText::new("Searching older commits…").size(11.5).color(c.fg2));
+                            } else if v.data.has_more && search_match(matches, current, true, true).is_none()
+                                && widgets::link(ui, "Search older commits", 11.5).clicked()
+                            {
+                                jump = Some(true);
+                            }
+                            if let Some(error) = &r.page_error {
+                                ui.label(egui::RichText::new("Could not load older commits").size(11.5).color(WARN)).tip(error);
                             }
                         }
                     });
@@ -1662,22 +1841,36 @@ impl App {
         if close {
             r.ui.search_open = false;
             r.ui.search.clear();
+            r.ui.search_advance = None;
+            return r.ui.restore_search_origin();
         }
-        if let Some(forward) = jump
-            && !matches.is_empty()
-        {
-            let cur = match r.ui.selection() {
-                Selection::Commit(s) => r.index.get(&s).map(|i| *i as isize).unwrap_or(-1),
-                _ => -1,
-            };
-            let next = if forward {
-                matches.iter().copied().find(|x| *x as isize > cur).unwrap_or(matches[0])
-            } else {
-                matches.iter().rev().copied().find(|x| (*x as isize) < cur).unwrap_or(*matches.last().expect("not empty"))
-            };
-            let sha = v.data.commits[next].sha.clone();
-            r.ui.select(Selection::Commit(sha));
+        if changed || r.ui.search.trim().is_empty() {
+            r.ui.search_advance = None;
+            return None;
         }
+        let loaded = v.data.commits.len();
+        let pending = r.ui.search_advance.take();
+        let (forward, budget) = if let Some(forward) = jump {
+            (forward, SEARCH_PAGE_BUDGET)
+        } else if let Some(advance) = pending {
+            if r.loading || r.page_loading {
+                r.ui.search_advance = Some(advance);
+                return None;
+            }
+            if (advance.loaded == loaded && v.data.has_more) || r.page_error.is_some() {
+                return None;
+            }
+            (true, advance.remaining)
+        } else {
+            return None;
+        };
+        if let Some(next) = search_match(matches, current, forward, v.data.has_more) {
+            r.ui.select(Selection::Commit(v.data.commits[next].sha.clone()));
+        } else if forward && v.data.has_more && budget > 0 {
+            r.ui.search_advance = Some(SearchAdvance { loaded, remaining: budget - 1 });
+            later.push(Box::new(move |app| app.load_more(tab)));
+        }
+        None
     }
 
     /// Double-click on a label: check out that branch.
@@ -1689,6 +1882,19 @@ impl App {
             _ => {}
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn commit_search_traverses_loaded_and_older_matches() {
+    let hits = [2, 5, 8];
+    assert_eq!(search_match(&hits, None, true, true), Some(2));
+    assert_eq!(search_match(&hits, Some(5), true, true), Some(8));
+    assert_eq!(search_match(&hits, Some(8), true, true), None);
+    assert_eq!(search_match(&[2, 5, 8, 20], Some(8), true, true), Some(20));
+    assert_eq!(search_match(&hits, Some(8), true, false), Some(2));
+    assert_eq!(search_match(&hits, Some(8), false, false), Some(5));
+    assert_eq!(search_match(&[], None, true, false), None);
 }
 
 /// The tooltip's mention of a branch's open pull request.
@@ -1706,6 +1912,14 @@ fn describe_ref(r: &GitRef, v: &RepoView) -> String {
     };
     let label = format!("{} ({kind})", r.name);
     if r.kind == RefKind::Local { format!("{label}\n{}", tracking_description(r)) } else { label }
+}
+
+pub(super) fn fetch_note(branch: &GitRef, view: &RepoView, history: &super::repo::FetchHistory) -> String {
+    if branch.kind == RefKind::Tag {
+        return String::new();
+    }
+    let name = if branch.kind == RefKind::Local { &branch.upstream } else { &branch.name };
+    ctxmenu::split_remote(view, name).map_or_else(String::new, |(remote, _)| format!("\n{}", history.describe(Some(&remote))))
 }
 
 /// Describe the divergence of the Git refs available locally. A fetch may change remote-tracking refs.
@@ -1851,34 +2065,81 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
     } + if v.data.status.conflicted { " — merge conflicts detected" } else { "" };
     let recovery = move |command: &'static str| -> Action {
         match sequencer {
-            Some(op) => Action::Sequencer { operation: op.into(), command: command.into() },
-            None => match command {
-                "continue" => Action::ContinueRebase,
-                "skip" => Action::SkipRebase,
-                _ => Action::AbortRebase,
-            },
+            Some(op) => Action::Sequencer { operation: op.into(), command: command.into(), expected: None },
+            None if command == "skip" => Action::SkipRebase,
+            None => Action::ContinueRebase,
         }
     };
     bar(ui, 34.0, WARN.gamma_multiply(0.25), |ui| {
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(text).size(12.5).color(c.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 8.0;
-            let abort = if merging { "Abort Merge".to_owned() } else { format!("Abort {}", sequencer.unwrap_or("Rebase")) };
-            if widgets::small(ui, Kind::Danger, &abort).clicked() {
-                let a = if merging { Action::AbortMerge } else { recovery("abort") };
+            let operation = sequencer.unwrap_or("Rebase");
+            let abort = if merging { "Abort Merge".to_owned() } else { format!("Abort {operation}") };
+            let proceed = format!("Continue {operation}");
+            let more_actions = rebasing || sequencer.is_some();
+            let (abort_clicked, continue_clicked, skip_clicked) = if ui.available_width() < if more_actions { 340.0 } else { 140.0 } {
+                ui.menu_button("Recovery", |ui| {
+                    let abort_clicked = widgets::small(ui, Kind::Danger, &abort).clicked();
+                    let continue_clicked = more_actions && widgets::small(ui, Kind::Success, &proceed).clicked();
+                    let skip_clicked = more_actions && widgets::small(ui, Kind::Default, "Skip Commit").clicked();
+                    if abort_clicked || continue_clicked || skip_clicked { ui.close(); }
+                    (abort_clicked, continue_clicked, skip_clicked)
+                }).inner.unwrap_or_default()
+            } else {
+                let abort_clicked = widgets::small(ui, Kind::Danger, &abort).clicked();
+                let continue_clicked = more_actions && widgets::small(ui, Kind::Success, &proceed).clicked();
+                let skip_clicked = more_actions && widgets::small(ui, Kind::Default, "Skip Commit").clicked();
+                (abort_clicked, continue_clicked, skip_clicked)
+            };
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+                ui.add(egui::Label::new(egui::RichText::new(&text).size(12.5).color(c.fg)).truncate()).tip(&text);
+            });
+            if abort_clicked {
+                let a = if merging {
+                    let Some(merge_head) = v.data.merge_head.clone() else {
+                        later.push(Box::new(|app| app.toast(false, "Git could not verify the merge. Refresh the repository and try again.")));
+                        return;
+                    };
+                    Action::AbortMerge { head: v.data.head_sha.clone(), merge_head }
+                } else {
+                    let Some(token) = v.data.abort_token.clone() else {
+                        later.push(Box::new(|app| app.toast(false, "Git could not verify the operation. Refresh the repository and try again.")));
+                        return;
+                    };
+                    let expected = gitcraft_core::git::AbortGuard { head: v.data.head_sha.clone(), token };
+                    match sequencer {
+                        Some(op) => Action::Sequencer { operation: op.into(), command: "abort".into(), expected: Some(expected) },
+                        None => Action::AbortRebase { expected },
+                    }
+                };
+                let text = match a {
+                    Action::AbortMerge { .. } => "Git will try to restore the index and working tree from before the merge. Review Working Changes afterward, especially if the merge started with local edits.",
+                    Action::AbortRebase { .. } => "Git will return the branch to its pre-rebase tip. Edits made during the rebase can be lost. Review Working Changes afterward for any reapplied autostash.",
+                    _ => "Git will stop this operation and try to restore its starting state. Conflict resolutions made during the operation can be lost.",
+                };
+                let guard = (v.data.head_sha.clone(), note.to_owned());
+                later.push(Box::new(move |app| {
+                    app.show_dialog(super::dialogs::Dialog::confirm_with(&format!("{abort}?"), text, &abort, true, move |app, _| {
+                        let current = app.repo(tab).and_then(|repo| repo.view.as_ref()).is_some_and(|view| {
+                            view.data.head_sha == guard.0 && view.data.state_note.as_deref() == Some(guard.1.as_str())
+                        });
+                        if current {
+                            app.act(tab, a);
+                        } else {
+                            app.toast(false, "The Git operation changed. Review the current state before aborting.");
+                        }
+                    }));
+                }));
+            }
+            if continue_clicked {
+                let a = recovery("continue");
                 later.push(Box::new(move |app| app.act(tab, a)));
             }
-            if rebasing || sequencer.is_some() {
-                if widgets::small(ui, Kind::Success, &format!("Continue {}", sequencer.unwrap_or("Rebase"))).clicked() {
-                    let a = recovery("continue");
-                    later.push(Box::new(move |app| app.act(tab, a)));
-                }
-                if widgets::small(ui, Kind::Default, "Skip Commit").clicked() {
-                    let a = recovery("skip");
-                    later.push(Box::new(move |app| app.act(tab, a)));
-                }
+            if skip_clicked {
+                let a = recovery("skip");
+                later.push(Box::new(move |app| app.act(tab, a)));
             }
         });
     });
@@ -1949,6 +2210,25 @@ fn marker_ticks(rows: &MarkerRows, total: usize, height: f32) -> Vec<Tick> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn graph_presets_use_repository_settings_without_changing_width_rules() {
+        let mut settings = crate::settings::Store::in_memory();
+        let mut active = GraphPresentation::profile(&settings);
+        active.smart = true;
+        active.columns.author = true;
+        active.widths.insert("graph".into(), 1500.0);
+        let layouts = RepositoryGraphLayouts { active: Some(active), named: Default::default() };
+        settings.set(&graph_layout_key("repo-a"), layouts);
+        assert!(smart_branches(&settings, "repo-a"));
+        assert!(!smart_branches(&settings, "repo-b"));
+        assert!(!GraphPresentation::profile(&settings).columns.author);
+        let recovered: RepositoryGraphLayouts = settings.get(&graph_layout_key("repo-a")).unwrap();
+        let recovered = recovered.active.unwrap();
+        assert_eq!(recovered.widths.get("graph"), Some(&1500.0));
+        let narrow = layout(&recovered.columns, &recovered.widths, 100, 450.0);
+        assert!(narrow.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
+    }
+
     #[test]
     fn headless_pr_marker_keeps_the_branch_name_readable_in_a_narrow_label() {
         let ctx = egui::Context::default();
@@ -2047,6 +2327,30 @@ mod tests {
             assert_eq!(lay.refs, m::REF_ZONE_DEFAULT_WIDTH as f32);
             assert_eq!(lay.extras.len(), 4);
             assert_eq!(lay.extras[0].1, 450.0);
+        }
+    }
+
+    #[test]
+    fn desktop_graph_reserves_visible_columns_at_4k_and_scaled_narrow_widths() {
+        let columns = Columns { author: true, date: true, sha: true, changes: true, ..Columns::default() };
+        let metadata = HashMap::from([("author".into(), 750.0), ("date".into(), 800.0)]);
+        let mut wide_graph = metadata.clone();
+        wide_graph.insert("graph".into(), 1600.0);
+        let message_min = m::MESSAGE_ZONE_MIN_WIDTH as f32;
+        let ref_min = m::REF_ZONE_MIN_WIDTH as f32;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            // 4K physical width with the repository and details panels taking 560 logical points.
+            let desktop = 3840.0 / scale - 560.0;
+            for width in [desktop, 680.0 / scale] {
+                for saved in [&metadata, &wide_graph] {
+                    let geometry = layout(&columns, saved, 187, width);
+                    let visible_message = (width - geometry.refs - geometry.graph).min(geometry.msg);
+                    assert!(geometry.refs >= ref_min, "{scale}× at {width} pt");
+                    assert!(visible_message >= message_min, "{scale}× at {width} pt: visible message {visible_message}");
+                    assert_eq!(geometry.extras[0].1, 750.0);
+                    assert_eq!(geometry.extras[1].1, 800.0);
+                }
+            }
         }
     }
 

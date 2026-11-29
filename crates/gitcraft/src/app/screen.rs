@@ -4,6 +4,7 @@
 
 use super::App;
 use super::ctxmenu::Later;
+use super::icons::Icon;
 use super::right::WorkTab;
 use super::theme::p;
 use super::widgets;
@@ -84,7 +85,15 @@ impl App {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main).layout(egui::Layout::top_down(egui::Align::Min)));
             child.set_clip_rect(main);
             child.painter().rect_filled(main, CornerRadius::ZERO, c.app);
-            self.centre(&mut child, tab, &mut r, &mut later);
+            if r.rebase_review.is_some() && !viewing && r.ui.pr.is_none() && r.ui.issue.is_none() && main.height() >= 120.0 {
+                self.rebase_review_bar(&mut child, &mut r, &mut later);
+                let rect = child.available_rect_before_wrap();
+                let mut content = child.new_child(egui::UiBuilder::new().max_rect(rect));
+                content.set_clip_rect(rect);
+                self.centre(&mut content, tab, &mut r, &mut later);
+            } else {
+                self.centre(&mut child, tab, &mut r, &mut later);
+            }
         }
         if show_term {
             let split = Rect::from_min_size(pos2(centre.left(), main.bottom()), vec2(centre.width(), 2.0));
@@ -121,6 +130,36 @@ impl App {
         self.repos.insert(tab, r);
         for f in later {
             f(self);
+        }
+    }
+
+    fn rebase_review_bar(&self, ui: &mut Ui, r: &mut super::repo::RepoTab, later: &mut Vec<Later>) {
+        let Some(review) = r.rebase_review.as_ref() else { return };
+        let c = p();
+        let [before, after] = [&review.before, &review.after].map(|sha| sha.chars().take(7).collect::<String>());
+        let branch = review.branch.strip_prefix("refs/heads/").unwrap_or(&review.branch);
+        let title = if branch.is_empty() { "Rebased detached HEAD".to_owned() } else { format!("Rebased {branch}") };
+        let full = format!("{title}\n{} → {}", review.before, review.after);
+        let mut dismiss = false;
+        egui::Frame::new().fill(c.panel).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    dismiss = widgets::icon_button(ui, Icon::X, 16.0, "Dismiss rebase result").clicked();
+                    if widgets::small(ui, widgets::Kind::Default, "Compare").on_hover_text("Compare the tips before and after the rebase").clicked() {
+                        let pair = vec![review.before.clone(), review.after.clone()];
+                        r.ui.set_graph_selection(super::repo::Selection::Commit(review.after.clone()), pair);
+                        r.ui.comparison_order = Some([review.before.clone(), review.after.clone()]);
+                        later.push(Box::new(|app| app.settings.set("showRight", true)));
+                    }
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(title).size(12.5).strong()).truncate()).on_hover_text(&full);
+                        ui.add(egui::Label::new(egui::RichText::new(format!("{before} → {after}")).size(11.5).color(c.fg2)).truncate()).on_hover_text(&full);
+                    });
+                });
+            });
+        });
+        if dismiss {
+            r.rebase_review = None;
         }
     }
 

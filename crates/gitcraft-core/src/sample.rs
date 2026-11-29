@@ -20,23 +20,121 @@ pub fn ensure_conflict_sample() -> Result<PathBuf, String> {
     }
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(&repo).map_err(|e| e.to_string())?;
-    let ok = |o: crate::git::GitOut| if o.ok { Ok(()) } else { Err(o.message()) };
-    ok(run(&repo, &["init", "-q", "-b", "main"]))?;
-    for (k, v) in [("user.name", "Sam Rivera"), ("user.email", "sam@example.com"), ("commit.gpgsign", "false")] {
-        ok(run(&repo, &["config", k, v]))?;
+    setup_guided_repo(&repo)?;
+    create_conflict(&repo)?;
+    Ok(repo)
+}
+
+fn sample_git(repo: &Path, args: &[&str]) -> Result<(), String> {
+    let result = run(repo, args);
+    if result.ok { Ok(()) } else { Err(result.message()) }
+}
+
+fn setup_guided_repo(repo: &Path) -> Result<(), String> {
+    sample_git(repo, &["init", "-q", "-b", "main"])?;
+    for (key, value) in [
+        ("user.name", "Sam Rivera"),
+        ("user.email", "sam@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", ".git/demo-no-hooks"),
+        ("rerere.enabled", "false"),
+    ] {
+        sample_git(repo, &["config", "--local", key, value])?;
     }
+    Ok(())
+}
+
+fn create_conflict(repo: &Path) -> Result<(), String> {
     let write = |text: &str| fs::write(repo.join("settings.txt"), text).map_err(|e| e.to_string());
     write("name = sample\ncolour = blue\nsize = 10\nlanguage = en\n")?;
-    ok(run(&repo, &["add", "-A"]))?;
-    ok(run(&repo, &["commit", "-q", "-m", "Add settings"]))?;
-    ok(run(&repo, &["checkout", "-q", "-b", "feature/theme"]))?;
+    sample_git(repo, &["add", "--", "settings.txt"])?;
+    sample_git(repo, &["commit", "-qm", "Add settings"])?;
+    sample_git(repo, &["checkout", "-qb", "feature/theme"])?;
     write("name = sample\ncolour = green\nsize = 12\nlanguage = en\n")?;
-    ok(run(&repo, &["commit", "-q", "-am", "Use a green theme"]))?;
-    ok(run(&repo, &["checkout", "-q", "main"]))?;
+    sample_git(repo, &["commit", "-qam", "Use a green theme"])?;
+    sample_git(repo, &["checkout", "-q", "main"])?;
     write("name = sample\ncolour = red\nsize = 10\nlanguage = fr\n")?;
-    ok(run(&repo, &["commit", "-q", "-am", "Switch to red and French"]))?;
-    let _ = run(&repo, &["merge", "feature/theme"]); // stops with a conflict on purpose
-    Ok(repo)
+    sample_git(repo, &["commit", "-qam", "Switch to red and French"])?;
+    let merge = run(repo, &["merge", "feature/theme"]);
+    if merge.ok || !repo.join(".git/MERGE_HEAD").is_file() {
+        return Err(format!("Could not prepare a merge conflict. {}", merge.message()));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub enum GuidedWorkflow {
+    Conflict,
+    Stash,
+    Review,
+}
+
+pub fn create_guided_sample(workflow: GuidedWorkflow) -> Result<PathBuf, String> {
+    create_guided_sample_in(&std::env::temp_dir(), workflow)
+}
+
+fn create_guided_sample_in(parent: &Path, workflow: GuidedWorkflow) -> Result<PathBuf, String> {
+    let root = tempfile::Builder::new().prefix("gitcraft-demo-").tempdir_in(parent).map_err(|error| error.to_string())?;
+    let name = match workflow {
+        GuidedWorkflow::Conflict => "Merge conflict demo",
+        GuidedWorkflow::Stash => "Stash recovery demo",
+        GuidedWorkflow::Review => "Commit review demo",
+    };
+    let repo = root.path().join(name);
+    fs::create_dir(&repo).map_err(|error| error.to_string())?;
+    setup_guided_repo(&repo)?;
+    match workflow {
+        GuidedWorkflow::Conflict => create_conflict(&repo)?,
+        GuidedWorkflow::Stash => {
+            let write = |text: &str| fs::write(repo.join("notes.txt"), text).map_err(|error| error.to_string());
+            write("Review status: pending\n")?;
+            sample_git(&repo, &["add", "--", "notes.txt"])?;
+            sample_git(&repo, &["commit", "-qm", "Add release notes"])?;
+            write("Review status: needs examples\n")?;
+            sample_git(&repo, &["stash", "push", "-m", "Draft release note edits", "--", "notes.txt"])?;
+            write("Review status: ready\n")?;
+            sample_git(&repo, &["commit", "-qam", "Mark release notes ready"])?;
+        }
+        GuidedWorkflow::Review => {
+            let guide = repo.join("guide.md");
+            let write_guide = |text: &str| fs::write(&guide, text).map_err(|error| error.to_string());
+            write_guide("# Release guide\n\nBuild the project.\n")?;
+            fs::write(repo.join("checklist.md"), "# Checklist\n\nReview the changes before publishing.\n").map_err(|error| error.to_string())?;
+            sample_git(&repo, &["add", "--", "guide.md", "checklist.md"])?;
+            sample_git(&repo, &["commit", "-qm", "Add a release guide and checklist"])?;
+            write_guide("# Release guide\n\nBuild the project and run the checks before publishing.\n")?;
+            sample_git(&repo, &["commit", "-qam", "Document the release checks"])?;
+        }
+    }
+    Ok(root.keep().join(name))
+}
+
+#[cfg(test)]
+mod guided_tests {
+    use super::*;
+
+    #[test]
+    fn guided_samples_start_in_isolated_repositories_with_repeatable_state() {
+        let scratch = tempfile::tempdir().unwrap();
+        let conflict = create_guided_sample_in(scratch.path(), GuidedWorkflow::Conflict).unwrap();
+        assert!(conflict.join(".git/MERGE_HEAD").is_file());
+        assert_eq!(run(&conflict, &["diff", "--name-only", "--diff-filter=U"]).stdout.trim(), "settings.txt");
+        let stash = create_guided_sample_in(scratch.path(), GuidedWorkflow::Stash).unwrap();
+        let saved = run(&stash, &["rev-parse", "refs/stash"]).stdout;
+        assert!(!saved.trim().is_empty());
+        assert!(!run(&stash, &["stash", "pop"]).ok);
+        assert_eq!(run(&stash, &["rev-parse", "refs/stash"]).stdout, saved);
+        assert_eq!(run(&stash, &["diff", "--name-only", "--diff-filter=U"]).stdout.trim(), "notes.txt");
+        let review = create_guided_sample_in(scratch.path(), GuidedWorkflow::Review).unwrap();
+        assert_eq!(run(&review, &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).stdout.trim(), "guide.md");
+        assert!(run(&review, &["show", "HEAD:checklist.md"]).ok);
+        let fresh = create_guided_sample_in(scratch.path(), GuidedWorkflow::Conflict).unwrap();
+        assert_ne!(fresh, conflict);
+        for repo in [conflict, stash, review, fresh] {
+            assert!(repo.starts_with(scratch.path()));
+            assert!(run(&repo, &["remote"]).stdout.trim().is_empty());
+        }
+    }
 }
 
 /// Returns the path of the sample repository, creating it the first time.

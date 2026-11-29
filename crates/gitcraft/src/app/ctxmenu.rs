@@ -164,20 +164,31 @@ fn dropped_actions(v: &RepoView, source: &GitRef, target: &GitRef, head: Option<
 }
 
 /// One line under a dropped branch's action saying what it does.
-fn drop_detail(action: &Action) -> String {
-    match action {
-        Action::FastForward { branch, to } => format!("Move {} to {} without a merge commit.", short_ref(branch), short_ref(to)),
-        Action::Merge { branch, into: Some(into), .. } => format!("Merge {} into {}; fast-forwards when possible.", short_ref(branch), short_ref(into)),
-        Action::Merge { branch, .. } => format!("Merge {}; fast-forwards when possible.", short_ref(branch)),
-        Action::Rebase { onto, branch: Some(branch), .. } => format!("Replay {}'s commits on top of {}.", short_ref(branch), short_ref(onto)),
-        Action::Rebase { onto, .. } => format!("Replay the commits on top of {}.", short_ref(onto)),
-        Action::PushBranch { branch } => format!("Send {} to its remote.", short_ref(branch)),
-        _ => String::new(),
+fn drop_detail(v: &RepoView, action: &Action, worktree: Option<&str>) -> String {
+    let (mut detail, branch, checkout) = match action {
+        Action::FastForward { branch, to } => (format!("Move {} to {} without a merge commit.", short_ref(branch), short_ref(to)), Some(branch), false),
+        Action::Merge { branch, into: Some(into), .. } => (format!("Merge {} into {}. Git fast-forwards when possible.", short_ref(branch), short_ref(into)), Some(into), true),
+        Action::Rebase { onto, branch: Some(branch), .. } => (format!("Replay {}'s commits on top of {}.", short_ref(branch), short_ref(onto)), Some(branch), true),
+        Action::PushBranch { branch } => (format!("Send {} to its configured push destination.", short_ref(branch)), None, false),
+        _ => (String::new(), None, false),
+    };
+    if let Some(branch) = branch {
+        if let Some(worktree) = worktree {
+            detail.push_str(&format!(" Runs in {worktree}."));
+        } else if checkout && super::repo::other_worktree(v, branch).is_none() && v.data.head_branch.as_ref() != Some(branch) {
+            detail.push_str(&format!(" Checks out {branch} in this worktree."));
+        } else if v.data.head_branch.as_ref() == Some(branch) {
+            detail.push_str(" Updates the current worktree.");
+        }
     }
+    detail
 }
 
 fn branch_drop_dialog(title: &str, mut actions: Vec<(String, String, Later)>) -> Dialog {
+    let direction = title.to_owned();
     let draw = move |app: &mut App, ui: &mut egui::Ui| -> bool {
+        ui.add(egui::Label::new(egui::RichText::new(&direction).strong().size(13.0)).truncate()).on_hover_text(&direction);
+        ui.add_space(8.0);
         let selected = actions.iter().enumerate().position(|(index, (label, detail, _))| {
             if index > 0 {
                 ui.add_space(10.0);
@@ -187,7 +198,7 @@ fn branch_drop_dialog(title: &str, mut actions: Vec<(String, String, Later)>) ->
                 .on_hover_text(format!("{label}\n{detail}"))
                 .clicked();
             ui.add_space(4.0);
-            ui.add(egui::Label::new(egui::RichText::new(detail).size(11.5).color(p().fg3)).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(detail).size(11.5).color(p().fg3)).wrap());
             pressed
         });
         if let Some(index) = selected {
@@ -195,7 +206,7 @@ fn branch_drop_dialog(title: &str, mut actions: Vec<(String, String, Later)>) ->
         }
         selected.is_some()
     };
-    Dialog::new(title, Body::Custom(Box::new(draw))).width(520.0)
+    Dialog::new("Branch Actions", Body::Custom(Box::new(draw))).width(520.0)
 }
 
 /// A ref name without its `refs/…` prefix, for messages.
@@ -217,7 +228,21 @@ impl App {
     }
 
     /// A branch label was dropped on another in the graph: offer what can be done with the two.
+    pub(super) fn branch_pair(&mut self, tab: u64, source: &str, target: &str) {
+        let pair = self.repo(tab).and_then(|r| r.view.as_ref()).and_then(|v| {
+            let source = v.data.refs.iter().find(|reference| reference.full == source)?;
+            let target = v.data.refs.iter().find(|reference| reference.full == target)?;
+            Some((source.clone(), target.clone()))
+        });
+        if let Some((source, target)) = pair {
+            self.ref_dropped(tab, source, target);
+        } else {
+            self.toast(false, "One of the selected refs is no longer available.");
+        }
+    }
+
     pub(crate) fn ref_dropped(&mut self, tab: u64, source: GitRef, target: GitRef) {
+        if source.full == target.full { return }
         let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
         let (s, t) = (source.name.clone(), target.name.clone());
         let choices = dropped_actions(v, &source, &target, v.data.head_branch.as_deref());
@@ -226,7 +251,14 @@ impl App {
             return self.toast(false, format!("Check out {t} or {s} first to merge or rebase them."));
         }
         let mut actions: Vec<(String, String, Later)> = choices.into_iter().map(|(label, action)| {
-            let detail = drop_detail(&action);
+            let target = match &action {
+                Action::FastForward { branch, .. } | Action::Rebase { branch: Some(branch), .. } => Some(branch),
+                Action::Merge { into: Some(branch), .. } => Some(branch),
+                _ => None,
+            };
+            let worktree = target.filter(|branch| super::repo::other_worktree(v, branch).is_some())
+                .and_then(|_| self.engine.checkout_worktree(std::path::Path::new(&v.path), &action));
+            let detail = drop_detail(v, &action, worktree.as_deref());
             (label, detail, Box::new(move |app: &mut App| app.act(tab, action)) as Later)
         }).collect();
         if pull_request {
@@ -253,6 +285,8 @@ impl App {
         let name = r.name.clone();
         let in_worktree = if r.kind == RefKind::Local && !is_head { super::repo::other_worktree(repo, &name) } else { None };
         let mut items = Vec::new();
+        let full = r.full.clone();
+        items.push(item("Branch Actions…", move |app| app.branch_target_picker(tab, full)));
         match r.kind {
             RefKind::Local if !is_head => {
                 let label = if in_worktree.is_some() { format!("Open worktree for {name}") } else { format!("Checkout {name}") };
@@ -279,6 +313,9 @@ impl App {
             items.push(item(format!("Push {name}"), act(tab, Action::PushBranch { branch: name.clone() })));
         }
         if r.kind == RefKind::Local && !r.upstream.is_empty() {
+            let branch = name.clone();
+            let compare = item(format!("Compare with upstream · {}", r.upstream), move |app| app.compare_branch_upstream(tab, branch));
+            items.push(off(compare, !r.upstream_gone));
             let pull = item(format!("Pull {name} (fast-forward only)"), act(tab, Action::PullBranch { branch: name.clone() }));
             items.push(off(pull, in_worktree.is_none()));
         }
@@ -524,7 +561,9 @@ impl App {
         items.push(sub("Edit commit history", self.history_items(tab, repo, c)));
         items.push(Entry::Separator);
         let (s, name) = (sha.clone(), super::patches::patch_name(&c.summary));
+        let (share_sha, share_name) = (s.clone(), name.clone());
         tools.push(item("Create patch from commit", move |app| app.save_patch(tab, vec![s], &name)));
+        tools.push(item("Share a private patch", move |app| app.share_private_patch(tab, vec![share_sha], &share_name)));
         if repo.data.head_branch.is_some() && !repo.data.remotes.is_empty() {
             let h = head.clone();
             items.push(item(format!("Push {head} and start a pull request"), move |app| app.start_pull_request(tab, &h)));
@@ -536,11 +575,7 @@ impl App {
         let s = sha.clone();
         tools.push(item("Compare commit against working directory", move |app| {
             if let Some(r) = app.repo_mut(tab) {
-                r.ui.compare_workdir = Some(s.clone());
-                r.ui.multi.clear();
-                r.ui.selection = Some(super::repo::Selection::Commit(s));
-                r.ui.diff = None;
-                r.ui.history = None;
+                r.ui.compare_with_workdir(s);
             }
         }));
         items.extend(tools);
@@ -833,7 +868,17 @@ mod tests {
     #[test]
     fn merge_descriptions_do_not_promise_a_merge_commit() {
         let action = Action::Merge { branch: "refs/heads/ff".into(), into: Some("dev".into()), changes: gitcraft_core::actions::CheckoutChanges::Ask };
-        assert_eq!(drop_detail(&action), "Merge ff into dev; fast-forwards when possible.");
+        let view = RepoView {
+            path: "/repo/main".into(), name: "main".into(),
+            data: gitcraft_core::git::RepoData {
+                worktrees: vec![gitcraft_core::git::Worktree {
+                    path: "/repo/linked".into(), branch: "dev".into(), detached: false, locked: false, prunable: false,
+                }],
+                ..Default::default()
+            },
+            graph: Default::default(), history_cursor: None, undo: Default::default(),
+        };
+        assert_eq!(drop_detail(&view, &action, Some("/repo/linked")), "Merge ff into dev. Git fast-forwards when possible. Runs in /repo/linked.");
     }
 
     #[test]

@@ -2,11 +2,14 @@
 //! the toasts.
 
 use super::widgets::Tip;
+use super::dialogs::{Body, Dialog};
+use super::widgets::Kind;
 use super::icons::{self, Icon};
 use super::menu::RELEASES_URL;
 use super::theme::{BAD, GOOD, p};
 use super::{App, Msg, TabKind, VERSION, folder_name};
 use egui::{CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use gitcraft_core::sample::GuidedWorkflow;
 
 impl App {
     /// The 26 px bar along the bottom of the window.
@@ -345,6 +348,71 @@ impl App {
                 }
             }))
         });
+    }
+
+    pub(crate) fn guided_sample_dialog(&mut self) {
+        if self.sample_loading {
+            self.toast(true, "Preparing a sample repository…");
+            return;
+        }
+        let mut dialog = Dialog::new("Guided sample workflows",
+            Body::Text("Practice in a disposable local repository with its own files and history. Each workflow starts with a fresh sample.".into()))
+            .width(540.0).cancel_label("Close");
+        if let Some((path, workflow)) = self.guided_demo.clone() {
+            dialog = dialog.choice("Resume last sample", Kind::Default, move |app, _| {
+                if !std::path::Path::new(&path).join(".git").is_dir() {
+                    app.guided_demo = None;
+                    return app.start_guided_sample(workflow);
+                }
+                app.open_repo(&path);
+                app.guided_sample_instructions(&path, workflow);
+            });
+        }
+        for (label, workflow) in [
+            ("Resolve a conflict", GuidedWorkflow::Conflict),
+            ("Recover a stash", GuidedWorkflow::Stash),
+            ("Review a commit", GuidedWorkflow::Review),
+        ] {
+            dialog = dialog.choice(label, Kind::Default, move |app, _| app.start_guided_sample(workflow));
+        }
+        self.dialog = Some(dialog);
+    }
+
+    fn start_guided_sample(&mut self, workflow: GuidedWorkflow) {
+        if self.sample_loading { return; }
+        self.sample_loading = true;
+        self.spawn(move || {
+            let result = gitcraft_core::sample::create_guided_sample(workflow);
+            Msg::Apply(Box::new(move |app| {
+                app.sample_loading = false;
+                let path = match result {
+                    Ok(path) => path.to_string_lossy().into_owned(),
+                    Err(error) => return app.toast(false, error),
+                };
+                app.open_repo(&path);
+                app.guided_demo = Some((path.clone(), workflow));
+                app.guided_sample_instructions(&path, workflow);
+            }))
+        });
+    }
+
+    fn guided_sample_instructions(&mut self, path: &str, workflow: GuidedWorkflow) {
+        let (title, steps) = match workflow {
+            GuidedWorkflow::Conflict if !std::path::Path::new(path).join(".git/MERGE_HEAD").is_file() =>
+                ("Review the merge sample", "The sample has no active merge. Review the result in the graph or start a fresh conflict from Help."),
+            GuidedWorkflow::Conflict => ("Resolve a merge conflict",
+                "The sample is paused in a merge. Open settings.txt in the conflicted files list.\n\nChoose the changes to keep or edit the result directly. After resolving the file, choose Commit and Merge in the commit panel."),
+            GuidedWorkflow::Stash => ("Recover changes from a stash",
+                "Expand Stashes and select Draft release note edits to see the saved change. Open its menu and choose Pop Stash.\n\nThe current branch edits the same line. Resolve notes.txt from the conflicted files list. Check that the recovered changes are present before removing the saved stash."),
+            GuidedWorkflow::Review => ("Review a commit",
+                "Select Document the release checks in the graph. Open guide.md from the changed files list to review the diff.\n\nTurn on Include unchanged files and open checklist.md to read the version recorded in this commit."),
+        };
+        let tab = self.tabs.iter().find(|tab| tab.path().is_some_and(|p| super::same_folder(p, path))).map(|tab| tab.id);
+        let mut dialog = Dialog::new(title, Body::Text(steps.into())).width(510.0).cancel_label("Start practicing");
+        if let Some(tab) = tab {
+            dialog = dialog.choice("Close sample tab", Kind::Default, move |app, _| app.close_tab(tab));
+        }
+        self.dialog = Some(dialog);
     }
 
     pub(super) fn draw_toasts(&mut self, ctx: &egui::Context) {

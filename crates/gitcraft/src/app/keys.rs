@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::icons::{self, Icon};
 use super::repo::Selection;
 use super::theme::{ACCENT, WARN, p};
-use super::widgets;
+use super::widgets::{self, Kind};
 use craft_keymap::Chord;
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
@@ -37,6 +37,8 @@ pub enum Picker {
     Root,
     OpenRepo,
     Checkout,
+    BranchSource,
+    BranchTarget,
     History,
     Blame,
     Theme,
@@ -91,6 +93,7 @@ pub const COMMANDS: &[Command] = &[
     c("repo:push", "Push", R, &[], true),
     c("repo:createBranch", "Create Branch", R, &["Ctrl+B"], true),
     words(picker(c("repo:checkout", "Checkout", R, &[], true), Picker::Checkout), "switch branch"),
+    words(picker(c("repo:branchActions", "Branch Actions", R, &[], true), Picker::BranchSource), "merge rebase fast forward compare branches drag drop"),
     c("repo:createTag", "Create Tag", R, &[], true),
     c("repo:stash", "Stash", R, &[], true),
     c("repo:stash-keep-index", "Stash and Keep Staged Changes", R, &[], true),
@@ -103,6 +106,7 @@ pub const COMMANDS: &[Command] = &[
     c("repo:redo", "Redo", R, &["Ctrl+Y", "Ctrl+Shift+Z"], true),
     words(inputs(c("repo:focusCommit", "Focus commit message", R, &["Ctrl+Shift+M"], true)), "view working directory changes wip"),
     c("repo:searchCommits", "Search Commits", R, &["Ctrl+F"], true),
+    c("repo:reviewCommitAi", "Review Commit AI Context", R, &[], true),
     words(picker(c("repo:history", "History", R, &["Ctrl+Shift+H"], true), Picker::History), "file history"),
     picker(c("repo:blame", "Blame", R, &[], true), Picker::Blame),
     c("repo:openInEditor", "Open Repo in VS Code", R, &["Ctrl+Shift+E"], true),
@@ -111,6 +115,7 @@ pub const COMMANDS: &[Command] = &[
     c("repo:externalDiff", "Open in External Diff/Merge Tool", R, &["Ctrl+D"], true),
     c("repo:gitflow", "Configure Gitflow", R, &[], true),
     words(c("repo:lfs", "Initialize LFS on this repo", R, &[], true), "configure lfs"),
+    words(c("repo:lfs-cache", "Review Git LFS Cache Cleanup", R, &[], true), "prune lfs storage"),
     words(c("repo:signing", "Configure Commit Signing", R, &[], false), "gpg ssh accounts identity"),
     c("repo:addRemote", "Add Remote", R, &[], true),
     c("repo:setUpstream", "Set Upstream", R, &[], true),
@@ -191,6 +196,43 @@ pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortcutScope {
+    Global,
+    Repository,
+    Terminal,
+}
+
+impl ShortcutScope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Global => "Global",
+            Self::Repository => "Repository",
+            Self::Terminal => "Terminal",
+        }
+    }
+}
+
+fn shortcut_scope(cmd: &Command) -> ShortcutScope {
+    if cmd.id.starts_with("term:") {
+        ShortcutScope::Terminal
+    } else if cmd.repo {
+        ShortcutScope::Repository
+    } else {
+        ShortcutScope::Global
+    }
+}
+
+fn default_bindings(cmd: &Command) -> Vec<String> {
+    if cfg!(target_os = "macos") {
+        if let Some(mac) = cmd.mac {
+            return mac.iter().map(|key| key.to_string()).collect();
+        }
+        return cmd.keys.iter().map(|key| key.replacen("Ctrl+", "Meta+", 1)).collect();
+    }
+    cmd.keys.iter().map(|key| key.to_string()).collect()
+}
+
 /// A shortcut needs Ctrl, ⌘ or Alt, or is an F key.
 pub fn is_shortcut(combo: &str) -> bool {
     combo.starts_with("Ctrl+") || combo.starts_with("Meta+") || combo.starts_with("Alt+") || (combo.starts_with('F') && combo[1..].parse::<u8>().is_ok())
@@ -269,13 +311,7 @@ impl App {
         if let Some(k) = custom.get(cmd.id) {
             return if k.is_empty() { Vec::new() } else { vec![k.clone()] };
         }
-        if cfg!(target_os = "macos") {
-            if let Some(m) = cmd.mac {
-                return m.iter().map(|s| s.to_string()).collect();
-            }
-            return cmd.keys.iter().map(|k| k.replacen("Ctrl+", "Meta+", 1)).collect();
-        }
-        cmd.keys.iter().map(|s| s.to_string()).collect()
+        default_bindings(cmd)
     }
 
     pub(crate) fn keys_of(&self, id: &str) -> Option<String> {
@@ -316,6 +352,7 @@ impl App {
             "repo:redo" => self.act(tab, Action::Redo),
             "repo:focusCommit" => self.focus_commit_summary(tab),
             "repo:searchCommits" => self.open_search(tab),
+            "repo:reviewCommitAi" => self.preview_commit_ai_context(tab),
             "repo:goToHead" => {
                 if let Some(r) = self.repo_mut(tab)
                     && let Some(view) = &r.view
@@ -345,6 +382,7 @@ impl App {
             }
             "repo:gitflow" => self.init_gitflow(tab),
             "repo:lfs" => self.act(tab, Action::LfsInstall),
+            "repo:lfs-cache" => self.review_lfs_cache(tab),
             "repo:signing" => self.open_prefs(Some("gpg")),
             "repo:addRemote" => self.add_remote(tab),
             "repo:setUpstream" => {
@@ -488,7 +526,15 @@ impl App {
             tracked_requested = true;
             self.spawn(move || super::Msg::Tracked { request, result: gitcraft_core::files::tracked_files(std::path::Path::new(&path)) });
         }
-        self.palette = Some(Palette { mode, query: String::new(), selected: 0, focus: true, tab, request, enter: false, tracked_requested });
+        self.palette = Some(Palette { mode, query: String::new(), selected: 0, focus: true, tab, request, enter: false, tracked_requested, pair_source: None });
+    }
+
+    pub(super) fn branch_target_picker(&mut self, tab: u64, source: String) {
+        self.open_palette(Picker::BranchTarget);
+        if let Some(palette) = self.palette.as_mut() {
+            palette.tab = tab;
+            palette.pair_source = Some(source);
+        }
     }
 
     /// The tracked files for the file picker; a list for an earlier picker is dropped.
@@ -555,6 +601,29 @@ impl App {
                     for r in v.data.refs.iter().filter(|r| r.kind != gitcraft_core::git::RefKind::Tag && !(r.kind == gitcraft_core::git::RefKind::Local && Some(&r.name) == v.data.head_branch.as_ref())) {
                         let remote = r.kind == gitcraft_core::git::RefKind::Remote;
                         items.push((r.full.clone(), r.name.clone(), if remote { "remote branch".into() } else { "local branch".into() }, String::new(), PaletteAction::Checkout(r.name.clone(), remote)));
+                    }
+                }
+            }
+            Picker::BranchSource | Picker::BranchTarget => {
+                use gitcraft_core::git::RefKind;
+                if let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) {
+                    let source = pal.pair_source.as_ref().and_then(|full| v.data.refs.iter().find(|reference| &reference.full == full));
+                    for reference in &v.data.refs {
+                        let action = match (pal.mode, source) {
+                            (Picker::BranchSource, _) if reference.kind != RefKind::Tag => PaletteAction::BranchSource(reference.full.clone()),
+                            (Picker::BranchTarget, Some(source)) if reference.full != source.full
+                                && (source.kind == RefKind::Local || reference.kind == RefKind::Local) =>
+                            {
+                                PaletteAction::BranchPair(source.full.clone(), reference.full.clone())
+                            }
+                            _ => continue,
+                        };
+                        let hint = match reference.kind {
+                            RefKind::Local => "local branch",
+                            RefKind::Remote => "remote branch",
+                            RefKind::Tag => "tag",
+                        };
+                        items.push((reference.full.clone(), reference.name.clone(), hint.into(), String::new(), action));
                     }
                 }
             }
@@ -642,6 +711,8 @@ impl App {
             Picker::Root => "Search for commands and actions (e.g., Open Repo)",
             Picker::OpenRepo => "Search for a repository to open",
             Picker::Checkout => "Search for a branch to checkout",
+            Picker::BranchSource => "Choose the source branch",
+            Picker::BranchTarget => "Choose the target branch or tag",
             Picker::History => "Search for a file to view its history / blame",
             Picker::Blame => "Search for a file to view who did what (i.e. its blame)",
             Picker::Theme => "Search for a theme to switch to",
@@ -758,7 +829,8 @@ impl App {
             });
         });
         if back {
-            pal.mode = Picker::Root;
+            pal.mode = if pal.mode == Picker::BranchTarget { Picker::BranchSource } else { Picker::Root };
+            pal.pair_source = None;
             pal.selected = 0;
         }
         // Dismissing wins over a selection made in the same frame.
@@ -777,6 +849,14 @@ impl App {
                 }
                 PaletteAction::Open(path) => self.open_repo(&path),
                 PaletteAction::Checkout(name, remote) => self.act(tab, if remote { Action::CheckoutRemote { remote_branch: name, stash_if_needed: false, changes: gitcraft_core::actions::CheckoutChanges::Ask } } else { Action::Checkout { target: name, changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: true } }),
+                PaletteAction::BranchSource(source) => {
+                    self.branch_target_picker(tab, source);
+                }
+                PaletteAction::BranchPair(source, target) => {
+                    if self.dialog.is_none() {
+                        self.branch_pair(tab, &source, &target);
+                    }
+                }
                 PaletteAction::Reveal(sha) => {
                     if let Some(repo) = self.repo_mut(tab) {
                         repo.ui.select(super::repo::Selection::Commit(sha));
@@ -894,16 +974,21 @@ impl App {
                             for cmd in list {
                                 let keys = self.keys_of(cmd.id).unwrap_or_default();
                                 let is_custom = custom.contains_key(cmd.id);
-                                let clash = bound[cmd.id].iter().filter_map(|b| on_keys.get(b.as_str())).flatten().copied().find(|o| o.id != cmd.id);
+                                let scope = shortcut_scope(cmd);
+                                let mut clashes: Vec<_> = bound[cmd.id].iter().filter_map(|b| on_keys.get(b.as_str()))
+                                    .flatten().copied().filter(|other| other.id != cmd.id).collect();
+                                clashes.sort_unstable_by_key(|other| other.id);
+                                clashes.dedup_by_key(|other| other.id);
                                 let (row, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
                                 ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, c.white(0.05)));
-                                ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, self.command_label(cmd), FontId::proportional(13.0), c.fg);
                                 let reset_r = Rect::from_min_size(pos2(row.right() - 40.0, row.top()), vec2(40.0, 30.0));
                                 if is_custom {
                                     let rr = ui.interact(reset_r, ui.scope_id().with(("reset", cmd.id)), Sense::click());
+                                    rr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Preview default for {}", self.command_label(cmd))));
                                     ui.painter().text(reset_r.center(), Align2::CENTER_CENTER, "Reset", FontId::proportional(11.0), c.link);
                                     if rr.clicked() {
-                                        reset = Some(cmd.id);
+                                        s.resetting = Some(cmd.id);
+                                        s.recording = None;
                                     }
                                 }
                                 let rec = s.recording.as_deref() == Some(cmd.id);
@@ -911,22 +996,61 @@ impl App {
                                 let tw = ui.painter().layout_no_wrap(text.clone(), FontId::monospace(11.5), c.fg).size().x.max(78.0) + 12.0;
                                 let kr = Rect::from_min_size(pos2(reset_r.left() - 8.0 - tw, row.center().y - 10.0), vec2(tw, 20.0));
                                 let kresp = ui.interact(kr, ui.scope_id().with(("keys", cmd.id)), Sense::click()).tip("Click, then press the new keys (Esc cancels, Backspace removes)");
+                                kresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} · {text}", self.command_label(cmd))));
                                 ui.painter().rect(kr, CornerRadius::same(3), if rec { ACCENT.gamma_multiply(0.2) } else { c.white(0.08) }, Stroke::new(1.0, if rec { ACCENT } else if kresp.hovered() { c.white(0.3) } else { c.white(0.1) }), StrokeKind::Inside);
                                 ui.painter().text(kr.center(), Align2::CENTER_CENTER, text, FontId::monospace(11.5), if rec { c.white(1.0) } else { c.fg });
                                 if kresp.clicked() {
                                     record = Some(cmd.id);
                                 }
-                                let mut nx = kr.left() - 8.0;
-                                if let Some(other) = clash {
-                                    let r = ui.painter().text(pos2(nx, row.center().y), Align2::RIGHT_CENTER, "clash", FontId::proportional(11.0), WARN);
-                                    ui.interact(r, ui.scope_id().with(("clash", cmd.id)), Sense::hover()).tip(format!("Also used by {}", other.label));
-                                    nx = r.left() - 8.0;
-                                }
-                                let uses = cmd.id != "ui:terminalPanel" && cmd.id != "palette:toggle";
-                                if is_custom && !keys.is_empty() && uses {
-                                    let tip = if !cmd.in_inputs { "The editor and terminal keep their own shortcuts." } else { "The terminal keeps its own shortcuts." };
-                                    let r = ui.painter().text(pos2(nx, row.center().y), Align2::RIGHT_CENTER, "scope", FontId::proportional(11.0), c.fg3);
-                                    ui.interact(r, ui.scope_id().with(("scope", cmd.id)), Sense::hover()).tip(tip);
+                                let scope_caption = if clashes.is_empty() { scope.label() }
+                                    else if clashes.iter().any(|other| shortcut_scope(other) == scope) { "Same-scope conflict" }
+                                    else { "Context overlap" };
+                                let use_hint = match scope {
+                                    ShortcutScope::Global if cmd.in_inputs => "Available throughout GitCraft, including its text fields.",
+                                    ShortcutScope::Global => "Available throughout GitCraft when a text field does not have focus.",
+                                    ShortcutScope::Repository => "Requires an open repository. Editor shortcuts take priority when their panel handles the key.",
+                                    ShortcutScope::Terminal => "Controls the built-in terminal for the active repository.",
+                                };
+                                let tip = if clashes.is_empty() {
+                                    use_hint.to_owned()
+                                } else {
+                                    let others = clashes.iter().map(|other| format!("{} · {}", self.command_label(other), shortcut_scope(other).label())).collect::<Vec<_>>().join("\n");
+                                    format!("{}\n{use_hint}\n\nAlso assigned to\n{others}", scope.label())
+                                };
+                                let scope_caption = if kr.left() - row.left() < 205.0 {
+                                    if clashes.is_empty() { "" } else { "!" }
+                                } else { scope_caption };
+                                let tag = ui.painter().text(pos2(kr.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, scope_caption, FontId::proportional(11.0),
+                                    if clashes.is_empty() { c.fg3 } else { WARN });
+                                ui.interact(tag, ui.scope_id().with(("scope", cmd.id)), Sense::hover()).tip(tip);
+                                let command = self.command_label(cmd);
+                                let command_text = widgets::fit(ui, &command, FontId::proportional(13.0), c.fg,
+                                    (tag.left() - row.left() - 10.0).max(0.0));
+                                let name_rect = Rect::from_min_max(row.left_top(), pos2(tag.left() - 4.0, row.bottom()));
+                                ui.interact(name_rect, ui.scope_id().with(("command", cmd.id)), Sense::hover()).tip(&command);
+                                ui.painter().galley(pos2(row.left(), row.center().y - command_text.size().y / 2.0), command_text, c.fg);
+                                if s.resetting == Some(cmd.id) {
+                                    let defaults = default_bindings(cmd);
+                                    let default_label = if defaults.is_empty() { "No shortcut".into() }
+                                        else { defaults.iter().map(|key| label(key)).collect::<Vec<_>>().join(" or ") };
+                                    let overlaps: Vec<_> = COMMANDS.iter().filter(|other| other.id != cmd.id && defaults.iter().any(|key| {
+                                        bound[other.id].iter().any(|assigned| key.eq_ignore_ascii_case(assigned))
+                                    })).map(|other| format!("{} · {}", self.command_label(other), shortcut_scope(other).label())).collect();
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("Default · {default_label}"));
+                                        if widgets::small(ui, Kind::Primary, "Restore Default").clicked() {
+                                            reset = Some(cmd.id);
+                                            s.resetting = None;
+                                        }
+                                        if widgets::small(ui, Kind::Default, "Cancel").clicked() {
+                                            s.resetting = None;
+                                        }
+                                    });
+                                    if !overlaps.is_empty() {
+                                        ui.add(egui::Label::new(egui::RichText::new(format!("Default also assigned to {}", overlaps.join(", "))).size(11.5).color(WARN)).wrap());
+                                    }
+                                    ui.add_space(5.0);
                                 }
                             }
                             ui.add_space(12.0);
@@ -952,9 +1076,10 @@ impl App {
         }
         if let Some(id) = record {
             s.recording = Some(id.to_owned());
+            s.resetting = None;
         }
         if s.recording.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
+            close = s.resetting.take().is_none();
         }
         if !close {
             self.shortcuts = Some(s);
@@ -986,6 +1111,8 @@ pub enum PaletteAction {
     Command(&'static str),
     Open(String),
     Checkout(String, bool),
+    BranchSource(String),
+    BranchPair(String, String),
     History(String, bool),
     Reveal(String),
     Theme(&'static str),
@@ -1015,12 +1142,14 @@ pub struct Palette {
     /// Enter was pressed with new text; run the choice when its results are in.
     pub enter: bool,
     tracked_requested: bool,
+    pair_source: Option<String>,
 }
 
 #[derive(Default)]
 pub struct ShortcutsUi {
     pub filter: String,
     pub recording: Option<String>,
+    resetting: Option<&'static str>,
     first: bool,
 }
 

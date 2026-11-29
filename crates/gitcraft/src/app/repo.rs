@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 pub(super) fn other_worktree<'a>(view: &'a RepoView, branch: &str) -> Option<&'a git::Worktree> {
-    view.data.worktrees.iter().find(|w| w.branch == branch && !super::same_folder(&w.path, &view.path))
+    view.data.worktrees.iter().find(|w| w.has_branch(branch) && !super::same_folder(&w.path, &view.path))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +49,106 @@ pub enum Loaded<T> {
     Failed(String),
 }
 
+#[derive(Clone)]
+pub(super) struct HistorySelection {
+    selection: Option<Selection>,
+    multi: Vec<String>,
+    diff: Option<DiffTarget>,
+    commit_tree_preview: Option<DiffTarget>,
+    compare_workdir: Option<String>,
+    upstream_comparison: Option<UpstreamComparison>,
+    comparison_order: Option<[String; 2]>,
+    history: Option<HistoryTarget>,
+}
+
+#[derive(Clone)]
+pub(super) struct GraphSearchOrigin {
+    selection: HistorySelection,
+    comparison: Option<HistorySelection>,
+    working_return: Option<(HistorySelection, Option<HistorySelection>)>,
+    offset: egui::Vec2,
+}
+
+#[derive(Clone)]
+pub(super) struct UpstreamComparison {
+    pub local: (String, String),
+    pub upstream: (String, String),
+    pub remote: Option<String>,
+    pub fetch_note: String,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct FetchHistory {
+    all: FetchAttempt,
+    remotes: HashMap<String, FetchAttempt>,
+    recent_success: Option<std::time::Instant>,
+    recent_failed: bool,
+}
+
+#[derive(Clone, Default)]
+struct FetchAttempt {
+    success: Option<String>,
+    failed: Option<String>,
+}
+
+impl FetchHistory {
+    pub(super) fn record(&mut self, remote: Option<&str>, ok: bool) {
+        let attempt = match remote {
+            Some(remote) => self.remotes.entry(remote.to_owned()).or_default(),
+            None => &mut self.all,
+        };
+        let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        if ok {
+            attempt.success = Some(time);
+            attempt.failed = None;
+            self.recent_success = Some(std::time::Instant::now());
+        } else {
+            attempt.failed = Some(time);
+        }
+        self.recent_failed = !ok;
+    }
+
+    pub(super) fn summary(&self) -> (Option<std::time::Instant>, bool) {
+        (self.recent_success, self.recent_failed)
+    }
+
+    pub(super) fn describe(&self, remote: Option<&str>) -> String {
+        let mut lines = Vec::new();
+        let mut describe = |name: &str, attempt: &FetchAttempt| {
+            if let Some(time) = &attempt.failed {
+                lines.push(format!("{name} failed at {time}."));
+            }
+            if let Some(time) = &attempt.success {
+                lines.push(format!("{name} last succeeded at {time}."));
+            }
+        };
+        if let Some((remote, attempt)) = remote.and_then(|remote| self.remotes.get(remote).map(|attempt| (remote, attempt))) {
+            describe(&format!("Fetch {remote}"), attempt);
+        }
+        describe("Fetch all", &self.all);
+        if lines.is_empty() {
+            "No matching fetch recorded in this GitCraft session.".into()
+        } else {
+            lines.join("\n")
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fetch_freshness_keeps_success_separate_from_a_failed_attempt() {
+    let mut history = FetchHistory::default();
+    history.record(None, true);
+    history.record(Some("origin"), true);
+    history.record(Some("origin"), false);
+    let origin = history.describe(Some("origin"));
+    assert!(origin.contains("Fetch origin failed") && origin.contains("Fetch origin last succeeded"));
+    assert!(origin.contains("Fetch all last succeeded"));
+    assert!(!history.describe(Some("upstream")).contains("Fetch origin"));
+    history.record(Some("origin"), true);
+    assert!(!history.describe(Some("origin")).contains("failed"));
+}
+
 /// What the tab shows besides its data.
 #[derive(Clone, Default)]
 pub struct TabUi {
@@ -56,11 +156,16 @@ pub struct TabUi {
     pub multi: Vec<String>,
     pub diff: Option<DiffTarget>,
     pub(super) commit_tree_preview: Option<DiffTarget>,
+    /// A merge's alternate parent, scoped to the commit it belongs to.
+    pub(super) merge_diff_parent: Option<(String, String)>,
     pub search: String,
     pub search_open: bool,
     pub focus_search: bool,
+    pub(super) search_origin: Option<GraphSearchOrigin>,
+    pub(super) search_advance: Option<super::graph::SearchAdvance>,
     pub history_filter: Option<HistoryFilter>,
     pub compare_workdir: Option<String>,
+    pub(super) upstream_comparison: Option<UpstreamComparison>,
     pub comparison_order: Option<[String; 2]>,
     pub history: Option<HistoryTarget>,
     pub conflict: Option<String>,
@@ -70,6 +175,8 @@ pub struct TabUi {
     /// Scroll the graph so the selection shows.
     pub reveal: bool,
     pub reveal_more: bool,
+    pub(super) working_return: Option<(HistorySelection, Option<HistorySelection>)>,
+    pub(super) comparison_return: Option<HistorySelection>,
 }
 
 impl TabUi {
@@ -77,15 +184,157 @@ impl TabUi {
         self.selection.clone().unwrap_or(Selection::Wip)
     }
 
+    pub(super) fn set_merge_diff_parent(&mut self, sha: &str, alternate: Option<String>, first: &str) {
+        let parent = alternate.as_deref().unwrap_or(first);
+        for target in [&mut self.diff, &mut self.commit_tree_preview].into_iter().flatten() {
+            if matches!(&target.source, DiffSource::Commit(commit) if commit == sha) {
+                target.parent = Some(parent.to_owned());
+            }
+        }
+        self.merge_diff_parent = alternate.map(|parent| (sha.to_owned(), parent));
+    }
+
     /// Show a commit (or the working changes) in the right panel, closing whatever the centre showed.
     pub fn select(&mut self, sel: Selection) {
+        self.working_return = None;
+        self.comparison_return = None;
         self.selection = Some(sel);
         self.diff = None;
         self.commit_tree_preview = None;
         self.multi.clear();
         self.compare_workdir = None;
+        self.upstream_comparison = None;
         self.comparison_order = None;
         self.history = None;
+        self.reveal = true;
+        self.reveal_more = false;
+    }
+
+    pub(super) fn show_working_changes(&mut self) {
+        let previous = self.working_return.take()
+            .unwrap_or_else(|| (self.take_history_selection(), self.comparison_return.take()));
+        self.select(Selection::Wip);
+        self.working_return = Some(previous);
+        self.conflict = None;
+        self.pr = None;
+        self.issue = None;
+    }
+
+    fn take_history_selection(&mut self) -> HistorySelection {
+        HistorySelection {
+            selection: self.selection.take(),
+            multi: std::mem::take(&mut self.multi),
+            diff: self.diff.take(),
+            commit_tree_preview: self.commit_tree_preview.take(),
+            compare_workdir: self.compare_workdir.take(),
+            upstream_comparison: self.upstream_comparison.take(),
+            comparison_order: self.comparison_order.take(),
+            history: self.history.take(),
+        }
+    }
+
+    pub(super) fn set_graph_selection(&mut self, selection: Selection, commits: Vec<String>) {
+        if commits.len() < 2 {
+            self.comparison_return = None;
+            self.set_comparison(selection, Vec::new(), None);
+            return;
+        }
+        if self.comparison_return.is_none() {
+            self.comparison_return = Some(self.take_history_selection());
+        }
+        self.set_comparison(selection, commits, None);
+    }
+
+    pub(super) fn compare_with_workdir(&mut self, sha: String) {
+        if self.comparison_return.is_none() {
+            self.comparison_return = Some(self.take_history_selection());
+        }
+        self.set_comparison(Selection::Commit(sha.clone()), Vec::new(), Some(sha));
+    }
+
+    pub(super) fn compare_with_upstream(&mut self, comparison: UpstreamComparison) {
+        if self.comparison_return.is_none() {
+            self.comparison_return = Some(self.take_history_selection());
+        }
+        self.set_comparison(Selection::Commit(comparison.local.1.clone()), Vec::new(), None);
+        self.upstream_comparison = Some(comparison);
+    }
+
+    fn set_comparison(&mut self, selection: Selection, multi: Vec<String>, workdir: Option<String>) {
+        self.working_return = None;
+        self.selection = Some(selection);
+        self.multi = multi;
+        self.compare_workdir = workdir;
+        self.upstream_comparison = None;
+        self.comparison_order = None;
+        self.commit_tree_preview = None;
+        self.diff = None;
+        self.history = None;
+    }
+
+    pub(super) fn close_comparison(&mut self) -> bool {
+        if self.compare_workdir.is_none() && self.upstream_comparison.is_none() && self.multi.len() < 2 {
+            return false;
+        }
+        if let Some(previous) = self.comparison_return.take() {
+            self.restore_history_selection(previous);
+        } else {
+            self.set_comparison(self.selection(), Vec::new(), None);
+        }
+        true
+    }
+
+    pub(super) fn can_return_from_working_changes(&self) -> bool {
+        self.working_return.is_some()
+    }
+
+    pub(super) fn return_from_working_changes(&mut self) {
+        let Some((previous, comparison)) = self.working_return.take() else { return };
+        self.comparison_return = comparison;
+        self.restore_history_selection(previous);
+    }
+
+    pub(super) fn capture_search_origin(&mut self, offset: egui::Vec2) {
+        if self.search_origin.is_some() { return; }
+        let selection = HistorySelection {
+            selection: self.selection.clone(),
+            multi: self.multi.clone(),
+            diff: self.diff.clone(),
+            commit_tree_preview: self.commit_tree_preview.clone(),
+            compare_workdir: self.compare_workdir.clone(),
+            upstream_comparison: self.upstream_comparison.clone(),
+            comparison_order: self.comparison_order.clone(),
+            history: self.history.clone(),
+        };
+        self.search_origin = Some(GraphSearchOrigin {
+            selection,
+            comparison: self.comparison_return.clone(),
+            working_return: self.working_return.clone(),
+            offset,
+        });
+    }
+
+    pub(super) fn restore_search_origin(&mut self) -> Option<egui::Vec2> {
+        let origin = self.search_origin.take()?;
+        self.restore_history_selection(origin.selection);
+        self.comparison_return = origin.comparison;
+        self.working_return = origin.working_return;
+        self.reveal = false;
+        Some(origin.offset)
+    }
+
+    fn restore_history_selection(&mut self, previous: HistorySelection) {
+        self.selection = previous.selection;
+        self.multi = previous.multi;
+        self.diff = previous.diff;
+        self.commit_tree_preview = previous.commit_tree_preview;
+        self.compare_workdir = previous.compare_workdir;
+        self.upstream_comparison = previous.upstream_comparison;
+        self.comparison_order = previous.comparison_order;
+        self.history = previous.history;
+        self.conflict = None;
+        self.pr = None;
+        self.issue = None;
         self.reveal = true;
         self.reveal_more = false;
     }
@@ -104,6 +353,81 @@ impl TabUi {
             target.source = DiffSource::Range(to.into(), from.into());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn closing_comparison_restores_its_original_selection() {
+    let diff = DiffTarget {
+        source: DiffSource::Commit("first".into()),
+        file: "before.txt".into(), untracked: false, parent: None,
+    };
+    let mut ui = TabUi {
+        selection: Some(Selection::Commit("first".into())),
+        diff: Some(diff.clone()),
+        ..Default::default()
+    };
+    ui.set_graph_selection(Selection::Commit("second".into()), vec!["first".into(), "second".into()]);
+    ui.swap_comparison("first", "second", &[]);
+    ui.set_graph_selection(Selection::Commit("third".into()), vec!["first".into(), "third".into()]);
+    let offset = egui::vec2(10.0, 20.0);
+    ui.capture_search_origin(offset);
+    ui.select(Selection::Commit("search match".into()));
+    assert_eq!(ui.restore_search_origin(), Some(offset));
+    assert_eq!(ui.multi, ["first", "third"]);
+    ui.show_working_changes();
+    ui.show_working_changes();
+    ui.return_from_working_changes();
+    assert!(ui.close_comparison());
+    assert_eq!(ui.selection(), Selection::Commit("first".into()));
+    assert_eq!(ui.diff, Some(diff.clone()));
+    ui.compare_with_workdir("elsewhere".into());
+    assert!(ui.close_comparison());
+    assert_eq!(ui.selection(), Selection::Commit("first".into()));
+    assert_eq!(ui.diff, Some(diff.clone()));
+    ui.compare_with_upstream(UpstreamComparison {
+        local: ("feature".into(), "local-tip".into()),
+        upstream: ("origin/feature".into(), "remote-tip".into()),
+        remote: Some("origin".into()),
+        fetch_note: "Fetch status before reading comparison".into(),
+    });
+    assert_eq!(ui.selection(), Selection::Commit("local-tip".into()));
+    assert!(ui.close_comparison());
+    assert!(ui.upstream_comparison.is_none());
+    assert_eq!(ui.diff, Some(diff));
+    assert!(!ui.close_comparison());
+    ui.show_working_changes();
+    ui.set_graph_selection(Selection::Commit("other".into()), vec!["first".into(), "other".into()]);
+    assert!(!ui.can_return_from_working_changes());
+}
+
+#[cfg(test)]
+#[test]
+fn returning_from_working_changes_restores_the_selected_comparison_file() {
+    let diff = DiffTarget {
+        source: DiffSource::Range("tip".into(), "base".into()),
+        file: "old.txt".into(), untracked: false, parent: None,
+    };
+    let mut ui = TabUi {
+        selection: Some(Selection::Commit("tip".into())),
+        multi: vec!["base".into(), "tip".into()],
+        diff: Some(diff.clone()),
+        comparison_order: Some(["tip".into(), "base".into()]),
+        ..Default::default()
+    };
+    ui.show_working_changes();
+    assert_eq!(ui.selection(), Selection::Wip);
+    assert!(ui.diff.is_none());
+    assert!(ui.can_return_from_working_changes());
+    ui.diff = Some(DiffTarget {
+        source: DiffSource::Unstaged, file: "draft.txt".into(), untracked: true, parent: None,
+    });
+    ui.return_from_working_changes();
+    assert_eq!(ui.selection(), Selection::Commit("tip".into()));
+    assert_eq!(ui.diff, Some(diff));
+    assert_eq!(ui.multi, ["base", "tip"]);
+    assert_eq!(ui.comparison_order, Some(["tip".into(), "base".into()]));
+    assert!(!ui.can_return_from_working_changes());
 }
 
 /// A commit draft: what the commit box holds, kept per repository.
@@ -129,6 +453,26 @@ impl Draft {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn merge_parent_switch_preserves_the_open_file() {
+    let target = DiffTarget {
+        source: DiffSource::Commit("merge".into()),
+        file: "shared.txt".into(), untracked: false, parent: Some("first".into()),
+    };
+    let mut ui = TabUi { diff: Some(target.clone()), commit_tree_preview: Some(target), ..Default::default() };
+    ui.set_merge_diff_parent("merge", Some("second".into()), "first");
+    assert_eq!(ui.merge_diff_parent, Some(("merge".into(), "second".into())));
+    assert_eq!(ui.diff, ui.commit_tree_preview);
+    let diff = ui.diff.as_ref().unwrap();
+    assert_eq!(diff.file, "shared.txt");
+    assert_eq!(diff.parent.as_deref(), Some("second"));
+    ui.set_merge_diff_parent("unrelated", None, "another");
+    assert_eq!(ui.diff.as_ref().unwrap().parent.as_deref(), Some("second"));
+    ui.set_merge_diff_parent("merge", None, "first");
+    assert_eq!(ui.diff.as_ref().unwrap().parent.as_deref(), Some("first"));
+}
+
 pub struct RepoTab {
     pub path: String,
     pub view: Option<RepoView>,
@@ -136,6 +480,8 @@ pub struct RepoTab {
     pub error: Option<String>,
     pub loading: bool,
     pub last_fetch: Option<std::time::Instant>,
+    pub(super) fetch_history: FetchHistory,
+    pub rebase_review: Option<gitcraft_core::actions::RebaseReview>,
     /// Bumped by every change that makes running reads stale.
     pub generation: u64,
     /// What the running full read asks for, and what the history shown was read with: loaded
@@ -153,10 +499,12 @@ pub struct RepoTab {
     /// The tab is in the background; refresh when it comes to the front (true: a full read).
     pub deferred: Option<bool>,
     pub ui: TabUi,
+    pub(super) graph_offset: egui::Vec2,
     watch: Option<gitcraft_core::watch::RepoWatch>,
     watching: bool,
     pub commit_files: HashMap<String, Loaded<Vec<CommitFile>>>,
     pub(super) commit_tree: super::right::CommitTree,
+    pub(super) stash_recovery: Option<gitcraft_core::actions::StashRecovery>,
     pub commit_details: HashMap<String, Loaded<Commit>>,
     pub signatures: HashMap<String, String>,
     pub stats: HashMap<String, gitcraft_core::files::Stats>,
@@ -198,6 +546,8 @@ impl RepoTab {
             error: None,
             loading: false,
             last_fetch: None,
+            fetch_history: FetchHistory::default(),
+            rebase_review: None,
             generation: 0,
             requested: None,
             shown_query: None,
@@ -209,10 +559,12 @@ impl RepoTab {
             page_error: None,
             deferred: None,
             ui: TabUi::default(),
+            graph_offset: egui::Vec2::ZERO,
             watch: None,
             watching: false,
             commit_files: HashMap::new(),
             commit_tree: Default::default(),
+            stash_recovery: None,
             commit_details: HashMap::new(),
             signatures: HashMap::new(),
             stats: HashMap::new(),
@@ -357,7 +709,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::Pull { .. } | Action::PullBranch { .. } => "Pull",
         Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } => "Push",
         Action::Merge { .. } | Action::MergeSquash { .. } => "Merge",
-        Action::AbortMerge => "Abort merge",
+        Action::AbortMerge { .. } => "Abort merge",
         Action::Rebase { .. } => "Rebase",
         Action::Commit { .. } => "Commit",
         Action::StashPop { .. } => "Pop stash",
@@ -365,6 +717,9 @@ fn action_caption(action: &Action) -> &'static str {
         Action::StashBranch { .. } => "Create branch from stash",
         Action::Discard { .. } | Action::DiscardAll | Action::DiscardReviewed { .. } => "Discard changes",
         Action::DeleteWorkingFile { .. } => "Delete file",
+        Action::LfsFetchObject { .. } => "Download LFS object",
+        Action::LfsCheckoutObject { .. } => "Restore LFS working file",
+        Action::SubmoduleSetUrl { .. } => "Update submodule URL",
         _ => "Git operation",
     }
 }
@@ -387,7 +742,9 @@ fn busy_label(a: &Action) -> &'static str {
         Action::CheckoutRemote { .. } => "Checking out remote branch…",
         Action::Merge { .. } => "Merging…",
         Action::Rebase { .. } => "Rebasing…",
-        Action::Stash { .. } => "Stashing…",
+        Action::LfsFetchObject { .. } => "Downloading LFS object…",
+        Action::LfsCheckoutObject { .. } => "Restoring LFS working file…",
+        Action::Stash { .. } | Action::StashTracked { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => "Stashing…",
         _ => "Working…",
     }
 }
@@ -397,7 +754,7 @@ fn spin_for(a: &Action) -> Option<&'static str> {
         Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } => Some("fetch"),
         Action::Pull { .. } => Some("pull"),
         Action::Push { .. } => Some("push"),
-        Action::Stash { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => Some("stash"),
+        Action::Stash { .. } | Action::StashTracked { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => Some("stash"),
         Action::StashPop { .. } => Some("pop"),
         _ => None,
     }
@@ -549,6 +906,11 @@ impl App {
                                 next.data.has_more = prev.data.has_more;
                                 next.history_cursor = prev.history_cursor;
                             }
+                        }
+                        if r.stash_recovery.as_ref().is_some_and(|recovery| {
+                            recovery.head != next.data.head_sha || recovery.branch != next.data.head_branch || next.data.state_note.is_some()
+                        }) {
+                            r.stash_recovery = None;
                         }
                         r.view = Some(next);
                         // A newer working-tree status arrived while this read ran: its own is older, so read again.
@@ -755,6 +1117,9 @@ impl App {
     pub(crate) fn changed(&mut self, path: &str, full: bool) {
         let Some(tab) = self.tab_of(path) else { return };
         let Some(r) = self.repo_mut(tab) else { return };
+        if full {
+            r.work.commit_identity = None;
+        }
         // A working-copy blame may be out of date now (the event doesn't say which file), also
         // one still being read: it is read again. Blames of a revision stay.
         r.history_ui.blame.retain(|(_, rev, _), _| rev.is_some());
@@ -894,7 +1259,7 @@ impl App {
             r.spinning = None;
             return self.update_busy();
         };
-        if matches!(action, Action::AbortMerge) {
+        if matches!(action, Action::AbortMerge { .. }) {
             // Older versions saved the untouched merge message as a draft. Recognize it
             // even after the app has restarted, using the message before Git removes it.
             r.work.abort_merge_prefill = r.view.as_ref().and_then(|view| view.data.merge_msg.as_deref()).map(|message| {
@@ -940,15 +1305,19 @@ impl App {
         if self.active != tab || self.dialog.is_some() || self.repo(tab).is_none_or(|r| r.path != path || !r.queue.is_empty()) {
             return false;
         }
+        use super::dialogs::{Body, Dialog};
+        use super::widgets::Kind;
         let branch = review.branch.trim_start_matches("refs/heads/");
         let destination = review.remote_ref.trim_start_matches("refs/heads/");
-        self.dialog = Some(super::dialogs::Dialog::confirm(
+        let remote = review.remote.clone();
+        let text = format!("The remote branch has commits you don't have. Fetch {remote} to review the latest references. Pull integrates changes from your configured upstream and may ask you to stash local edits first.\n\nForce Push sends {branch} to {remote}/{destination}, replacing the reviewed remote tip. Git refuses the update if the remote changes again.");
+        self.dialog = Some(Dialog::new(
             "Push rejected",
-            &format!("The remote branch has commits you don't have. Pull first, or force push {branch} to {}/{destination}. This replaces the reviewed remote tip and stops if the remote changes again.", review.remote),
-            "Force Push",
-            true,
-            super::dialogs::Then::Act(tab, Action::Push { force: true, lease: Some(true), review: Some(review) }),
-        ));
+            Body::Text(text),
+        ).choice("Fetch Remote", Kind::Primary, move |app, _| app.act(tab, Action::FetchRemote { remote }))
+            .choice("Force Push", Kind::Danger, move |app, _| {
+                app.act(tab, Action::Push { force: true, lease: Some(true), review: Some(review) })
+            }));
         true
     }
 
@@ -976,6 +1345,14 @@ impl App {
                 (DiffSource::Staged, Action::Unstage { paths }) if paths.contains(&target.file) => {
                     target.source = DiffSource::Unstaged;
                     target.untracked = r.view.as_ref().is_some_and(|view| view.data.status.unstaged.iter().any(|file| file.path == target.file && file.status == '?'));
+                }
+                (source, Action::Patch { file, op, hunk, lines, expected, .. })
+                    if target.file == *file && r.diff_ui.target.as_ref() == Some(target)
+                    && matches!((source, op),
+                        (DiffSource::Unstaged, gitcraft_core::files::PatchOp::Stage)
+                        | (DiffSource::Staged, gitcraft_core::files::PatchOp::Unstage)) =>
+                {
+                    r.diff_ui.patch_position = super::diff::patch_position(source, expected, *hunk, lines.as_deref());
                 }
                 _ => {}
             }
@@ -1025,7 +1402,7 @@ impl App {
             self.left_saved(tab, super::guard::Editor::Conflict, false);
         }
         if result.ok {
-            if matches!(action, Action::AbortMerge)
+            if matches!(action, Action::AbortMerge { .. })
                 && let Some(r) = self.repo_mut(tab)
                 && let Some(prefill) = r.work.abort_merge_prefill.take()
             {
@@ -1066,6 +1443,10 @@ impl App {
             return false;
         }
         let msg = result.message.as_str();
+        let push_destination_changed = || msg.contains("changed after confirmation") || msg.contains("stale info")
+            || msg.contains("changed while checking the remote")
+            || msg.lines().any(|line| line.contains("[rejected]") && (line.ends_with("(fetch first)") || line.ends_with("(non-fast-forward)")));
+        let push_rejected = || msg.lines().any(|line| line.contains("[remote rejected]"));
         match action {
             Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { into: Some(_), .. } | Action::MergeSquash { into: Some(_), .. } | Action::Rebase { branch: Some(_), .. } if !quiet && self.checkout_changes_dialog(tab, action, msg) => true,
             Action::Push { force: false, .. } if msg == "This repository has no remote to push to. Add one first." => {
@@ -1076,6 +1457,30 @@ impl App {
                     false,
                     super::dialogs::Then::AddRemote(tab),
                 ));
+                true
+            }
+            Action::Push { .. } if !quiet && self.active == tab && self.dialog.is_none()
+                && (push_destination_changed() || push_rejected()) => {
+                use super::dialogs::Then;
+                use super::widgets::Kind;
+                if push_destination_changed() {
+                    self.dialog = Some(Dialog::choice_list(
+                        "Update push destination",
+                        "The remote or push destination needs a fresh review. Fetch the remotes, check the destination and its latest commits, then retry Push to review the new state. Pull can guide you through temporarily stashing local edits if they block integration.",
+                        vec![("Fetch Remotes".into(), Kind::Primary, Then::Act(tab, Action::Fetch))],
+                    ));
+                } else {
+                    let mut remote_notes = msg.lines().filter_map(|line| line.trim().strip_prefix("remote: ")).take(6).collect::<Vec<_>>();
+                    if let Some(reason) = msg.lines().find(|line| line.contains("[remote rejected]")) {
+                        remote_notes.push(reason.trim());
+                    }
+                    let details = remote_notes.join("\n");
+                    self.dialog = Some(Dialog::choice_list(
+                        "Remote rejected the push",
+                        &format!("Review the server's reason and use an allowed destination or resolve the stated requirement before retrying.\n\n{details}"),
+                        vec![("Open Terminal".into(), Kind::Default, Then::OpenTerminal(tab))],
+                    ));
+                }
                 true
             }
             Action::Pull { .. } if !quiet && msg == "Set an upstream branch before pulling." => {
@@ -1142,17 +1547,19 @@ impl App {
         self.drafts.get(path).cloned().unwrap_or_default()
     }
 
-    /// Update the submodules after a pull or checkout when Preferences ask for it (the repository's "Update submodules
-    /// after pull or checkout", else General's "Keep submodules up to date"). Only repositories with submodules.
-    pub(crate) fn update_submodules_after(&mut self, tab: u64) {
-        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
-        let choice = self.repo_pref(&path, "pullCheckoutSubmodules").and_then(|v| match v {
+    pub(super) fn update_submodules_override(&self, path: &str) -> Option<bool> {
+        self.repo_pref(path, "pullCheckoutSubmodules").and_then(|v| match v {
             serde_json::Value::Bool(b) => Some(b),
             serde_json::Value::String(s) if s == "true" => Some(true),
             serde_json::Value::String(s) if s == "false" => Some(false),
             _ => None,
-        });
-        let on = choice.unwrap_or_else(|| self.settings.flag("autoUpdateSubmodules", true));
+        })
+    }
+
+    /// Update configured submodules after a pull or checkout when the effective preference is enabled.
+    pub(crate) fn update_submodules_after(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
+        let on = self.update_submodules_override(&path).unwrap_or_else(|| self.settings.flag("autoUpdateSubmodules", true));
         if on && std::path::Path::new(&path).join(".gitmodules").is_file() {
             self.act_quiet(tab, Action::SubmoduleUpdate { paths: Vec::new() }, true);
         }
@@ -1262,7 +1669,7 @@ fn saved_view(settings: &crate::settings::Store, path: &str) -> RefView {
         hidden: per("hidden"),
         solo: per("solo"),
         pinned: settings.get::<HashMap<String, String>>("pinned").and_then(|m| m.get(path).cloned()),
-        smart: settings.flag("smartBranches", false),
+        smart: super::graph::smart_branches(settings, path),
         filter: Default::default(),
     }
 }
@@ -1421,9 +1828,34 @@ fn headless_rejected_push_confirmation_submits_the_review_and_preserves_other_di
     assert!(text.contains("my-branch to origin/published"));
     let choice = dialog.choices.pop().unwrap();
     assert_eq!(choice.label, "Force Push");
+    let fetch = dialog.choices.pop().unwrap();
+    assert_eq!(fetch.label, "Fetch Remote");
     // Keep the action in the queue so the test can inspect what the button submits.
     app.repo_mut(tab).unwrap().running = Some("Test".into());
+    (fetch.then)(&mut app, &dialog.values);
+    let (action, _, _) = app.repo_mut(tab).unwrap().queue.pop_front().unwrap();
+    assert!(matches!(action, Action::FetchRemote { remote } if remote == "origin"));
     (choice.then)(&mut app, &dialog.values);
     let (action, _, _) = app.repo_mut(tab).unwrap().queue.pop_front().unwrap();
     assert!(matches!(action, Action::Push { force: true, review: Some(actual), .. } if actual == review));
+}
+
+#[cfg(test)]
+#[test]
+fn headless_push_recovery_never_offers_force_for_a_stale_review_or_server_rejection() {
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let tab = app.repo_tab_id("push-recovery-fixture");
+    app.active = tab;
+    for (message, title, choice) in [
+        ("The branch, commit, push destination or remote tip changed after confirmation. Review the push again.", "Update push destination", "Fetch Remotes"),
+        ("! [remote rejected] main -> main (pre-receive hook declined)", "Remote rejected the push", "Open Terminal"),
+    ] {
+        let action = Action::Push { force: false, lease: None, review: None };
+        assert!(app.after_action(tab, &action, &ActionResult { ok: false, message: message.into() }, false));
+        let dialog = app.dialog.take().unwrap();
+        assert_eq!(dialog.title, title);
+        assert_eq!(dialog.choices.len(), 1);
+        assert_eq!(dialog.choices[0].label, choice);
+    }
 }

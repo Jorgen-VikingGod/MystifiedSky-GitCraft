@@ -12,7 +12,7 @@ use std::path::Path;
 
 /// What an AI request produced, and where it goes.
 pub enum AiOutput {
-    CommitMessage { path: String, before: super::repo::Draft, message: ai::GeneratedCommitMessage },
+    CommitMessage { path: String, before: super::repo::Draft, message: ai::GeneratedCommitMessage, review: bool },
     StashTitle { tab: u64, before: String, text: String },
     /// `key` names what was explained (a commit, or a branch at its tip) for the recent explanations kept.
     Explain { key: Option<String>, title: String, text: String },
@@ -29,7 +29,30 @@ enum Reviewed {
     Compose,
 }
 
+pub(super) struct PendingCommitMessage {
+    path: String,
+    before: super::repo::Draft,
+    summary: String,
+    description: String,
+}
+
 impl App {
+    pub(super) fn show_pending_commit_ai(&mut self) {
+        if self.dialog.is_some() { return; }
+        let Some(PendingCommitMessage { path, before, summary, description }) = self.pending_commit_ai.pop_front() else { return; };
+        let mut text = format!("{summary}\n\n{description}");
+        if self.draft(&path) != before {
+            text.push_str("\n\nYour draft changed while this was generated.");
+        }
+        self.dialog = Some(Dialog::new("Generated commit message", super::dialogs::Body::Text(text))
+            .choice("Use generated message", Kind::Default, move |app, _| {
+                let mut draft = app.draft(&path);
+                draft.summary = summary;
+                draft.description = description;
+                app.set_draft(&path, draft);
+            }));
+    }
+
     /// Preferences > AI as the backend reads it.
     pub(crate) fn ai_config(&self) -> AiConfig {
         let mut base = serde_json::to_value(AiConfig::default()).unwrap_or_default();
@@ -92,20 +115,15 @@ impl App {
             }
         };
         match out {
-            AiOutput::CommitMessage { path, before, message } => {
+            AiOutput::CommitMessage { path, before, message, review } => {
                 let ai::GeneratedCommitMessage { summary, description, local_fallback } = message;
                 if local_fallback {
                     self.toast(true, "The AI size limit was reached. GitCraft prepared a summary from the changed files.");
                 }
                 let now = self.draft(&path);
-                if now != before {
-                    let text = format!("{summary}\n\n{description}\n\nYour draft changed while this was generated.");
-                    self.dialog = Some(Dialog::new("Generated commit message", super::dialogs::Body::Text(text)).choice("Use generated message", Kind::Default, move |app, _| {
-                        let mut d = app.draft(&path);
-                        d.summary = summary;
-                        d.description = description;
-                        app.set_draft(&path, d);
-                    }));
+                if review || now != before {
+                    self.pending_commit_ai.push_back(PendingCommitMessage { path, before, summary, description });
+                    self.show_pending_commit_ai();
                 } else {
                     let mut d = now;
                     d.summary = summary;
@@ -203,11 +221,12 @@ impl App {
         match kind {
             Reviewed::Commit => {
                 let before = self.draft(&path);
+                let review = self.ai_config().review_commit_message;
                 self.ai_run_for("Writing a commit message…", Some(tab), move || {
                     let dir = Path::new(&path);
                     let files = ai_context::take_preview(dir, PreviewKind::Commit, preview)?;
                     let message = ai::commit_message(dir, None, &files)?;
-                    Ok(AiOutput::CommitMessage { path, before, message })
+                    Ok(AiOutput::CommitMessage { path, before, message, review })
                 });
             }
             Reviewed::Stash => {
@@ -231,6 +250,95 @@ impl App {
             repo.work.commit_ai_error = None;
         }
         self.with_reviewed(tab, Reviewed::Commit);
+    }
+
+    pub(super) fn preview_commit_ai_context(&mut self, tab: u64) {
+        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let config = self.ai_config();
+        self.spawn(move || {
+            let review = (|| {
+                let dir = Path::new(&path);
+                let preview = ai_context::preview(dir, PreviewKind::Commit)?;
+                let files = ai_context::take_preview(dir, PreviewKind::Commit, preview.id)?;
+                ai::preview_commit_request(dir, &files, &config)
+            })();
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                if app.active != tab || app.dialog.is_some() || app.repo(tab).is_none_or(|repo| repo.path != path) {
+                    return;
+                }
+                match review {
+                    Ok(text) => {
+                        app.dialog = Some(Dialog::new("Review commit AI context", super::dialogs::Body::Mono(text))
+                            .width(740.0).resizable_height(600.0).cancel_label("Close"));
+                    }
+                    Err(error) => app.toast(false, error),
+                }
+            }))
+        });
+    }
+
+    pub(super) fn edit_ai_instruction_preset(&mut self, feature: &'static str, old: Option<String>) {
+        use super::dialogs::{Field, FieldKind};
+        let config = self.ai_config();
+        let existing = config.instruction_presets.get(feature);
+        let text = old.as_ref().and_then(|key| existing?.get(key)).map(String::as_str).unwrap_or_default();
+        let fields = vec![
+            Field::new("name", "Preset name", FieldKind::Text),
+            Field::new("text", "Instructions", FieldKind::Multiline(5)),
+        ];
+        let original = old.clone();
+        let validation_original = old.clone();
+        let existing_names: std::collections::HashSet<String> = existing.into_iter().flat_map(|presets| presets.keys().cloned()).collect();
+        let mut dialog = Dialog::form("AI instruction preset", fields, "Save Preset", move |app, values| {
+            let name = values.text("name").trim().to_owned();
+            let text = values.text("text");
+            let mut config = app.ai_config();
+            let presets = config.instruction_presets.entry(feature.to_owned()).or_default();
+            if presets.contains_key(&name) && original.as_ref() != Some(&name) {
+                app.toast(false, "An instruction preset already has that name for this feature.");
+                return;
+            }
+            if let Some(original) = original {
+                presets.remove(&original);
+            }
+            presets.insert(name.clone(), text);
+            config.active_instruction_presets.insert(feature.to_owned(), name);
+            app.save_instruction_presets(config);
+        }).text_value("name", old.as_deref().unwrap_or_default())
+            .text_value("text", text)
+            .checked(move |values| {
+                let name = values.text("name");
+                let name = name.trim();
+                if name.is_empty() || values.text("text").trim().is_empty() {
+                    Some(String::new())
+                } else if validation_original.as_deref() != Some(name) && existing_names.contains(name) {
+                    Some("An instruction preset already has that name for this feature.".into())
+                } else {
+                    None
+                }
+            });
+        if let Some(old) = old {
+            dialog = dialog.choice("Delete Preset", Kind::Danger, move |app, _| {
+                let mut config = app.ai_config();
+                if let Some(presets) = config.instruction_presets.get_mut(feature) {
+                    presets.remove(&old);
+                }
+                if config.active_instruction_presets.get(feature) == Some(&old) {
+                    config.active_instruction_presets.remove(feature);
+                }
+                app.save_instruction_presets(config);
+            });
+            dialog.choices.swap(0, 1);
+        }
+        self.dialog = Some(dialog);
+    }
+
+    fn save_instruction_presets(&mut self, config: AiConfig) {
+        let mut settings = self.settings.get::<serde_json::Value>("ai").filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}));
+        settings["instructionPresets"] = serde_json::json!(config.instruction_presets);
+        settings["activeInstructionPresets"] = serde_json::json!(config.active_instruction_presets);
+        self.settings.set("ai", settings);
     }
 
     pub(crate) fn ai_stash_title(&mut self, tab: u64) {

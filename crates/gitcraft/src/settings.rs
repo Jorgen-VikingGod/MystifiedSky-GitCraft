@@ -88,7 +88,11 @@ impl Store {
 
     /// A preference, or `None` when it is missing or of another type.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        serde_json::from_value(self.settings()?.get(key)?.clone()).ok()
+        serde_json::from_value(self.value(key)?.clone()).ok()
+    }
+
+    pub(crate) fn value(&self, key: &str) -> Option<&Value> {
+        self.settings()?.get(key)
     }
 
     pub fn set(&mut self, key: &str, value: impl Serialize) {
@@ -98,6 +102,16 @@ impl Store {
         if settings.get(key) != Some(&value) {
             settings.insert(key.to_owned(), value.clone());
             self.changes.settings.insert(key.to_owned(), Some(value));
+            self.touch();
+        }
+    }
+
+    /// Remove this profile's override so the application default supplies the value.
+    pub fn clear(&mut self, key: &str) {
+        if self.doc.get_mut("settings").and_then(Value::as_object_mut)
+            .and_then(|settings| settings.remove(key)).is_some()
+        {
+            self.changes.settings.insert(key.to_owned(), None);
             self.touch();
         }
     }

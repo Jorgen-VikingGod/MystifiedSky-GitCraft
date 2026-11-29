@@ -73,6 +73,39 @@ pub fn make_patch(dir: &Path, shas: &[String]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// List the exact paths named by the prepared patch bytes, including both sides of renames.
+pub fn patch_paths(dir: &Path, bytes: &[u8]) -> Result<Vec<String>, String> {
+    let mut paths = std::collections::BTreeSet::new();
+    let mut collect = |args: &[&str]| -> Result<(), String> {
+        let output = crate::read_jobs::run_bytes(git::git_command(dir, args), 8 * 1024 * 1024, Some(bytes.to_vec()));
+        if !output.ok {
+            return Err(git::redact_diagnostic(String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        let paths_text = std::str::from_utf8(&output.stdout)
+            .map_err(|_| "The patch contains a path that is not valid UTF-8.")?;
+        let mut records = paths_text.split_terminator('\0');
+        while let Some(record) = records.next() {
+            let path = record.splitn(3, '\t').nth(2).ok_or("Git could not list all paths in the patch.")?;
+            if path.is_empty() {
+                for _ in 0..2 {
+                    let name = records.next().filter(|name| !name.is_empty()).ok_or("Git could not identify both paths in a renamed file.")?;
+                    paths.insert(name.to_owned());
+                }
+            } else {
+                paths.insert(path.to_owned());
+            }
+        }
+        Ok(())
+    };
+    collect(&["apply", "--numstat", "-z"])?;
+    // Git apply normally reports only the destination of a rename or copy.
+    if bytes.split(|byte| *byte == b'\n').any(|line| line.starts_with(b"rename from ") || line.starts_with(b"copy from ")) {
+        collect(&["apply", "--reverse", "--numstat", "-z"])?;
+    }
+    if paths.is_empty() { return Err("No paths found in the patch.".into()); }
+    Ok(paths.into_iter().collect())
+}
+
 /// The email subject: "Subject: [PATCH] …" for one patch,
 /// "[PATCH n/total]" when there are several (start number 1).
 fn number_subject(patch: &mut Vec<u8>, n: usize, total: usize) {
@@ -178,6 +211,77 @@ pub fn commit_template(dir: &Path) -> Result<Option<(String, String)>, String> {
     Ok(Some((summary.to_owned(), description.trim().to_owned())))
 }
 
+pub struct PatchPreview {
+    pub mailbox: bool,
+    pub summary: String,
+    pub excerpt: String,
+    pub excerpt_truncated: bool,
+    pub direct_error: Option<String>,
+    pub digest: [u8; 32],
+}
+
+/// Preview and apply each work from a stable copy so the reviewed bytes match what Git sees.
+fn snapshot_patch(file: &Path) -> Result<(tempfile::NamedTempFile, [u8; 32]), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let copy = || -> std::io::Result<_> {
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Select a regular file"));
+        }
+        let mut source = std::fs::File::open(file)?;
+        let mut snapshot = tempfile::NamedTempFile::new()?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buffer[..read]);
+            snapshot.write_all(&buffer[..read])?;
+        }
+        snapshot.flush()?;
+        Ok((snapshot, digest.finalize().into()))
+    };
+    copy().map_err(|error| format!("Could not read the patch for review: {error}"))
+}
+
+pub fn preview_patch_file(dir: &Path, file: &Path) -> Result<PatchPreview, String> {
+    use std::io::Read;
+    const PREVIEW_BYTES: usize = 24 * 1024;
+    let (snapshot, digest) = snapshot_patch(file)?;
+    let path = snapshot.path().to_str().ok_or("The temporary patch path contains unsupported characters.")?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(snapshot.path()).and_then(|input| input.take(PREVIEW_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("Could not read the patch preview: {error}"))?;
+    let mailbox = bytes.starts_with(b"From ");
+    let stats = git::run_limited(dir, &["apply", "--stat", "--summary", "--", path], 256 * 1024);
+    let summary = if stats.ok {
+        stats.stdout
+    } else if mailbox {
+        "The file summary is unavailable for this mailbox. Git will decode the messages when you import them.".into()
+    } else {
+        return Err(stats.message());
+    };
+    let direct_error = if mailbox {
+        None
+    } else {
+        let check = git::run_limited(dir, &["apply", "--check", "--index", "--", path], 64 * 1024);
+        (!check.ok).then(|| check.message())
+    };
+    let excerpt_truncated = bytes.len() > PREVIEW_BYTES;
+    bytes.truncate(PREVIEW_BYTES);
+    Ok(PatchPreview { mailbox, summary, excerpt: String::from_utf8_lossy(&bytes).into_owned(), excerpt_truncated, direct_error, digest })
+}
+
+pub fn apply_reviewed_patch(dir: &Path, file: &Path, expected: [u8; 32], run: &dyn Fn(&[&str]) -> git::GitOut) -> git::GitOut {
+    match snapshot_patch(file) {
+        Ok((snapshot, digest)) if digest == expected => apply_patch_file(dir, snapshot.path(), run),
+        Ok(_) => git::GitOut::failed("The patch file changed after you reviewed it. Open the preview again before applying."),
+        Err(error) => git::GitOut::failed(&error),
+    }
+}
+
 /// Apply a patch file: mailbox patches become commits (`git am`), plain diffs change the working folder.
 pub fn apply_patch_file(dir: &Path, file: &Path, run: &dyn Fn(&[&str]) -> git::GitOut) -> git::GitOut {
     use std::io::{BufRead, BufReader};
@@ -204,11 +308,13 @@ pub fn apply_patch_file(dir: &Path, file: &Path, run: &dyn Fn(&[&str]) -> git::G
 
 #[derive(Serialize, Default, Clone)]
 pub struct RepoSummary {
-    /// False when the folder is gone or isn't a repository ("Repo is unreachable and may have been deleted").
+    /// False when the folder or its Git working copy could not be read.
     pub exists: bool,
+    pub unavailable: Option<String>,
     pub branch: Option<String>,
     /// Changed files in the working folder (the "WIP summary").
     pub changes: usize,
+    pub conflicted: bool,
     pub ahead: u32,
     pub behind: u32,
     /// The checked-out branch's upstream (`origin/main`), when it has one.
@@ -218,15 +324,19 @@ pub struct RepoSummary {
 
 /// Branch, uncommitted-change count and ahead / behind for the Repository Management list.
 pub fn repo_summary(dir: &Path) -> RepoSummary {
-    if !dir.is_dir() {
-        return RepoSummary::default();
+    let unavailable = |reason| RepoSummary { unavailable: Some(reason), ..Default::default() };
+    match dir.metadata() {
+        Ok(metadata) if !metadata.is_dir() => return unavailable("The saved path is a file. Choose the repository folder.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return unavailable("The repository folder could not be found.".into()),
+        Err(error) => return unavailable(format!("Could not open the repository folder. {error}")),
+        Ok(_) => {}
     }
     // Use the same recursion and rename rules as the working-directory lists.
     // NUL records keep filenames containing line breaks from inflating the count.
     let options = git::status_options();
     let o = git::run(dir, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", &options[0], &options[1]]);
     if !o.ok {
-        return RepoSummary::default();
+        return unavailable(git::redact_diagnostic(&o.message()));
     }
     let mut s = RepoSummary { exists: true, ..Default::default() };
     if dir.join(".git").is_file() {
@@ -251,6 +361,7 @@ pub fn repo_summary(dir: &Path) -> RepoSummary {
         } else if line.starts_with("1 ") || line.starts_with("u ") || line.starts_with("? ") {
             // Each porcelain entry represents a path, even when both index and worktree changed.
             s.changes += 1;
+            s.conflicted |= line.starts_with("u ");
         }
     }
     s
@@ -321,6 +432,9 @@ pub struct ConflictCheck {
     pub files: Vec<String>,
     /// The check could not run (no target branch, or Git too old).
     pub note: Option<String>,
+    /// Exact tips passed to merge-tree, so file previews use the same revisions.
+    #[serde(skip)]
+    pub revisions: Option<[String; 2]>,
 }
 
 /// Prefer the default branch advertised by the current branch's upstream remote.
@@ -396,23 +510,31 @@ pub fn conflict_check(dir: &Path, target: Option<&str>) -> ConflictCheck {
     let Some(target) = target.map(|s| s.to_string()).or_else(|| default_target(dir)) else {
         return ConflictCheck { note: Some("No target branch to compare with.".into()), ..Default::default() };
     };
+    let target_commit = format!("{target}^{{commit}}");
+    let tips = git::run(dir, &["rev-parse", "--revs-only", "--end-of-options", "HEAD^{commit}", &target_commit]);
+    let commits: Vec<&str> = tips.stdout.lines().filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).collect();
+    let [head, incoming] = commits.as_slice() else {
+        return ConflictCheck { target, note: Some("Git could not resolve both commits for the preview.".into()), ..Default::default() };
+    };
+    let mut check = ConflictCheck { target, revisions: Some([(*head).into(), (*incoming).into()]), ..Default::default() };
     let mut args = merge_config(dir);
     // Git 2.38 supports merge-tree. Its default similarity threshold is
     // already 50%, matching the threshold passed explicitly to git merge.
-    args.extend(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--", "HEAD", &target].map(str::to_owned));
+    args.extend(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--", head, incoming].map(str::to_owned));
     let o = git::run(dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
     // Exit 0 means clean. On conflict, Git emits the tree ID followed by NUL-delimited paths.
     if o.ok {
-        return ConflictCheck { target, ..Default::default() };
+        return check;
     }
     if let Some((tree, paths)) = o.stdout.split_once('\0') {
         if matches!(tree.len(), 40 | 64) && tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            let files: Vec<String> = paths.split_terminator('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
-            let note = files.is_empty().then(|| "Git reported a merge conflict without naming a file.".into());
-            return ConflictCheck { target, files, note };
+            check.files = paths.split_terminator('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
+            check.note = check.files.is_empty().then(|| "Git reported a merge conflict without naming a file.".into());
+            return check;
         }
     }
-    ConflictCheck { target, files: vec![], note: Some(o.message()) }
+    check.note = Some(o.message());
+    check
 }
 
 #[cfg(test)]
@@ -428,6 +550,27 @@ mod tests {
         assert!(!branch_pattern_matches("origin/feature/*", "origin/feature/x/y"));
         assert!(!branch_pattern_matches("origin/main", "origin/mainline"));
         assert!(branch_pattern_matches("release-*", "release-1.2"));
+    }
+
+    #[test]
+    fn private_patch_review_lists_both_paths_of_a_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let git = |args: &[&str]| {
+            let result = git::run(dir, args);
+            assert!(result.ok, "{}", result.message());
+        };
+        git(&["init", "-qb", "main"]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        fs::write(dir.join("before name.txt"), "Sample data\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "Fixture"]);
+        git(&["mv", "before name.txt", "after name.txt"]);
+        let patch = make_patch(dir, &[]).unwrap();
+        assert_eq!(patch_paths(dir, &patch).unwrap(), ["after name.txt", "before name.txt"]);
+        assert!(!git::run(dir, &["diff", "--cached", "--quiet"]).ok);
     }
 
     #[test]
@@ -461,6 +604,7 @@ mod tests {
         // Patch of a commit, applied as a commit on another branch.
         let patch = String::from_utf8(make_patch(&d, std::slice::from_ref(&side)).unwrap()).unwrap();
         assert!(patch.starts_with("From "));
+        assert_eq!(patch_paths(&d, patch.as_bytes()).unwrap(), [" café.txt"]);
         assert!(patch.lines().any(|l| l == "Subject: [PATCH] side change"), "{patch}");
         assert_eq!(patch.lines().filter(|l| l.starts_with("Subject: ")).count(), 1);
         let series = String::from_utf8(make_patch(&d, &[side.clone(), side.clone()]).unwrap()).unwrap();
@@ -470,13 +614,52 @@ mod tests {
         let pf = d.join("..").join(format!("gitcraft-extras-{}.patch", std::process::id()));
         fs::write(&pf, patch).unwrap();
         g(&["checkout", "-q", "-b", "other", "main~1"]);
-        assert!(apply_patch_file(&d, &pf, &|a: &[&str]| git::run(&d, a)).ok);
+        let review = preview_patch_file(&d, &pf).unwrap();
+        assert!(review.mailbox && review.summary.contains(".txt"));
+        assert!(apply_reviewed_patch(&d, &pf, review.digest, &|a: &[&str]| git::run(&d, a)).ok);
         assert_eq!(git::run(&d, &["log", "-1", "--format=%s"]).stdout.trim(), "side change");
         // Patch of uncommitted work.
         fs::write(d.join(" café.txt"), "wip\n").unwrap();
         assert!(String::from_utf8(make_patch(&d, &[]).unwrap()).unwrap().contains("+wip"));
         let _ = fs::remove_file(&pf);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reviewing_a_patch_reports_mismatches_and_requires_the_reviewed_bytes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let run = |args: &[&str]| git::run(&repo, args);
+        assert!(run(&["init", "-b", "main"]).ok);
+        assert!(run(&["config", "core.autocrlf", "false"]).ok);
+        let file = repo.join("notes.txt");
+        fs::write(&file, "before\n").unwrap();
+        assert!(run(&["add", "notes.txt"]).ok);
+        fs::write(&file, "after\n").unwrap();
+        let plain = run(&["diff", "--binary"]).stdout;
+        let patch = fixture.path().join("notes.patch");
+        fs::write(&patch, &plain).unwrap();
+        let failed = preview_patch_file(&repo, &patch).unwrap();
+        assert!(failed.direct_error.as_deref().unwrap().contains("notes.txt"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "after\n");
+        fs::write(&file, "before\n").unwrap();
+        // Establish the clean index stat entry before checking that the preview leaves it alone.
+        let refreshed = run(&["update-index", "--refresh"]);
+        assert!(refreshed.ok, "{}", refreshed.message());
+        let index_path = repo.join(".git/index");
+        let index = fs::read(&index_path).unwrap();
+        let preview = preview_patch_file(&repo, &patch).unwrap();
+        assert!(!preview.mailbox && preview.direct_error.is_none(), "{:?}", preview.direct_error);
+        assert_eq!(fs::read(index_path).unwrap(), index);
+        assert!(preview.summary.contains("notes.txt"));
+        assert!(preview.excerpt.contains("@@ -1 +1 @@"));
+        fs::write(&patch, plain.replace("+after", "+other")).unwrap();
+        assert!(apply_reviewed_patch(&repo, &patch, preview.digest, &run).message().contains("changed after you reviewed"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "before\n");
+        fs::write(&patch, &plain).unwrap();
+        assert!(apply_reviewed_patch(&repo, &patch, preview.digest, &run).ok);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "after\n");
     }
 
     #[test]
@@ -544,14 +727,17 @@ mod tests {
 
     #[test]
     fn summary_of_a_missing_folder_and_a_repo() {
-        assert!(!repo_summary(Path::new("Z:/surely/not/here")).exists);
         let d = std::env::temp_dir().join(format!("gitcraft-summary-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
+        let absent = repo_summary(&d.join("missing"));
+        assert!(!absent.exists && absent.unavailable.as_deref() == Some("The repository folder could not be found."));
+        let empty = repo_summary(&d);
+        assert!(!empty.exists && empty.unavailable.is_some());
         assert!(git::run(&d, &["init", "-q", "-b", "main"]).ok);
         fs::write(d.join("x.txt"), "x").unwrap();
         let s = repo_summary(&d);
-        assert!(s.exists && s.changes == 1 && s.branch.as_deref() == Some("main"));
+        assert!(s.exists && s.unavailable.is_none() && s.changes == 1 && s.branch.as_deref() == Some("main"));
         // Personal settings must not hide files or collapse a new directory into one change.
         assert!(git::run(&d, &["config", "status.showUntrackedFiles", "no"]).ok);
         fs::create_dir_all(d.join("nested")).unwrap();

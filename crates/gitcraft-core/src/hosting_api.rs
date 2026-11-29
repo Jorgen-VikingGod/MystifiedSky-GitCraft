@@ -81,6 +81,96 @@ pub(crate) fn q(s: &str) -> String {
         .collect()
 }
 
+/// The repository, account and branch the user saw before approving a new patch file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivatePatchDestination {
+    pub repository: String,
+    pub branch: String,
+    pub file: String,
+    pub head: String,
+    pub account: String,
+    repository_id: u64,
+    account_id: u64,
+}
+
+fn check_private_patch_destination(
+    repository: &str,
+    branch: &str,
+    file: &str,
+    request: &mut impl FnMut(&str, &str, Option<Value>) -> Result<Value, String>,
+) -> Result<PrivatePatchDestination, String> {
+    let valid_name = |value: &str| !value.is_empty() && !matches!(value, "." | "..") &&
+        value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    let (owner, project) = repository.split_once('/').filter(|(owner, project)| valid_name(owner) && valid_name(project))
+        .ok_or("Enter a GitHub repository as owner/repository.")?;
+    if branch.is_empty() || branch.starts_with(['-', '.']) || branch.contains("..") || branch.chars().any(char::is_control) {
+        return Err("Enter the name of an existing destination branch.".into());
+    }
+    if !valid_name(file) || !file.ends_with(".patch") {
+        return Err("Enter a patch filename ending in .patch. Use letters, numbers, dots, hyphens or underscores.".into());
+    }
+    let root = format!("/repos/{}/{}", q(owner), q(project));
+    let repo = request("GET", &root, None)?;
+    if repo["private"] != true || repo["visibility"] != "private" || repo["archived"] == true || repo["disabled"] == true {
+        return Err("Choose an active GitHub repository with private visibility.".into());
+    }
+    let account = request("GET", "/user", None)?;
+    let account_id = account["id"].as_u64().filter(|id| *id != 0).ok_or("GitHub did not confirm the signed-in account.")?;
+    let account = account["login"].as_str().filter(|login| !login.is_empty()).ok_or("GitHub did not confirm the signed-in account name.")?;
+    let repository_id = repo["id"].as_u64().filter(|id| *id != 0).ok_or("GitHub did not confirm the repository identity.")?;
+    let controls_repository = repo["owner"]["id"].as_u64() == Some(account_id) || repo["permissions"]["admin"] == true;
+    if !controls_repository || repo["permissions"]["push"] != true {
+        return Err("Choose a private repository that you own or administer and can write to.".into());
+    }
+    let branch_data = request("GET", &format!("{root}/branches/{}", q(branch)), None)?;
+    let head = branch_data["commit"]["sha"].as_str().filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|_| branch_data["name"].as_str() == Some(branch)).ok_or("GitHub did not confirm the destination branch.")?;
+    let path = format!("{root}/contents/gitcraft-patches/{}?ref={}", q(file), q(branch));
+    match request("GET", &path, None) {
+        Err(error) if error.starts_with("404:") => {}
+        Ok(_) => return Err("A file with that name already exists on the destination branch.".into()),
+        Err(error) => return Err(error),
+    }
+    Ok(PrivatePatchDestination { repository: repository.to_owned(), branch: branch.to_owned(), file: file.to_owned(),
+        head: head.to_owned(), account: account.to_owned(), repository_id, account_id })
+}
+
+pub fn review_private_github_patch(repository: &str, branch: &str, file: &str) -> Result<PrivatePatchDestination, String> {
+    let credential = auth("github")?;
+    let base = api_base("github");
+    check_private_patch_destination(repository, branch, file, &mut |method, path, body| http(method, &format!("{base}{path}"), &credential, body))
+}
+
+fn upload_private_patch(
+    reviewed: &PrivatePatchDestination,
+    bytes: &[u8],
+    request: &mut impl FnMut(&str, &str, Option<Value>) -> Result<Value, String>,
+) -> Result<String, String> {
+    use base64::Engine;
+    let current = check_private_patch_destination(&reviewed.repository, &reviewed.branch, &reviewed.file, request)?;
+    if &current != reviewed {
+        return Err("The signed-in account, repository or branch tip changed. Review the patch again before uploading.".into());
+    }
+    let root = reviewed.repository.split('/').map(q).collect::<Vec<_>>().join("/");
+    let file = q(&reviewed.file);
+    let response = request("PUT", &format!("/repos/{root}/contents/gitcraft-patches/{file}"), Some(json!({
+        "message": format!("Share {}", reviewed.file),
+        "branch": reviewed.branch,
+        "content": base64::engine::general_purpose::STANDARD.encode(bytes),
+    })))?;
+    if let Some(sha) = response["commit"]["sha"].as_str().filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+        Ok(format!("https://github.com/{root}/commit/{sha}"))
+    } else {
+        Err("GitHub accepted the request but did not return a commit link. Check the destination branch before trying again.".into())
+    }
+}
+
+pub fn upload_private_github_patch(reviewed: &PrivatePatchDestination, bytes: &[u8]) -> Result<String, String> {
+    let credential = auth("github")?;
+    let base = api_base("github");
+    upload_private_patch(reviewed, bytes, &mut |method, path, body| http(method, &format!("{base}{path}"), &credential, body))
+}
+
 pub(crate) fn github_pr(v: &Value) -> PullRequest {
     PullRequest {
         number: v["number"].as_u64().unwrap_or(0),
@@ -1255,9 +1345,350 @@ pub fn merged_source(r: &RemoteRepo, number: u64, expected: &str) -> Result<Pull
 
 #[derive(Serialize, Default)]
 pub struct Launchpad {
-    pub pull_requests: Vec<PullRequest>,
+    pub pull_requests: Vec<LaunchpadPullRequest>,
     pub issues: Vec<Issue>,
     pub errors: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct LaunchpadPullRequest {
+    #[serde(flatten)]
+    pull_request: PullRequest,
+    attention: &'static str,
+    checks: &'static str,
+    checks_url: Option<String>,
+    same_repository: bool,
+    can_retarget: bool,
+    requested_reviewers: Option<Vec<String>>,
+    role: &'static str,
+    roles: Vec<&'static str>,
+    labels: Vec<String>,
+    update_snooze: bool,
+}
+
+impl From<PullRequest> for LaunchpadPullRequest {
+    fn from(pull_request: PullRequest) -> Self {
+        let attention = if pull_request.draft { "draft" } else { "unknown" };
+        Self { pull_request, attention, checks: "unknown", checks_url: None, same_repository: false, can_retarget: false, requested_reviewers: None, role: "", roles: Vec::new(), labels: Vec::new(), update_snooze: true }
+    }
+}
+
+fn launchpad_check_url(value: &Value) -> Option<String> {
+    let url = url::Url::parse(value.as_str()?).ok()?;
+    (url.scheme() == "https" && url.host_str().is_some()
+        && url.username().is_empty() && url.password().is_none()).then(|| url.into())
+}
+
+fn github_launchpad_check_url(rollup: &Value, checks: &str) -> Option<String> {
+    rollup["contexts"]["nodes"].as_array()?.iter().find_map(|check| {
+        let matches_status = match checks {
+            "passing" => check["state"] == "SUCCESS" || check["conclusion"] == "SUCCESS",
+            "failing" => matches!(check["state"].as_str(), Some("ERROR" | "FAILURE"))
+                || matches!(check["conclusion"].as_str(), Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE")),
+            "pending" => matches!(check["state"].as_str(), Some("PENDING" | "EXPECTED"))
+                || check["status"].as_str().is_some_and(|status| status != "COMPLETED"),
+            _ => false,
+        };
+        matches_status.then(|| launchpad_check_url(&check["detailsUrl"])
+            .or_else(|| launchpad_check_url(&check["targetUrl"]))).flatten()
+    })
+}
+
+fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
+    let author = s(&node["author"]["login"]);
+    let requested = node["reviewRequests"]["nodes"].as_array().is_some_and(|requests| {
+        !viewer.is_empty() && requests.iter().any(|request| {
+            request["requestedReviewer"]["login"].as_str().is_some_and(|login| login.eq_ignore_ascii_case(viewer))
+        })
+    });
+    let role = if !viewer.is_empty() && author.eq_ignore_ascii_case(viewer) {
+        "author"
+    } else if requested {
+        "requested reviewer"
+    } else {
+        ""
+    };
+    let draft = node["isDraft"] == true;
+    let review = node["reviewDecision"].as_str().unwrap_or_default();
+    let merge = node["mergeStateStatus"].as_str().unwrap_or_default();
+    let checks = match node["statusCheckRollup"]["state"].as_str() {
+        Some("SUCCESS") => "passing",
+        Some("FAILURE" | "ERROR") => "failing",
+        Some("PENDING" | "EXPECTED") => "pending",
+        _ => "unknown",
+    };
+    let attention = match (draft, review, merge, checks) {
+        (true, _, _, _) => "draft",
+        (_, "CHANGES_REQUESTED", _, _) => "changes_requested",
+        (_, _, _, "failing" | "pending") => "checks_blocked",
+        (_, "REVIEW_REQUIRED", _, _) => "review_needed",
+        _ if requested => "review_needed",
+        (_, _, "DIRTY" | "BEHIND" | "BLOCKED" | "UNSTABLE", _) => "merge_blocked",
+        (_, _, "CLEAN", "passing") => "ready",
+        _ => "unknown",
+    };
+    let repo = s(&node["repository"]["nameWithOwner"]);
+    let same_repository = !repo.is_empty() && repo.eq_ignore_ascii_case(&s(&node["headRepository"]["nameWithOwner"]));
+    let requested_reviewers = node["reviewRequests"]["nodes"].as_array().and_then(|nodes| {
+        let names = collect_reviewers(nodes.iter().map(|node| {
+            let reviewer = &node["requestedReviewer"];
+            reviewer["login"].as_str().or(reviewer["combinedSlug"].as_str()).unwrap_or_default()
+        }));
+        (!names.is_empty() || nodes.is_empty()).then_some(names)
+    });
+    LaunchpadPullRequest {
+        pull_request: PullRequest {
+            number: node["number"].as_u64().unwrap_or(0),
+            title: s(&node["title"]),
+            author,
+            source: s(&node["headRefName"]),
+            source_sha: s(&node["headRefOid"]),
+            target: s(&node["baseRefName"]),
+            draft,
+            state: "open".into(),
+            url: s(&node["url"]),
+            updated: s(&node["updatedAt"]),
+            repo,
+            ..Default::default()
+        },
+        attention,
+        checks,
+        checks_url: github_launchpad_check_url(&node["statusCheckRollup"], checks),
+        same_repository,
+        can_retarget: same_repository && node["viewerCanUpdate"] == true,
+        requested_reviewers,
+        role,
+        roles: if role.is_empty() { Vec::new() } else { vec![role] },
+        labels: Vec::new(),
+        update_snooze: true,
+    }
+}
+
+#[test]
+fn launchpad_check_links_match_status_and_require_https() {
+    let node = json!({"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
+        {"conclusion":"SUCCESS","detailsUrl":"https://example.com/passing"},
+        {"conclusion":"FAILURE","detailsUrl":"file:///tmp/result"},
+        {"state":"ERROR","targetUrl":"https://name:secret@example.com/failure"},
+        {"conclusion":"TIMED_OUT","detailsUrl":"https://example.com/timed-out"}
+    ]}}});
+    assert_eq!(github_dashboard_pr(&node, "").checks_url.as_deref(), Some("https://example.com/timed-out"));
+    let item = json!({"head_pipeline":{"status":"running","web_url":"https://example.com/pipeline/4"}});
+    assert_eq!(gitlab_dashboard_pr(&item, "").checks_url.as_deref(), Some("https://example.com/pipeline/4"));
+}
+
+#[cfg(test)]
+#[test]
+fn github_launchpad_distinguishes_checks_from_readiness() {
+    let mut node = json!({"number": 5, "mergeStateStatus": "CLEAN", "author": {"login":"owner"}});
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "unknown");
+    node["statusCheckRollup"] = json!({"state":"PENDING"});
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "checks_blocked");
+    node["statusCheckRollup"] = json!({"state":"SUCCESS"});
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "ready");
+    node["reviewDecision"] = json!("CHANGES_REQUESTED");
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "changes_requested");
+    node["reviewDecision"] = json!(null);
+    node["reviewRequests"] = json!({"nodes":[{"requestedReviewer":{"login":"viewer"}}]});
+    let requested = github_dashboard_pr(&node, "viewer");
+    assert_eq!(requested.attention, "review_needed");
+    assert_eq!(requested.role, "requested reviewer");
+}
+
+/// Enrich the current search page in one bounded query. Credentials without GraphQL access
+/// still see all paginated REST results, with unknown review and check status.
+fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
+    const QUERY: &str = r#"
+        query Launchpad($ids: [ID!]!) {
+          viewer { login }
+          nodes(ids: $ids) {
+              ... on PullRequest {
+                id
+                number title url state isDraft updatedAt headRefName headRefOid baseRefName viewerCanUpdate
+                repository { nameWithOwner }
+                headRepository { nameWithOwner }
+                author { login }
+                reviewDecision mergeStateStatus
+                statusCheckRollup {
+                  state
+                  contexts(first: 8) {
+                    nodes {
+                      ... on CheckRun { detailsUrl status conclusion }
+                      ... on StatusContext { targetUrl state }
+                    }
+                  }
+                }
+                reviewRequests(first: 20) {
+                  nodes { requestedReviewer { ... on User { login } ... on Team { combinedSlug } } }
+                }
+              }
+          }
+        }
+    "#;
+    let ids: Vec<_> = rows.iter().filter_map(|row| row["node_id"].as_str()).take(50).collect();
+    let mut details = std::collections::HashMap::new();
+    if let Some(auth) = (!ids.is_empty()).then(|| auth(id).ok()).flatten() {
+        let base = api_base(id);
+        let endpoint = format!("{}/graphql", base.strip_suffix("/v3").unwrap_or(&base));
+        if let Ok(response) = http("POST", &endpoint, &auth, Some(json!({"query": QUERY, "variables": {"ids": ids}}))) {
+            let data = &response["data"];
+            let viewer = data["viewer"]["login"].as_str().unwrap_or("");
+            for node in data["nodes"].as_array().into_iter().flatten() {
+                if let Some(id) = node["id"].as_str() {
+                    details.insert(id.to_owned(), match node["state"].as_str() {
+                        Some("CLOSED" | "MERGED") => None,
+                        _ => Some(github_dashboard_pr(node, viewer)),
+                    });
+                }
+            }
+        }
+    }
+    rows.iter().filter_map(|row| {
+        let issue = github_issue(row);
+        let mut pr = match details.remove(row["node_id"].as_str().unwrap_or_default()) {
+            Some(enriched) => enriched?,
+            None => LaunchpadPullRequest::from(PullRequest {
+                number: issue.number, title: issue.title, author: issue.author, repo: issue.repo, state: "open".into(),
+                url: issue.url, updated: issue.updated, draft: row["draft"].as_bool().unwrap_or(false),
+                ..Default::default()
+            }),
+        };
+        pr.labels = issue.labels;
+        Some(pr)
+    }).collect()
+}
+
+fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
+    let mut pr = LaunchpadPullRequest::from(gitlab_mr(item));
+    pr.role = if scope == "created_by_me" { "author" } else { "assignee" };
+    pr.roles.push(pr.role);
+    pr.labels = list(&item["labels"]).into_iter().filter_map(|label| label.as_str().map(str::to_owned)).collect();
+    let merge = item["detailed_merge_status"].as_str().unwrap_or_default();
+    pr.checks = match item["head_pipeline"]["status"].as_str() {
+        Some("success") => "passing",
+        Some("failed" | "canceled") => "failing",
+        Some("running" | "pending" | "created" | "preparing") => "pending",
+        _ if merge == "ci_still_running" => "pending",
+        _ => "unknown",
+    };
+    pr.checks_url = launchpad_check_url(&item["head_pipeline"]["web_url"]);
+    pr.same_repository = item["source_project_id"].as_u64().filter(|id| *id != 0)
+        .is_some_and(|id| item["target_project_id"].as_u64() == Some(id));
+    pr.requested_reviewers = item["reviewers"].as_array().map(|reviewers| {
+        collect_reviewers(reviewers.iter().filter_map(|reviewer| reviewer["username"].as_str()))
+    });
+    pr.attention = match (pr.pull_request.draft, merge, pr.checks) {
+        (true, _, _) | (_, "draft_status", _) => "draft",
+        (_, "requested_changes", _) => "changes_requested",
+        (_, "ci_still_running" | "ci_must_pass" | "status_checks_must_pass" | "security_policy_pipeline_check", _) => "checks_blocked",
+        (_, _, "failing" | "pending") => "checks_blocked",
+        (_, "not_approved", _) => "review_needed",
+        (_, "conflict" | "merge_request_blocked" | "need_rebase" | "discussions_not_resolved" | "security_policy_violations", _) => "merge_blocked",
+        (_, "mergeable", "passing") => "ready",
+        _ => "unknown",
+    };
+    pr
+}
+
+fn collect_reviewers<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut names: Vec<_> = names.map(str::trim).filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase()).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StackRetarget {
+    service: String,
+    repository: String,
+    pub number: u64,
+    pub current_base: String,
+    pub requested_base: String,
+    pub source: String,
+    pub source_sha: String,
+    pub current_base_sha: String,
+    pub requested_base_sha: String,
+}
+
+fn github_repository_path(repository: &str) -> bool {
+    let valid = |part: &str| !part.is_empty() && !matches!(part, "." | "..")
+        && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    repository.split_once('/').is_some_and(|(owner, name)| valid(owner) && valid(name))
+}
+
+fn stack_retarget_from_response(
+    service: &str, repository: &str, number: u64, target: &str, pr: &Value, branch: &Value,
+) -> Result<StackRetarget, String> {
+    let oid = |value: &Value| {
+        let value = s(value);
+        (matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(value)
+    };
+    let in_repository = |value: &Value| value["repo"]["full_name"].as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(repository));
+    if pr["number"].as_u64() != Some(number) || pr["state"] != "open"
+        || !in_repository(&pr["head"]) || !in_repository(&pr["base"])
+    {
+        return Err("The pull request is no longer open in the reviewed repository.".into());
+    }
+    let source = s(&pr["head"]["ref"]);
+    let current_base = s(&pr["base"]["ref"]);
+    if target.is_empty() || source.is_empty() || current_base.is_empty()
+        || target == source || target == current_base || branch["name"] != target
+    {
+        return Err("Choose a different existing target branch in this repository.".into());
+    }
+    Ok(StackRetarget {
+        service: service.into(),
+        repository: repository.into(),
+        number,
+        current_base,
+        requested_base: target.into(),
+        source,
+        source_sha: oid(&pr["head"]["sha"]).ok_or("The source commit is unavailable.")?,
+        current_base_sha: oid(&pr["base"]["sha"]).ok_or("The current base commit is unavailable.")?,
+        requested_base_sha: oid(&branch["commit"]["sha"]).ok_or("The requested base commit is unavailable.")?,
+    })
+}
+
+pub fn review_stack_retarget(service: &str, repository: &str, number: u64, target: &str) -> Result<StackRetarget, String> {
+    if !matches!(service, "github" | "github-enterprise") || !github_repository_path(repository) || number == 0 || target.is_empty() {
+        return Err("This pull request cannot be retargeted here.".into());
+    }
+    let pr = get(service, &format!("/repos/{repository}/pulls/{number}"))?;
+    let branch = get(service, &format!("/repos/{repository}/branches/{}", q(target)))?;
+    stack_retarget_from_response(service, repository, number, target, &pr, &branch)
+}
+
+pub fn apply_stack_retarget(reviewed: &StackRetarget) -> Result<bool, String> {
+    let service = &reviewed.service;
+    let repository = &reviewed.repository;
+    let number = reviewed.number;
+    if review_stack_retarget(service, repository, number, &reviewed.requested_base)? != *reviewed {
+        return Err("The source or a base branch changed after review. Review the pull request again.".into());
+    }
+    let updated = send(service, "PATCH", &format!("/repos/{repository}/pulls/{number}"), json!({ "base": reviewed.requested_base }))?;
+    Ok(updated["base"]["ref"] == reviewed.requested_base
+        && updated["base"]["sha"] == reviewed.requested_base_sha)
+}
+
+#[test]
+fn stack_retarget_requires_the_same_repository_and_tracks_all_reviewed_tips() {
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let c = "c".repeat(40);
+    let mut pr = json!({"number":7,"state":"open",
+        "head":{"ref":"ui","sha":a,"repo":{"full_name":"example/app"}},
+        "base":{"ref":"infra","sha":b,"repo":{"full_name":"example/app"}}
+    });
+    let branch = json!({"name":"main","commit":{"sha":c}});
+    let first = stack_retarget_from_response("github", "example/app", 7, "main", &pr, &branch).unwrap();
+    assert_eq!(first.current_base, "infra");
+    assert_eq!(first.requested_base_sha, c);
+    pr["head"]["sha"] = json!("d".repeat(40));
+    let changed = stack_retarget_from_response("github", "example/app", 7, "main", &pr, &branch).unwrap();
+    assert_ne!(first, changed);
+    pr["head"]["repo"]["full_name"] = json!("fork/app");
+    assert!(stack_retarget_from_response("github", "example/app", 7, "main", &pr, &branch).is_err());
 }
 
 /// Open pull requests and issues that involve you, across every connected service.
@@ -1284,8 +1715,8 @@ fn parallel_launchpad(ids: &[&str], work: impl Fn(&str) -> Launchpad + Sync) -> 
             }
         });
     }
-    out.pull_requests.sort_by(|a, b| b.updated.cmp(&a.updated));
-    out.pull_requests.dedup_by(|a, b| a.url == b.url);
+    out.pull_requests.sort_by(|a, b| b.pull_request.updated.cmp(&a.pull_request.updated));
+    out.pull_requests.dedup_by(|a, b| a.pull_request.url == b.pull_request.url);
     out.issues.sort_by(|a, b| b.updated.cmp(&a.updated));
     out
 }
@@ -1298,12 +1729,7 @@ fn launchpad_service(only: &str) -> Launchpad {
             continue;
         }
         match get(id, &format!("/search/issues?per_page=50&sort=updated&q={}", q("is:open is:pr involves:@me archived:false"))) {
-            Ok(v) => out.pull_requests.extend(list(&v["items"]).iter().map(|i| {
-                let mut p = PullRequest { number: i["number"].as_u64().unwrap_or(0), title: s(&i["title"]), author: s(&i["user"]["login"]), state: "open".into(), url: s(&i["html_url"]), updated: s(&i["updated_at"]), ..Default::default() };
-                p.repo = github_issue(i).repo;
-                p.draft = i["draft"].as_bool().unwrap_or(false);
-                p
-            })),
+            Ok(v) => out.pull_requests.extend(github_dashboard_prs(id, &list(&v["items"]))),
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
         }
         match get(id, &format!("/search/issues?per_page=50&sort=updated&q={}", q("is:open is:issue assignee:@me archived:false"))) {
@@ -1315,12 +1741,35 @@ fn launchpad_service(only: &str) -> Launchpad {
         if !connected(id) {
             continue;
         }
+        let mut merge_requests = Vec::new();
         for scope in ["created_by_me", "assigned_to_me"] {
             match get(id, &format!("/merge_requests?state=opened&scope={scope}&per_page=50")) {
-                Ok(v) => out.pull_requests.extend(list(&v).iter().map(gitlab_mr)),
+                Ok(v) => merge_requests.extend(list(&v).into_iter().map(|item| (item, scope))),
                 Err(e) => out.errors.push(format!("{}: {e}", label(id))),
             }
         }
+        merge_requests.sort_by(|(a, _), (b, _)| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
+        let mut pipelines = std::collections::HashMap::new();
+        for (item, _) in &merge_requests {
+            let (Some(project), Some(iid)) = (item["project_id"].as_u64(), item["iid"].as_u64()) else { continue; };
+            if pipelines.len() >= 8 { break; }
+            if !item["head_pipeline"].is_null() { continue; }
+            pipelines.entry((project, iid)).or_insert_with(|| {
+                get(id, &format!("/projects/{project}/merge_requests/{iid}")).map(|value| value["head_pipeline"].clone())
+            });
+        }
+        if pipelines.values().any(Result::is_err) {
+            out.errors.push(format!("{} could not load pipeline details for some merge requests.", label(id)));
+        }
+        out.pull_requests.extend(merge_requests.into_iter().map(|(mut item, scope)| {
+            let lookup = item["project_id"].as_u64().zip(item["iid"].as_u64());
+            if item["head_pipeline"].is_null() {
+                if let Some(Ok(pipeline)) = lookup.and_then(|key| pipelines.get(&key)) {
+                    item["head_pipeline"] = pipeline.clone();
+                }
+            }
+            gitlab_dashboard_pr(&item, scope)
+        }));
         match get(id, "/issues?state=opened&scope=assigned_to_me&per_page=50") {
             Ok(v) => out.issues.extend(list(&v).iter().map(gitlab_issue)),
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
@@ -1329,7 +1778,7 @@ fn launchpad_service(only: &str) -> Launchpad {
     if connected("bitbucket") {
         match get("bitbucket", "/user").map(|u| s(&u["uuid"])) {
             Ok(uuid) => match get("bitbucket", &format!("/pullrequests/{}?state=OPEN&pagelen=50", q(&uuid))) {
-                Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(bitbucket_pr)),
+                Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(|value| bitbucket_pr(value).into())),
                 Err(e) => out.errors.push(format!("Bitbucket: {e}")),
             },
             Err(e) => out.errors.push(format!("Bitbucket: {e}")),
@@ -1337,7 +1786,7 @@ fn launchpad_service(only: &str) -> Launchpad {
     }
     if connected("bitbucket-server") {
         match get("bitbucket-server", "/dashboard/pull-requests?state=OPEN&limit=50") {
-            Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(bitbucket_server_pr)),
+            Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(|value| bitbucket_server_pr(value).into())),
             Err(e) => out.errors.push(format!("Bitbucket Data Center: {e}")),
         }
     }
@@ -1348,7 +1797,9 @@ fn launchpad_service(only: &str) -> Launchpad {
                 Ok(v) => out.pull_requests.extend(list(&v["value"]).iter().map(|p| {
                     let mut pr = azure_pr(p, "");
                     pr.url = format!("https://dev.azure.com/{org}/{}/_git/{}/pullrequest/{}", s(&p["repository"]["project"]["name"]), s(&p["repository"]["name"]), pr.number);
-                    pr
+                    let mut row = LaunchpadPullRequest::from(pr);
+                    row.update_snooze = false;
+                    row
                 })),
                 Err(e) => out.errors.push(format!("Azure DevOps: {e}")),
             }
@@ -1367,8 +1818,23 @@ fn launchpad_service(only: &str) -> Launchpad {
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
         }
     }
-    out.pull_requests.sort_by(|a, b| b.updated.cmp(&a.updated));
-    out.pull_requests.dedup_by(|a, b| a.url == b.url);
+    out.pull_requests.sort_by(|a, b| b.pull_request.updated.cmp(&a.pull_request.updated));
+    let mut by_url = std::collections::HashMap::<String, usize>::new();
+    let mut unique: Vec<LaunchpadPullRequest> = Vec::new();
+    for pr in out.pull_requests {
+        if let Some(index) = by_url.get(&pr.pull_request.url) {
+            let roles = &mut unique[*index].roles;
+            for role in pr.roles {
+                if !roles.contains(&role) { roles.push(role); }
+            }
+        } else {
+            if !pr.pull_request.url.is_empty() {
+                by_url.insert(pr.pull_request.url.clone(), unique.len());
+            }
+            unique.push(pr);
+        }
+    }
+    out.pull_requests = unique;
     out.issues.sort_by(|a, b| b.updated.cmp(&a.updated));
     out
 }
@@ -1461,6 +1927,59 @@ fn _uses(_: Auth) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_patch_upload_rechecks_permissions_and_only_creates_a_new_file() {
+        let private = std::cell::Cell::new(true);
+        let head = std::cell::Cell::new("a");
+        let has_file = std::cell::Cell::new(false);
+        let writes = std::cell::RefCell::new(Vec::new());
+        let mut api = |method: &str, path: &str, body: Option<Value>| -> Result<Value, String> {
+            match (method, path) {
+                ("GET", "/repos/fixture/private-lab") => Ok(json!({
+                    "private": private.get(), "visibility": if private.get() { "private" } else { "public" },
+                    "id": 77, "owner": { "id": 19 }, "permissions": { "push": true }
+                })),
+                ("GET", "/user") => Ok(json!({ "id": 19, "login": "fixture" })),
+                ("GET", "/repos/fixture/private-lab/branches/review%2Fpatches") => Ok(json!({
+                    "name": "review/patches", "commit": { "sha": head.get().repeat(40) }
+                })),
+                ("GET", "/repos/fixture/private-lab/contents/gitcraft-patches/change.patch?ref=review%2Fpatches") => {
+                    if has_file.get() { Ok(json!({"type": "file"})) } else { Err("404: Not Found".into()) }
+                }
+                ("PUT", "/repos/fixture/private-lab/contents/gitcraft-patches/change.patch") => {
+                    writes.borrow_mut().push(body.unwrap());
+                    Ok(json!({"commit": {"sha": "c".repeat(40)}}))
+                }
+                _ => panic!("Unexpected request {method} {path}"),
+            }
+        };
+        let reviewed = check_private_patch_destination("fixture/private-lab", "review/patches", "change.patch", &mut api).unwrap();
+        assert_eq!(reviewed.account, "fixture");
+        let result = upload_private_patch(&reviewed, b"data", &mut api).unwrap();
+        assert!(result.ends_with(&format!("/commit/{}", "c".repeat(40))));
+        {
+            let writes = writes.borrow();
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0]["branch"], "review/patches");
+            assert_eq!(writes[0]["content"], "ZGF0YQ==");
+            assert!(writes[0].get("sha").is_none(), "an existing file can't be replaced");
+        }
+
+        // Change the provider response between the review and the upload.
+        for (is_private, branch_head, file_exists, error) in [
+            (false, "a", false, "private visibility"),
+            (true, "b", false, "branch tip changed"),
+            (true, "a", true, "already exists"),
+        ] {
+            private.set(is_private);
+            head.set(branch_head);
+            has_file.set(file_exists);
+            let error_result = upload_private_patch(&reviewed, b"data", &mut api).unwrap_err();
+            assert!(error_result.contains(error), "{error_result}");
+        }
+        assert_eq!(writes.borrow().len(), 1);
+    }
 
     #[test]
     fn azure_workitem_keyset_pages_do_not_truncate_or_send_virtual_parameters() {
