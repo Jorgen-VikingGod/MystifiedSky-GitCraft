@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Inspect a submodule with a custom name, a path with spaces, and local edits. Review and cancel a URL change, then apply it. Check the new URL in `.gitmodules` and local Git config, and check that the submodule revision and dirty files remain the same. Change `.gitmodules` while a second review is open and verify the update is rejected.
+
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
 - Select a commit, open the toolbar branch picker, and press Escape. The branch picker closes and the commit stays selected. Filter the picker and choose a branch. From the command palette, run **Go to HEAD** and check the selected row.
 - In a disposable repo, open an unstaged diff and press S, then U. Check that the diff follows the file. Compare a staged rename and hover its file row to find the original path. Open **History** and **Blame** on a file that exists only at an older commit.

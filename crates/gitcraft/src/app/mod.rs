@@ -1073,7 +1073,7 @@ impl App {
                 };
                 // The submodule list in Preferences is read again only after the change is in place, so a frame drawn
                 // meanwhile can't fill the cache with the old list.
-                if matches!(*action, Action::SubmoduleAdd { .. } | Action::SubmoduleUpdate { .. } | Action::SubmoduleRemove { .. })
+                if matches!(*action, Action::SubmoduleAdd { .. } | Action::SubmoduleSetUrl { .. } | Action::SubmoduleUpdate { .. } | Action::SubmoduleRemove { .. })
                     && let Some(p) = self.prefs.as_mut()
                 {
                     p.submodules = None;

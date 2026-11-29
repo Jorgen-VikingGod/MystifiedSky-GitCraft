@@ -968,6 +968,31 @@ fn submodules_keep_custom_names_and_spaced_paths_and_refuse_dirty_removal() {
     std::fs::remove_file(d.join("module with spaces/untracked.txt")).unwrap();
     std::fs::write(d.join("module with spaces/file.txt"),"dirty").unwrap();
     assert!(!e.perform(&d.to_string_lossy(),Action::SubmoduleRemove {path:"module with spaces".into()}).ok);
+    let file = "module with spaces";
+    let reviewed = crate::manage::submodule_details(d, file).unwrap();
+    assert_eq!(reviewed.name, "custom-name");
+    assert_eq!(reviewed.recorded, reviewed.staged);
+    assert_eq!(reviewed.staged, reviewed.checked_out);
+    assert_eq!(reviewed.dirty, Some(true));
+    assert!(reviewed.registered);
+
+    let gitmodules = d.join(".gitmodules");
+    let config = std::fs::read_to_string(&gitmodules).unwrap();
+    std::fs::write(&gitmodules, format!("{config}\n# concurrent edit\n")).unwrap();
+    let url = "https://example.invalid/updated-library.git";
+    let action = |config_token| Action::SubmoduleSetUrl { path: file.into(), config_token, url: url.into() };
+    let stale = e.perform(&d.to_string_lossy(), action(reviewed.config_token));
+    assert!(!stale.ok && stale.message.contains("changed since this review"));
+    let fresh = crate::manage::submodule_details(d, file).unwrap();
+    let result = e.perform(&d.to_string_lossy(), action(fresh.config_token));
+    assert!(result.ok, "{}", result.message);
+    let after = crate::manage::submodule_details(d, file).unwrap();
+    assert_eq!(after.url, url);
+    assert_eq!(after.checked_out, fresh.checked_out);
+    assert_eq!(after.staged, fresh.staged);
+    assert_eq!(git::run(d, &["config", "--local", "--get", "submodule.custom-name.url"]).stdout.trim(), url);
+    assert_eq!(git::run(&d.join(file), &["remote", "get-url", "origin"]).stdout.trim(), url);
+    assert_eq!(std::fs::read_to_string(d.join(file).join("file.txt")).unwrap(), "dirty");
 }
 
 #[test]

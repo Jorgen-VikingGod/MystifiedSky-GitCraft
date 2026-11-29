@@ -365,6 +365,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::StashBranch { .. } => "Create branch from stash",
         Action::Discard { .. } | Action::DiscardAll | Action::DiscardReviewed { .. } => "Discard changes",
         Action::DeleteWorkingFile { .. } => "Delete file",
+        Action::SubmoduleSetUrl { .. } => "Update submodule URL",
         _ => "Git operation",
     }
 }

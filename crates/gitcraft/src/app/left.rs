@@ -492,6 +492,10 @@ impl App {
                             let sp = sub_path.clone();
                             let (p3, p4) = (p2.clone(), p2.clone());
                             vec![
+                                {
+                                    let path = p2.clone();
+                                    item("Inspect submodule", move |app| app.inspect_submodule(tab, &path))
+                                },
                                 ctxmenu::off(item(format!("Open submodule: {p2}"), move |app| app.open_repo(&sp)), !uninit),
                                 item(if uninit { format!("Initialize {p2}") } else { format!("Update {p2}") }, ctxmenu::act(tab, Action::SubmoduleUpdate { paths: vec![p3] })),
                                 Entry::Separator,
