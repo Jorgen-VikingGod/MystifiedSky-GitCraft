@@ -5,7 +5,124 @@
 
 use crate::git::{self, GitOut};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub struct RepositoryScan {
+    pub repositories: Vec<PathBuf>,
+    pub linked_worktrees: usize,
+    pub unreadable: usize,
+}
+
+/// Scan the chosen directory without descending into Git metadata or following filesystem links.
+pub fn scan_repositories(root: &Path, mut progress: impl FnMut(usize) -> bool) -> Result<RepositoryScan, String> {
+    let mut folders = vec![root.to_path_buf()];
+    let mut repositories: std::collections::HashMap<PathBuf, (PathBuf, bool)> = Default::default();
+    let mut report = RepositoryScan { repositories: Vec::new(), linked_worktrees: 0, unreadable: 0 };
+    let mut visited = 0;
+    while let Some(folder) = folders.pop() {
+        if !progress(visited) {
+            return Err("Repository scan canceled.".into());
+        }
+        visited += 1;
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if folder == root => return Err(format!("Could not scan this folder: {error}")),
+            Err(_) => {
+                report.unreadable += 1;
+                continue;
+            }
+        };
+        if let Some((key, root, primary)) = scanned_worktree(&folder) {
+            match repositories.entry(key) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert((root, primary));
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let (other, other_primary) = entry.get();
+                    if (primary && !*other_primary) || (primary == *other_primary && &root < other) {
+                        entry.insert((root, primary));
+                    }
+                    report.linked_worktrees += 1;
+                }
+            }
+        }
+        for entry in entries {
+            let Ok(entry) = entry else {
+                report.unreadable += 1;
+                continue;
+            };
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && !kind.is_symlink() && !directory_reparse_point(&entry) => folders.push(entry.path()),
+                Ok(_) => {}
+                Err(_) => report.unreadable += 1,
+            }
+        }
+    }
+    report.repositories = repositories.into_values().map(|(path, _)| path).collect();
+    report.repositories.sort();
+    Ok(report)
+}
+
+fn scanned_worktree(folder: &Path) -> Option<(PathBuf, PathBuf, bool)> {
+    let git_path = folder.join(".git");
+    if !git_path.exists() {
+        return None;
+    }
+    let result = git::run_limited(folder,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], 64 * 1024);
+    if !result.ok {
+        return None;
+    }
+    let mut paths = result.stdout.lines();
+    let common_dir = Path::new(paths.next()?).canonicalize().ok()?;
+    let top = Path::new(paths.next()?).canonicalize().ok()?;
+    if folder.canonicalize().ok()? != top {
+        return None;
+    }
+    let primary = git_path.canonicalize().is_ok_and(|path| path == common_dir);
+    Some((common_dir, top, primary))
+}
+
+fn directory_reparse_point(entry: &std::fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Directory junctions needn't report symlink file type.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        entry.metadata().map_or(true, |metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        false
+    }
+}
+
+#[test]
+fn repository_scan_groups_the_main_checkout_and_linked_worktrees() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("projects");
+    let primary = root.join("source");
+    let linked = root.join("linked");
+    let nested = root.join("container").join("independent");
+    std::fs::create_dir_all(&primary).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(git::run(&primary, &["init", "-b", "main"]).ok);
+    assert!(git::run(&primary, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+        "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "Initial"]).ok);
+    assert!(git::run(&primary, &["worktree", "add", "-b", "linked", linked.to_str().unwrap()]).ok);
+    assert!(git::run(&nested, &["init", "-b", "main"]).ok);
+    let hidden_repo = primary.join(".git").join("skip-me");
+    std::fs::create_dir_all(&hidden_repo).unwrap();
+    assert!(git::run(&hidden_repo, &["init", "-b", "main"]).ok);
+    let report = scan_repositories(&root, |_| true).unwrap();
+    assert_eq!(report.repositories, [nested.canonicalize().unwrap(), primary.canonicalize().unwrap()]);
+    assert_eq!(report.linked_worktrees, 1);
+    assert!(scan_repositories(&root, |visited| visited < 1).is_err());
+}
 
 pub const GITFLOW_DEFAULTS: [(&str, &str); 6] = [
     ("gitflow.branch.master", "main"),

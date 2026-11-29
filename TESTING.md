@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Run `cargo test -p gitcraft-core repository_scan`. In Repository Management, use **Scan Folder** on a disposable tree with nested repos, linked checkouts, and a filesystem link. Verify the primary repo is offered once, the link target is skipped, and clearing a row keeps it out of Favorites. Cancel a scan and confirm it does not update Favorites.
+
 - Open Repository Management with a clean repo, a repo with changes, and a missing saved folder. Confirm the work counts, last check time, and the missing-folder explanation. Change a fixture file, click **Refresh status**, and verify the count updates. During a pull or fetch, verify the corresponding row shows that Git is busy.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.
