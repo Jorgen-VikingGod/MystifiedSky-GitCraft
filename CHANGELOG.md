@@ -98,6 +98,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Branch and Pull tooltips show when GitCraft last fetched successfully and when a fetch failed, alongside the status of local tracking refs.
 - Use Branch Actions from the command palette to choose two branches with the keyboard. The same menu opens when dragging a branch and shows which worktree each operation will affect.
 - Clone and Create keep long destination paths readable and show the full path on hover. Shallow clone fields use the full form width, drop-down options stay above their dialogs, and blobless clone is available with or without sparse checkout.
+- Commit options show the effective author and signing key for the current worktree. Profiles explain when switching updates your global Git author settings.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 

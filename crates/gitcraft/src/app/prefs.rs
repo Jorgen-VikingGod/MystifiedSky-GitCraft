@@ -175,6 +175,7 @@ impl App {
         self.ctx.set_zoom_factor(self.settings.zoom());
         self.prefs_data.account = None;
         self.prefs_data.config.clear();
+        self.invalidate_commit_identities();
         self.reload_all();
         self.toast(true, format!("Switched to profile {}", target["name"].as_str().unwrap_or("")));
     }

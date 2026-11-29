@@ -618,6 +618,29 @@ fn discard_with_a_locked_file_preserves_changes_and_retries() {
 }
 
 #[test]
+fn commit_identity_reads_the_worktree_author_and_signing_config() {
+    let repo = fixture("gitcraft-commit-identity-");
+    let dir = repo.path();
+    let previous = git::run(dir, &["show", "-s", "--format=%an <%ae>", "HEAD"]);
+    assert!(previous.ok);
+    for (key, value) in [
+        ("user.name", "Local Test Author"),
+        ("user.email", "author@example.test"),
+        ("gpg.format", "ssh"),
+        ("user.signingkey", "local-key.pub"),
+        ("commit.gpgsign", "yes"),
+    ] {
+        assert!(git::run(dir, &["config", "--local", key, value]).ok);
+    }
+    let identity = crate::accounts::commit_identity(dir);
+    assert_eq!(identity.author.as_deref(), Some("Local Test Author <author@example.test>"));
+    assert_eq!(identity.previous_author.as_deref(), Some(previous.stdout.trim()));
+    assert_eq!(identity.signing_key, "local-key.pub");
+    assert_eq!(identity.signing_format, "ssh");
+    assert!(identity.sign_commits);
+}
+
+#[test]
 fn editor_saves_refuse_newer_disk_contents_and_deletions() {
     let folder = fixture("gitcraft-editor-version-"); let path = folder.path();
     let before = std::fs::read(path.join("file.txt")).unwrap();

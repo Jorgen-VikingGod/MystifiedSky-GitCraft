@@ -231,6 +231,7 @@ impl App {
         }
         self.prefs = Some(ui);
         self.prefs_data = PrefsData::default();
+        self.invalidate_commit_identities();
     }
 
     /// Save fields edited but not saved yet (their focus is gone with the section or the screen).
@@ -294,6 +295,7 @@ impl App {
             super::Msg::Apply(Box::new(move |app: &mut App| {
                 app.prefs_data.config.clear();
                 app.prefs_data.account = None;
+                app.invalidate_commit_identities();
                 match r {
                     Ok(()) => app.toast(true, "GPG Key Created Successfully"),
                     Err(e) => app.toast(false, format!("The GPG key was created but is not active: {e}")),
@@ -356,6 +358,7 @@ impl App {
                         }
                         app.prefs_data.config.clear();
                         app.prefs_data.account = None;
+                        app.invalidate_commit_identities();
                     }))
                 });
             }
@@ -1175,7 +1178,7 @@ impl App {
     fn profiles_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {
         let c = p();
         h(ui, "Profiles");
-        note(ui, "GitCraft uses profiles to store your application preferences as well as git config information. Switching profiles also sets your global Git author name and email.");
+        note(ui, "Profiles store preferences and Git author identities. Repository and worktree Git settings take precedence over the global Git configuration.");
         self.want_account();
         egui::Frame::new().fill(c.white(0.04)).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(750.0_f32.min(ui.available_width()));
@@ -1185,7 +1188,7 @@ impl App {
             if widgets::checkbox(ui, &mut keep, "Keep my .gitconfig updated with my GitCraft Profile preferences", 12.5).clicked() {
                 self.settings.set("keepGitconfigUpdated", keep);
             }
-            ui.label(egui::RichText::new("When checked, switching profiles updates your global .gitconfig to match, including commit author name and email.").size(11.0).color(c.fg3));
+            ui.label(egui::RichText::new("When enabled, switching to a profile updates the name and email in your global Git configuration. The profile you switch to controls whether syncing runs.").size(11.0).color(c.fg3));
         });
         ui.add_space(16.0);
         if pbutton(ui, "+ Add a Profile", Kind::Default, true) {

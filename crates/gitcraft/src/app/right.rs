@@ -70,6 +70,7 @@ impl CommitTree {
 pub struct WorkUi {
     pub tab: WorkTab,
     pub options_open: bool,
+    pub(super) commit_identity: Option<(u64, Loaded<gitcraft_core::accounts::CommitIdentity>)>,
     pub unstaged_closed: bool,
     pub staged_closed: bool,
     file_filter: String,
@@ -273,6 +274,29 @@ pub enum FileEvent {
 }
 
 impl App {
+    pub(super) fn invalidate_commit_identities(&mut self) {
+        for repo in self.repos.values_mut() {
+            repo.work.commit_identity = None;
+        }
+    }
+
+    fn want_commit_identity(&mut self, tab: u64) {
+        let Some(repo) = self.repo_mut(tab).filter(|repo| repo.work.commit_identity.is_none()) else { return };
+        let request = super::unique_id();
+        let path = repo.path.clone();
+        repo.work.commit_identity = Some((request, Loaded::Loading));
+        self.spawn(move || {
+            let identity = gitcraft_core::accounts::commit_identity(std::path::Path::new(&path));
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                if let Some(repo) = app.repo_mut(tab)
+                    && repo.work.commit_identity.as_ref().is_some_and(|(current, _)| *current == request)
+                {
+                    repo.work.commit_identity = Some((request, Loaded::Ready(identity)));
+                }
+            }))
+        });
+    }
+
     /// Draw a file list in path or tree view; returns what was clicked.
     fn file_list(&self, ui: &mut Ui, id: egui::Id, rows: FileRows, closed: &mut std::collections::HashSet<String>, menu: &dyn Fn(&FileChange) -> Vec<ctxmenu::Entry>, later: &mut Vec<Later>) -> Option<FileEvent> {
         let c = p();
@@ -1005,6 +1029,7 @@ impl App {
                     let resp = ui.add(egui::Label::new(egui::RichText::new("Commit options").size(13.5).color(c.white(0.7))).sense(Sense::click()));
                     if resp.clicked() || cresp.clicked() {
                         wu.options_open = !wu.options_open;
+                        wu.commit_identity = None;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if widgets::button(ui, Kind::Ai, Some(Icon::Sparkles), "Compose with AI", 24.0, true).tip("Split your changes into focused commits with AI").clicked() {
@@ -1016,8 +1041,36 @@ impl App {
                     });
                 });
                 if wu.options_open {
+                    if wu.commit_identity.is_none() && self.prefs.is_none() {
+                        later.push(Box::new(move |app| app.want_commit_identity(tab)));
+                    }
                     let options_h = (form_h - 50.0 - bottom_fixed_height(WorkTab::Commit, true)).max(0.0);
                     let mut rows = |ui: &mut Ui| {
+                        if let Some((_, Loaded::Ready(identity))) = &wu.commit_identity {
+                            let author = if draft.amend { &identity.previous_author } else { &identity.author };
+                            let author = author.as_deref().unwrap_or("Unavailable");
+                            let signing = if identity.sign_commits {
+                                let key = if identity.signing_key.is_empty() { "Git default key" } else { &identity.signing_key };
+                                format!("{} · {key}", identity.signing_format.to_ascii_uppercase())
+                            } else {
+                                "Off".into()
+                            };
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                ui.add(egui::Label::new(egui::RichText::new(format!("Author · {author}")).size(12.0).color(c.fg2)).truncate())
+                                    .tip(if draft.amend { format!("This amend keeps {author} as the author.") } else { author.to_owned() });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                ui.add(egui::Label::new(egui::RichText::new(format!("Signing · {signing}")).size(12.0).color(c.fg2)).truncate())
+                                    .tip(format!("Effective Git signing configuration for this worktree\n{signing}"));
+                            });
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                ui.label(egui::RichText::new("Reading Git identity…").size(12.0).color(c.fg3));
+                            });
+                        }
                         ui.horizontal(|ui| {
                             ui.add_space(20.0);
                             let mut push = push;
