@@ -1,9 +1,81 @@
-//! Remove an individual stale worktree registration without pruning its neighbors.
+//! Review linked worktrees and remove individual stale registrations safely.
 
 use crate::git;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
+
+pub enum RemovalState {
+    Locked,
+    MissingFolder,
+    MissingLink,
+    Connected(git::WorkStatus),
+}
+
+/// Inspect the selected linked worktree before presenting removal choices.
+pub fn review_removal(repo: &Path, path: &str) -> Result<(git::Worktree, RemovalState), String> {
+    let target = repo.join(path);
+    let worktree = git::try_worktrees(repo)?.into_iter().skip(1)
+        .find(|worktree| same_path(Path::new(&worktree.path), &target))
+        .ok_or("This linked worktree is no longer registered.")?;
+    let root = Path::new(&worktree.path);
+    let state = if worktree.locked {
+        RemovalState::Locked
+    } else if worktree.prunable {
+        if missing(root).map_err(|err| err.to_string())? { RemovalState::MissingFolder } else { RemovalState::MissingLink }
+    } else {
+        force_removal_path(repo, &worktree.path)?;
+        RemovalState::Connected(git::try_status(root)?)
+    };
+    Ok((worktree, state))
+}
+
+pub enum CreationCheck {
+    Ready(String),
+    Existing { path: String, message: String, openable: bool },
+}
+
+/// Check the destination and branch before asking Git to create the worktree.
+pub fn review_creation(repo: &Path, path: &str, branch: &str, new_branch: bool) -> Result<CreationCheck, String> {
+    if path.is_empty() || branch.is_empty() || branch.starts_with('-') {
+        return Err("Choose a worktree folder and enter a valid branch name.".into());
+    }
+    let target = std::path::absolute(repo.join(path)).map_err(|err| err.to_string())?;
+    let local_branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    for worktree in git::try_worktrees(repo)? {
+        let same_folder = same_path(Path::new(&worktree.path), &target);
+        if same_folder || (!new_branch && worktree.branch == local_branch) {
+            let openable = !worktree.prunable && Path::new(&worktree.path).is_dir();
+            let message = if same_folder {
+                format!("The folder {} already has a worktree.", worktree.path)
+            } else {
+                format!("{branch} is already checked out at {}.", worktree.path)
+            };
+            return Ok(CreationCheck::Existing { path: worktree.path, message, openable });
+        }
+    }
+    match fs::read_dir(&target) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Err(format!("The folder {} already contains files. Choose an empty or new folder.", target.display()));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("Could not use {}. {err}", target.display())),
+    }
+    if new_branch {
+        let name = git::run(repo, &["check-ref-format", "--branch", branch]);
+        if !name.ok || name.stdout.trim() != branch {
+            return Err("Enter a valid name for the new branch.".into());
+        }
+        if git::run(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).ok {
+            return Err(format!("The branch {branch} already exists. Choose the existing branch or enter a new name."));
+        }
+    } else if !git::run(repo, &["rev-parse", "--verify", "--end-of-options", &format!("{branch}^{{commit}}")]).ok {
+        return Err(format!("The branch {branch} could not be resolved. Choose an existing branch or create a new one."));
+    }
+    Ok(CreationCheck::Ready(target.to_string_lossy().into_owned()))
+}
 
 fn lexical_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
@@ -127,4 +199,47 @@ fn forget_entry(common: &Path, worktree: &git::Worktree) -> io::Result<()> {
     // Moving the verified entry out of the registry removes it atomically. The temporary
     // directory only owns Git administrative files, even if the old folder contains edits.
     fs::rename(path, quarantine.path().join("registration"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_distinguishes_live_and_stale_worktrees() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path();
+        let main = path.join("main");
+        let linked = path.join("linked checkout");
+        let linked_name = linked.to_str().unwrap();
+        fs::create_dir(&main).unwrap();
+        let run = |args: &[&str]| {
+            let output = git::run(&main, args);
+            assert!(output.ok, "{}", output.message());
+        };
+        run(&["init", "-b", "main"]);
+        run(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "base"]);
+        assert!(matches!(review_creation(&main, linked_name, "topic", true), Ok(CreationCheck::Ready(_))));
+        run(&["worktree", "add", "-b", "topic", linked_name]);
+        // Review the registered path, which may use a different Windows spelling.
+        let trees = git::try_worktrees(&main).unwrap();
+        let linked_name = &trees[1].path;
+        let other = path.join("other").to_string_lossy().into_owned();
+        let duplicate = review_creation(&main, &other, "topic", false).unwrap();
+        assert!(matches!(duplicate, CreationCheck::Existing { path, openable: true, .. } if same_path(Path::new(&path), &linked)));
+        assert!(review_creation(&main, &other, "topic", true).is_err());
+        assert!(review_creation(&main, &other, "missing", false).is_err());
+        assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::Connected(status) if status == git::WorkStatus::default()));
+        fs::write(linked.join("draft.txt"), "keep").unwrap();
+        assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::Connected(status) if status.unstaged.iter().any(|file| file.status == '?')));
+        run(&["worktree", "lock", linked_name]);
+        assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::Locked));
+        run(&["worktree", "unlock", linked_name]);
+        fs::remove_file(linked.join(".git")).unwrap();
+        assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::MissingLink));
+        assert!(matches!(review_creation(&main, linked_name, "topic", false), Ok(CreationCheck::Existing { openable: false, .. })));
+        fs::rename(&linked, path.join("backup")).unwrap();
+        assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::MissingFolder));
+        assert!(path.join("backup").join("draft.txt").is_file());
+    }
 }

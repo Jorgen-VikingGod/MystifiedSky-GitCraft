@@ -7,11 +7,19 @@ use super::repo::{HistoryMode, HistoryTarget, Selection};
 use super::widgets::Kind;
 use gitcraft_core::actions::Action;
 use gitcraft_core::git::{HistoryFilter, RefKind};
+use gitcraft_core::worktrees::{self, CreationCheck, RemovalState};
 use std::collections::HashMap;
 use std::path::Path;
 
 fn s(v: &Values, key: &str) -> String {
     v.text(key).trim().to_owned()
+}
+
+struct WorktreeForm {
+    folder: String,
+    branch: String,
+    new_branch: bool,
+    start: Option<String>,
 }
 
 impl App {
@@ -302,7 +310,11 @@ impl App {
         let sep = if v.path.contains('\\') { "\\" } else { "/" };
         let parent = v.path.rsplit_once(['/', '\\']).map_or(v.path.as_str(), |(p, _)| p).to_owned();
         let folder = format!("{parent}{sep}{}-worktree", v.name);
-        let new_label = match &start {
+        self.worktree_form(tab, WorktreeForm { folder, branch: String::new(), new_branch: true, start }, None);
+    }
+
+    fn worktree_form(&mut self, tab: u64, form: WorktreeForm, error: Option<String>) {
+        let new_label = match &form.start {
             Some(s) => format!("Create a new branch from {}", s.chars().take(8).collect::<String>()),
             None => "Create this as a new branch from the checked-out commit".into(),
         };
@@ -311,14 +323,47 @@ impl App {
             Field::new("branch", "Branch", FieldKind::Text).placeholder("existing branch, or a new branch name"),
             Field::new("new", &new_label, FieldKind::Check),
         ];
-        let d = Dialog::new("Add a new worktree", Body::Form { intro: "A worktree is a second working folder for the same repository, with its own branch checked out.".into(), fields, grid: false })
-            .text_value("path", &folder)
-            .flag_value("new", true)
+        let mut dialog = Dialog::new("Add a new worktree", Body::Form { intro: "A worktree is a second working folder for the same repository, with its own branch checked out.".into(), fields, grid: false })
+            .text_value("path", &form.folder)
+            .text_value("branch", &form.branch)
+            .flag_value("new", form.new_branch)
             .choice("Create Worktree", Kind::Primary, move |app, values| {
-                let folder = s(values, "path");
-                app.act(tab, Action::WorktreeAdd { path: folder, branch: s(values, "branch"), new_branch: values.flag("new"), start });
+                app.review_worktree_creation(tab, WorktreeForm {
+                    folder: s(values, "path"),
+                    branch: s(values, "branch"),
+                    new_branch: values.flag("new"),
+                    start: form.start,
+                });
             });
-        self.dialog = Some(d);
+        dialog.error = error;
+        self.dialog = Some(dialog);
+    }
+
+    fn review_worktree_creation(&mut self, tab: u64, form: WorktreeForm) {
+        let Some(repo) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let dialog = Dialog::new("Add a new worktree", Body::Text("Checking the folder and branch…".into()));
+        let token = dialog.token;
+        self.dialog = Some(dialog);
+        self.spawn(move || {
+            let review = worktrees::review_creation(Path::new(&repo), &form.folder, &form.branch, form.new_branch);
+            super::Msg::Apply(Box::new(move |app| {
+                if !app.finish_worktree_check(token, tab, &repo) { return }
+                match review {
+                    Ok(CreationCheck::Ready(path)) => app.act(tab, Action::WorktreeAdd {
+                        path, branch: form.branch, new_branch: form.new_branch, start: form.start,
+                    }),
+                    Ok(CreationCheck::Existing { path, message, openable }) => {
+                        let mut dialog = Dialog::new("Worktree already exists", Body::Text(message))
+                            .choice("Edit Details", Kind::Default, move |app, _| app.worktree_form(tab, form, None));
+                        if openable {
+                            dialog = dialog.choice("Open Worktree", Kind::Primary, move |app, _| app.open_repo(&path));
+                        }
+                        app.dialog = Some(dialog);
+                    }
+                    Err(error) => app.worktree_form(tab, form, Some(error)),
+                }
+            }))
+        });
     }
 
     pub(crate) fn lock_worktree(&mut self, tab: u64, wt: &str) {
@@ -329,27 +374,76 @@ impl App {
     }
 
     pub(crate) fn remove_worktree(&mut self, tab: u64, wt: &str) {
-        let (prompt, stale_only) = self.worktree_removal_prompt(tab, wt);
-        let wt = wt.to_owned();
-        // Its tab closes once the worktree is removed (see `worktree_done`), so a refused removal
-        // leaves it open.
-        self.dialog = Some(Dialog::confirm_with("Remove worktree?", &format!("{prompt} Its branch stays."), "Remove", true, move |app, _| {
-            app.act_worktree_removal(tab, Action::WorktreeRemove { path: wt, force: false, stale_only });
-        }));
+        self.review_worktree_removal(tab, wt, None);
     }
 
     /// Remove a worktree and, if chosen, the branch it had checked out: locally, or locally and on its remote.
     pub(crate) fn remove_worktree_and_branch(&mut self, tab: u64, wt: &str, branch: &str) {
+        self.review_worktree_removal(tab, wt, Some(branch.to_owned()));
+    }
+
+    fn review_worktree_removal(&mut self, tab: u64, path: &str, branch: Option<String>) {
+        let Some(repo) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let path = path.to_owned();
+        let dialog = Dialog::new("Review worktree removal", Body::Text("Checking the folder and its Git status…".into()));
+        let token = dialog.token;
+        self.dialog = Some(dialog);
+        self.spawn(move || {
+            let review = worktrees::review_removal(Path::new(&repo), &path);
+            super::Msg::Apply(Box::new(move |app| {
+                if !app.finish_worktree_check(token, tab, &repo) { return }
+                match review {
+                    Ok((worktree, state)) => app.confirm_worktree_removal(tab, worktree, state, branch),
+                    Err(error) => app.dialog = Some(Dialog::new("Could not check worktree", Body::Text(error))),
+                }
+            }))
+        });
+    }
+
+    fn finish_worktree_check(&mut self, token: u64, tab: u64, repo: &str) -> bool {
+        if !self.dialog.as_ref().is_some_and(|d| d.token == token) { return false }
+        self.dialog = None;
+        self.repo(tab).is_some_and(|open| open.path == repo)
+    }
+
+    fn confirm_worktree_removal(&mut self, tab: u64, worktree: gitcraft_core::git::Worktree, state: RemovalState, branch: Option<String>) {
+        let wt = worktree.path;
+        let (intro, stale_only) = match state {
+            RemovalState::Locked => {
+                let message = format!("This worktree is locked. Unlock it from the Worktrees menu before removing it.\n\n{wt}");
+                self.dialog = Some(Dialog::new("Worktree is locked", Body::Text(message)));
+                return;
+            }
+            RemovalState::MissingFolder => (format!("The worktree folder is missing. Only its stale registration will be removed.\n\n{wt}"), true),
+            RemovalState::MissingLink => (format!("The Git link is missing. The folder and its files will be kept.\n\n{wt}"), true),
+            RemovalState::Connected(status) => {
+                let staged = status.staged.len();
+                let untracked = status.unstaged.iter().filter(|file| file.status == '?').count();
+                let unstaged = status.unstaged.len() - untracked;
+                let dirty = staged + unstaged + untracked > 0 || status.conflicted;
+                let status = if dirty {
+                    let conflicts = if status.conflicted { " · Unresolved conflicts" } else { "" };
+                    format!("{staged} staged · {unstaged} unstaged · {untracked} untracked{conflicts}\n\nDeleting these changes requires a separate Force Remove confirmation.")
+                } else {
+                    "No staged, unstaged, or untracked changes. The folder and its files, including ignored files, will be deleted.".into()
+                };
+                (format!("{wt}\n\n{status}"), false)
+            }
+        };
+        let label = if stale_only { "Remove Registration" } else { "Remove Worktree" };
+        let Some(branch) = branch.filter(|branch| *branch == worktree.branch) else {
+            self.dialog = Some(Dialog::confirm_with("Remove worktree?", &format!("{intro}\n\nThe branch will be kept."), label, true, move |app, _| {
+                app.act_worktree_removal(tab, Action::WorktreeRemove { path: wt, force: false, stale_only });
+            }));
+            return;
+        };
         let upstream = self.repo(tab).and_then(|r| r.view.as_ref()).and_then(|v| v.data.refs.iter().find(|r| r.kind == gitcraft_core::git::RefKind::Local && r.name == branch).map(|r| r.upstream.clone())).filter(|u| !u.is_empty());
         let mut fields = vec![Field::new("local", &format!("Also delete the branch {branch}"), FieldKind::Check)];
         if let Some(up) = &upstream {
             fields.push(Field::new("remote", &format!("Also delete {up} from the remote"), FieldKind::Check).when("local"));
         }
-        let (intro, stale_only) = self.worktree_removal_prompt(tab, wt);
-        let (wt, branch) = (wt.to_owned(), branch.to_owned());
         let d = Dialog::new("Remove worktree?", Body::Form { intro, fields, grid: false })
-            .flag_value("local", true)
-            .choice("Remove", Kind::Danger, move |app, values| {
+            .choice(label, Kind::Danger, move |app, values| {
                 let action = if values.flag("local") {
                     Action::WorktreeRemoveAndBranch {
                         path: wt, branch, stale_only, force: false,
@@ -361,17 +455,6 @@ impl App {
                 app.act_worktree_removal(tab, action);
             });
         self.dialog = Some(d);
-    }
-
-    fn worktree_removal_prompt(&self, tab: u64, path: &str) -> (String, bool) {
-        let prunable = self.repo(tab).and_then(|repo| repo.view.as_ref()).is_some_and(|view| {
-            view.data.worktrees.iter().any(|worktree| worktree.prunable && super::same_folder(&worktree.path, path))
-        });
-        if prunable {
-            (format!("Remove the stale worktree registration for {path}? Files in its folder are kept."), true)
-        } else {
-            (format!("Remove the worktree at {path}? Its folder and files, including ignored files, will be deleted."), false)
-        }
     }
 
     fn act_worktree_removal(&mut self, tab: u64, action: Action) {
