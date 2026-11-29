@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Browse the full file tree at a selected commit, open folders, filter entries, and read files as they existed at that commit.
+
 - Search loaded Launchpad results and switch between all results, pull requests, and issues. Your search stays in place when you refresh. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 - Filter staged and unstaged files by path and see how many match without closing the selected diff. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 
@@ -74,6 +76,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Highlight changed words in hunk diffs. Blame can use or bypass ignored revisions, and commit history shows canonical names from the repository's mailmap.
 
 ### Changed
+
+- Keep the View Changes button in reach when the commit details pane is narrow.
 
 - Preview staged, unstaged, and untracked files before discarding everything. The work form also distinguishes a clean repository from changes that still need staging or an operation Git is finishing. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 

@@ -139,6 +139,48 @@ pub fn commit_files(path: &str, sha: &str) -> Vec<git::CommitFile> {
     git::commit_file_entries(&dir, &c)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum TreeKind {
+    Directory,
+    File,
+    Submodule,
+}
+
+pub struct TreeEntry {
+    pub name: String,
+    pub kind: TreeKind,
+    pub oid: String,
+}
+
+/// Read one level of a historical tree without touching the index or working directory.
+pub fn commit_directory(path: &str, sha: &str, folder: &str) -> Result<Vec<TreeEntry>, String> {
+    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The selected commit is invalid.".into());
+    }
+    let tree = if folder.is_empty() { sha.to_owned() } else { format!("{sha}:{folder}") };
+    let command = git::git_command(Path::new(path), &["ls-tree", "-z", &tree]);
+    let output = read_jobs::run_bytes(command, 8 * 1024 * 1024, None);
+    if !output.ok {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let stdout = std::str::from_utf8(&output.stdout)
+        .map_err(|_| "This directory contains a path that cannot be displayed as UTF-8.")?;
+    let mut entries: Vec<TreeEntry> = stdout.split_terminator('\0').filter_map(|row| {
+        let (metadata, name) = row.split_once('\t')?;
+        let mut fields = metadata.split_whitespace();
+        let _mode = fields.next()?;
+        let kind = match fields.next()? {
+            "tree" => TreeKind::Directory,
+            "blob" => TreeKind::File,
+            "commit" => TreeKind::Submodule,
+            _ => return None,
+        };
+        Some(TreeEntry { name: name.into(), kind, oid: fields.next()?.into() })
+    }).collect();
+    entries.sort_by(|a, b| (a.kind != TreeKind::Directory).cmp(&(b.kind != TreeKind::Directory)).then(a.name.cmp(&b.name)));
+    Ok(entries)
+}
+
 /// The signature state of a commit (`%G?`: G good, B bad, N none ...).
 pub fn commit_signature(path: &str, sha: &str) -> Result<String, String> {
     let output = git::run(Path::new(path), &["log", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]);

@@ -366,7 +366,8 @@ impl App {
             if super::guard::file_dirty(&r.diff_ui) {
                 return;
             }
-            r.diff_ui = DiffUi { key: key0, target: Some(target.clone()), editor: super::unique_id(), ..Default::default() };
+            let file_view = r.commit_tree.preview_target(target);
+            r.diff_ui = DiffUi { key: key0, target: Some(target.clone()), file_view, editor: super::unique_id(), ..Default::default() };
         }
         let key = diff_key(target, r.diff_ui.allow_large);
         let cache = self.diffs.get(&(tab, key.clone()));

@@ -262,6 +262,31 @@ fn fixture(label: &str) -> tempfile::TempDir {
 }
 
 #[test]
+fn historical_tree_reads_one_directory_at_the_selected_commit() {
+    use crate::session::{TreeKind, commit_directory};
+    let folder = fixture("gitcraft-commit-tree-");
+    let dir = folder.path();
+    let base = head(dir);
+    std::fs::create_dir_all(dir.join("folder space/deeper")).unwrap();
+    std::fs::write(dir.join("folder space/deeper/notes.txt"), "historical\n").unwrap();
+    assert!(git::run(dir, &["add", "--", "folder space"]).ok);
+    assert!(git::run(dir, &["update-index", "--add", "--cacheinfo", &format!("160000,{base},dependency")]).ok);
+    assert!(git::run(dir, &["commit", "-qm", "Add tree"]).ok);
+    let historical = head(dir);
+    std::fs::write(dir.join("folder space/deeper/notes.txt"), "working tree\n").unwrap();
+    let repo = dir.to_str().unwrap();
+    let root = commit_directory(repo, &historical, "").unwrap();
+    assert_eq!(root.iter().map(|e| (e.name.as_str(), &e.kind)).collect::<Vec<_>>(),
+        [("folder space", &TreeKind::Directory), ("dependency", &TreeKind::Submodule), ("file.txt", &TreeKind::File)]);
+    assert_eq!(root[1].oid, base);
+    assert_eq!(commit_directory(repo, &historical, "folder space").unwrap()[0].name, "deeper");
+    assert_eq!(commit_directory(repo, &historical, "folder space/deeper").unwrap()[0].name, "notes.txt");
+    assert!(commit_directory(repo, &base, "folder space").is_err());
+    assert!(commit_directory(repo, "--help", "").is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("folder space/deeper/notes.txt")).unwrap(), "working tree\n");
+}
+
+#[test]
 fn normalized_worktree_diff_keeps_raw_bytes_and_stages_selected_lines() {
     let folder = fixture("gitcraft-eol-diff-");
     let dir = folder.path();
