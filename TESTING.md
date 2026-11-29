@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Open two disposable repositories, including one with a linked worktree and staged plus unstaged changes. In Launchpad, choose **Local Work** while signed out. Verify counts, branch filtering, and navigation back to the working changes. Use a local remote to verify successful, overdue and failed fetch states.
+
 - In Launchpad with a connected GitHub account, verify review requests, requested changes, blocked checks, and ready PRs appear in their groups. Confirm missing check data appears under **Status unavailable**. Filter by provider, workspace, role, and label, then refresh. Rows should remain visible during refresh. Open a PR for an open matching repository and verify the native review view. Try a PR for a repository without an open tab and verify it opens in the browser.
 
 - Fetch a local fixture remote and hover the toolbar branch and its graph badge. Verify the tooltip distinguishes local tracking status from fetch results. Temporarily move the fixture remote out of reach, try Fetch again, and check the new failure appears without replacing the last successful fetch time.

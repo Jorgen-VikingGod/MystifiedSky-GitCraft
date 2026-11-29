@@ -111,7 +111,7 @@ fn parse_worktrees(output: &str) -> Vec<Worktree> {
     }).collect()
 }
 
-pub(crate) fn try_worktrees(dir: &Path) -> Result<Vec<Worktree>, String> {
+pub fn try_worktrees(dir: &Path) -> Result<Vec<Worktree>, String> {
     let out = run(dir, &["worktree", "list", "--porcelain", "-z"]);
     if !out.ok { return Err(out.message()); }
     Ok(parse_worktrees(&out.stdout))

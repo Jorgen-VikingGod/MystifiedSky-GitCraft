@@ -19,6 +19,7 @@ mod guard;
 mod highlight;
 mod history;
 mod keys;
+mod local_work;
 mod hosting;
 mod icons;
 mod left;
