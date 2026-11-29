@@ -309,6 +309,7 @@ pub enum Then {
 
 /// What a system file dialog was opened for.
 pub enum Pick {
+    ImportEditorWorkspace,
     /// Fill this field of the open dialog.
     /// A dialog field (the dialog, by its token, and the field).
     Field(u64, String),
@@ -357,6 +358,7 @@ impl App {
 
     fn picked(&mut self, then: Pick, path: String) {
         match then {
+            Pick::ImportEditorWorkspace => self.preview_editor_workspace(path),
             // Only into the dialog that asked; one opened since gets nothing.
             Pick::Field(token, key) => {
                 if let Some(d) = self.dialog.as_mut().filter(|d| d.token == token) {

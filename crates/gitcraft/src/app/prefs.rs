@@ -271,7 +271,8 @@ impl App {
                             open = widgets::button(ui, Kind::Primary, None, "Open all", 26.0, true)
                                 .tip(format!("Open repositories in {name}")).clicked();
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(egui::Label::new(format!("{name} · {count} repositories")).truncate());
+                                let noun = if count == 1 { "repository" } else { "repositories" };
+                                ui.add(egui::Label::new(format!("{name} · {count} {noun}")).truncate());
                             });
                         });
                     });
@@ -293,8 +294,115 @@ impl App {
         let d = Dialog::new("Workspaces", Body::Custom(Box::new(draw)))
             .width(560.0)
             .cancel_label("Close")
+            .choice("Import Workspace File…", Kind::Default, |app, _| {
+                let dialog = craft_dialogs::FileDialog::open().title("Choose a .code-workspace file").filter("Editor workspace", &["code-workspace"]);
+                app.pickers.ask(dialog, super::dialogs::Pick::ImportEditorWorkspace);
+            })
             .choice("New workspace…", Kind::Primary, |app, _| app.new_workspace_dialog());
         self.dialog = Some(d);
+    }
+
+    pub(crate) fn preview_editor_workspace(&mut self, file: String) {
+        use super::dialogs::{Body, Dialog};
+        let dialog = Dialog::new("Import workspace file", Body::Text("Checking the workspace folders…".into()));
+        let token = dialog.token;
+        self.show_dialog(dialog);
+        self.spawn(move || {
+            let result = gitcraft_core::workspace_import::read_workspace(std::path::Path::new(&file));
+            super::Msg::Apply(Box::new(move |app| {
+                if app.dialog.as_ref().is_some_and(|dialog| dialog.token == token) {
+                    match result {
+                        Ok(rows) => app.review_editor_workspace(&file, rows),
+                        Err(error) => app.show_dialog(Dialog::new("Import workspace file", Body::Info(error)).cancel_label("Close")),
+                    }
+                }
+            }))
+        });
+    }
+
+    fn review_editor_workspace(&mut self, file: &str, rows: Vec<gitcraft_core::workspace_import::WorkspaceFolder>) {
+        use gitcraft_core::workspace_import::WorkspaceFolderStatus;
+        use super::dialogs::{Body, Dialog};
+        use super::widgets::Kind;
+        let name = std::path::Path::new(file).file_stem().and_then(|name| name.to_str()).unwrap_or("Imported workspace");
+        let selected: Vec<bool> = rows.iter().map(|row| matches!(row.status, WorkspaceFolderStatus::Repository(_))).collect();
+        let state = std::rc::Rc::new(std::cell::RefCell::new((name.to_owned(), selected)));
+        let check = state.clone();
+        let draw = state.clone();
+        let rows = std::rc::Rc::new(rows);
+        let entries = rows.clone();
+        let path = file.to_owned();
+        let body = Body::Custom(Box::new(move |_, ui| {
+            let c = super::theme::p();
+            let mut data = draw.borrow_mut();
+            ui.add(egui::Label::new(&path).wrap().selectable(true));
+            ui.label("Workspace name");
+            let width = ui.available_width().min(390.0);
+            widgets::field(ui, &mut data.0, "Workspace name", width, 28.0, 12.5);
+            ui.label(egui::RichText::new(format!("{} of {} folders selected", data.1.iter().filter(|pick| **pick).count(), entries.len())).size(12.0).color(c.fg3));
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.label("This workspace has no folders.");
+                }
+                for (index, entry) in entries.iter().enumerate() {
+                    let (status, color) = match entry.status {
+                        WorkspaceFolderStatus::Repository(_) => ("", c.fg2),
+                        WorkspaceFolderStatus::Duplicate => ("Duplicate repository", c.fg3),
+                        WorkspaceFolderStatus::Missing => ("Folder is missing", super::theme::WARN),
+                        WorkspaceFolderStatus::NotRepository => ("No Git repository", c.fg3),
+                        WorkspaceFolderStatus::NonLocal => ("Local folder required", c.fg3),
+                    };
+                    let label = entry.name.as_deref().filter(|name| !name.is_empty()).unwrap_or_else(|| {
+                        std::path::Path::new(&entry.path).file_name().and_then(|name| name.to_str()).unwrap_or(&entry.path)
+                    });
+                    ui.push_id(index, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if status.is_empty() {
+                                widgets::checkbox(ui, &mut data.1[index], label, 12.5);
+                            } else {
+                                ui.label(egui::RichText::new(label).size(12.5).color(c.fg2));
+                                ui.label(egui::RichText::new(status).size(11.5).color(color));
+                            }
+                        });
+                        let folder = gitcraft_core::git::redact_diagnostic(&entry.path);
+                        ui.add(egui::Label::new(egui::RichText::new(&folder).size(11.5).color(c.fg3)).truncate()).on_hover_text(&folder);
+                        if let WorkspaceFolderStatus::Repository(root) = &entry.status
+                            && let Some(root) = root.to_str()
+                            && !super::same_folder(root, &entry.path)
+                        {
+                            ui.label(egui::RichText::new(format!("Repository root · {}", crate::plain_path(root))).size(11.5).color(c.fg3));
+                        }
+                        ui.separator();
+                    });
+                }
+            });
+            false
+        }));
+        self.show_dialog(Dialog::new("Review workspace import", body).width(720.0).resizable_height(420.0)
+            .checked(move |_| {
+                let data = check.borrow();
+                (data.0.trim().is_empty() || !data.1.iter().any(|pick| *pick)).then(String::new)
+            })
+            .choice("Import Workspace", Kind::Primary, move |app, _| {
+                let data = state.borrow();
+                let repos = rows.iter().zip(&data.1).filter_map(|(row, chosen)| {
+                    if let WorkspaceFolderStatus::Repository(path) = &row.status && *chosen {
+                        Some(crate::plain_path(&path.to_string_lossy()))
+                    } else {
+                        None
+                    }
+                }).collect();
+                app.save_workspace_group(data.0.trim(), repos);
+                app.workspaces_dialog();
+            }));
+    }
+
+    fn save_workspace_group(&mut self, name: &str, repos: Vec<String>) {
+        let mut workspaces: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
+        let id = format!("w{}", chrono::Local::now().timestamp_millis());
+        workspaces.push(serde_json::json!({"id": id, "name": name, "repos": repos}));
+        self.settings.set("workspaces", workspaces);
     }
 
     fn new_workspace_dialog(&mut self) {
@@ -315,9 +423,7 @@ impl App {
         let list = candidates.clone();
         let d = Dialog::form("New workspace", fields, "Create Workspace", move |app, v| {
             let repos: Vec<String> = list.iter().enumerate().filter(|(i, _)| v.flag(&format!("repo{i}"))).map(|(_, p)| p.clone()).collect();
-            let mut ws: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap_or_default();
-            ws.push(serde_json::json!({"id": format!("w{}", chrono::Local::now().timestamp_millis()), "name": v.text("name").trim(), "repos": repos}));
-            app.settings.set("workspaces", ws);
+            app.save_workspace_group(v.text("name").trim(), repos);
             app.workspaces_dialog();
         })
         .checked(move |v| (v.text("name").trim().is_empty() || !(0..candidates.len()).any(|i| v.flag(&format!("repo{i}")))).then(String::new));
