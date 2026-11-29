@@ -254,6 +254,7 @@ pub enum Action {
     WorktreeLock { path: String, message: String },
     WorktreeUnlock { path: String },
     SubmoduleAdd { url: String, path: String },
+    SubmoduleSetUrl { path: String, config_token: String, url: String },
     SubmoduleUpdate { paths: Vec<String> },
     SubmoduleRemove { path: String },
     /// "Clean Up Local Branches": delete local branches and, optionally, their remote branches.
@@ -1738,6 +1739,13 @@ impl Engine {
                 let mut a = vec!["submodule", "update", "--init", "--recursive", "--"];
                 a.extend(paths.iter().map(|s| s.as_str()));
                 done(self.git(dir, &a), "Submodules updated")
+            }
+            Action::SubmoduleSetUrl { path, config_token, url } => {
+                let url = url.trim();
+                if let Err(error) = crate::manage::verify_submodule_url_review(dir, &path, &config_token, url) {
+                    return done(git::GitOut::failed(&error), "");
+                }
+                done(self.git(dir, &["submodule", "set-url", "--", &path, url]), "Updated the submodule URL")
             }
             Action::SubmoduleRemove { path } => {
                 let module = dir.join(&path);

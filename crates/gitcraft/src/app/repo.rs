@@ -661,6 +661,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::DeleteWorkingFile { .. } => "Delete file",
         Action::LfsFetchObject { .. } => "Download LFS object",
         Action::LfsCheckoutObject { .. } => "Restore LFS working file",
+        Action::SubmoduleSetUrl { .. } => "Update submodule URL",
         _ => "Git operation",
     }
 }

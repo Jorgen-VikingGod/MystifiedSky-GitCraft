@@ -82,6 +82,45 @@ fn read_upstream_comparison(dir: &Path, name: String) -> Result<super::repo::Ups
     })
 }
 
+fn submodule_dialog(tab: u64, file: String, details: gitcraft_core::manage::SubmoduleDetails) -> Dialog {
+    let safe_url = gitcraft_core::git::redact_diagnostic(&details.url);
+    let status = if details.conflicted {
+        "Unresolved gitlink conflict"
+    } else {
+        match (details.checked_out.as_ref(), details.dirty) {
+            (None, _) => "No checkout",
+            (Some(_), Some(true)) => "Checkout has local changes",
+            (Some(_), Some(false)) => "Checkout is clean",
+            (Some(_), None) => "Checkout status unavailable",
+        }
+    };
+    let intro = format!("Path  {file}\nConfigured URL  {safe_url}\n\nRecorded in parent HEAD  {}\nStaged in parent index  {}\nChecked out  {}\n{status}",
+        details.recorded.as_deref().unwrap_or("—"), details.staged.as_deref().unwrap_or("—"), details.checked_out.as_deref().unwrap_or("—"));
+    let original = details.url.clone();
+    Dialog::new("Submodule details", Body::Form {
+        intro,
+        fields: vec![Field::new("url", "New remote URL", FieldKind::Text).placeholder("Leave empty to inspect only")],
+        grid: false,
+    }).width(580.0).cancel_label("Close")
+        .choice("Review URL Change", Kind::Primary, move |app, values| {
+            let url = s(values, "url");
+            let destination = gitcraft_core::git::redact_diagnostic(&url);
+            let sync = if details.registered {
+                "Git will also synchronize the remote URL for this registered submodule."
+            } else {
+                "Git will use the new URL the next time this submodule is initialized."
+            };
+            let body = format!(".gitmodules · submodule.{}.url\n\nCurrent\n{safe_url}\n\nNew\n{destination}\n\n{sync}\nThe recorded revision and working files stay as they are.", details.name);
+            let action = Action::SubmoduleSetUrl { path: file, config_token: details.config_token, url };
+            app.dialog = Some(Dialog::confirm_with("Review submodule URL change", &body, "Update URL", false, move |app, _| app.act(tab, action)).width(580.0));
+        })
+        .checked(move |values| {
+            let url = s(values, "url");
+            if url.is_empty() || url == original { return Some(String::new()); }
+            gitcraft_core::manage::validate_submodule_url(&url).err()
+        })
+}
+
 impl App {
     pub(crate) fn confirm_act(&mut self, tab: u64, title: &str, text: &str, confirm: &str, action: Action) {
         self.dialog = Some(Dialog::confirm_with(title, text, confirm, true, move |app, _| app.act(tab, action)));
@@ -686,6 +725,26 @@ impl App {
     pub(crate) fn add_submodule(&mut self, tab: u64) {
         let fields = vec![Field::new("url", "Remote URL", FieldKind::Text).placeholder("https://github.com/owner/library.git"), Field::new("path", "Path", FieldKind::Text).placeholder("libs/library")];
         self.dialog = Some(Dialog::form("Add Submodule", fields, "Add Submodule", move |app, v| app.act(tab, Action::SubmoduleAdd { url: s(v, "url"), path: s(v, "path") })));
+    }
+
+    pub(crate) fn inspect_submodule(&mut self, tab: u64, file: &str) {
+        let Some(repo) = self.repo(tab).map(|tab| tab.path.clone()) else { return };
+        let loading = Dialog::new("Submodule details", Body::Text("Reading revisions and working tree…".into())).cancel_label("Close");
+        let token = loading.token;
+        self.dialog = Some(loading);
+        let file = file.to_owned();
+        self.spawn(move || {
+            let result = gitcraft_core::manage::submodule_details(Path::new(&repo), &file);
+            super::Msg::Apply(Box::new(move |app| {
+                if !app.dialog.as_ref().is_some_and(|dialog| dialog.token == token) {
+                    return;
+                }
+                app.dialog = Some(match result {
+                    Ok(details) => submodule_dialog(tab, file, details),
+                    Err(error) => Dialog::info("Submodule details", &error),
+                });
+            }))
+        });
     }
 
     pub(crate) fn init_gitflow(&mut self, tab: u64) {

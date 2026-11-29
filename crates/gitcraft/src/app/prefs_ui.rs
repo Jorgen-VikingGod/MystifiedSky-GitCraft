@@ -2072,6 +2072,9 @@ impl App {
                     };
                     row(ui, &m.path, &m.url, None, None, false, |ui| {
                         ui.label(egui::RichText::new(state).size(12.5).color(c.fg2));
+                        if pbutton(ui, "Details", Kind::Default, true) {
+                            self.inspect_submodule(tab, &m.path);
+                        }
                         if pbutton(ui, "Update", Kind::Default, true) {
                             self.act(tab, Action::SubmoduleUpdate { paths: vec![m.path.clone()] });
                         }

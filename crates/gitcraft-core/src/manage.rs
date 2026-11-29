@@ -450,7 +450,7 @@ pub struct Submodule {
     pub url: String,
 }
 
-pub fn submodules(dir: &Path) -> Vec<Submodule> {
+fn submodule_entries(dir: &Path) -> std::collections::BTreeMap<String, (String, String)> {
     let config = git::run(dir, &["config", "--file", ".gitmodules", "-z", "--get-regexp", "^submodule\\..*\\.(path|url)$"]);
     let mut modules: std::collections::BTreeMap<String, (String, String)> = Default::default();
     for record in config.stdout.split('\0') {
@@ -458,6 +458,11 @@ pub fn submodules(dir: &Path) -> Vec<Submodule> {
         if let Some(name) = key.strip_prefix("submodule.").and_then(|k| k.strip_suffix(".path")) { modules.entry(name.into()).or_default().0 = value.into(); }
         if let Some(name) = key.strip_prefix("submodule.").and_then(|k| k.strip_suffix(".url")) { modules.entry(name.into()).or_default().1 = value.into(); }
     }
+    modules
+}
+
+pub fn submodules(dir: &Path) -> Vec<Submodule> {
+    let modules = submodule_entries(dir);
     let status = git::run(dir, &["-c", "core.quotePath=false", "submodule", "status"]);
     modules.into_values().filter(|(path, _)| !path.is_empty()).map(|(path, url)| {
         let found = status.stdout.lines().find(|line| line.len() > 2 && line[1..].split_once(' ').is_some_and(|(_, rest)| rest == path || rest.strip_prefix(&path).is_some_and(|suffix| suffix.starts_with(" ("))));
@@ -467,6 +472,107 @@ pub fn submodules(dir: &Path) -> Vec<Submodule> {
     }).collect()
 }
 
+pub struct SubmoduleDetails {
+    pub name: String,
+    pub url: String,
+    pub recorded: Option<String>,
+    pub staged: Option<String>,
+    pub checked_out: Option<String>,
+    pub dirty: Option<bool>,
+    pub registered: bool,
+    pub conflicted: bool,
+    pub config_token: String,
+}
+
+fn submodule_config_token(dir: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let path = dir.join(".gitmodules");
+    let metadata = std::fs::symlink_metadata(&path).map_err(|error| format!("Could not inspect .gitmodules: {error}"))?;
+    if !metadata.is_file() {
+        return Err(".gitmodules must be a regular file.".into());
+    }
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("Could not read .gitmodules: {error}"))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(".gitmodules exceeds the 1 MiB review limit.".into());
+    }
+    Ok(crate::files::content_token(Some(&bytes)))
+}
+
+fn submodule_entry(dir: &Path, path: &str) -> Result<(String, String), String> {
+    let mut matches = submodule_entries(dir).into_iter().filter(|(_, (file, _))| file == path);
+    let (name, (_, url)) = matches.next().ok_or("The path is no longer listed in .gitmodules.")?;
+    if matches.next().is_some() {
+        return Err("More than one submodule uses this path in .gitmodules.".into());
+    }
+    Ok((name, url))
+}
+
+pub fn submodule_details(dir: &Path, path: &str) -> Result<SubmoduleDetails, String> {
+    let folder = crate::files::repo_file(dir, path)?;
+    let config_token = submodule_config_token(dir)?;
+    let (name, url) = submodule_entry(dir, path)?;
+
+    let index = git::run(dir, &["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path]);
+    if !index.ok {
+        return Err(index.message());
+    }
+    let mut staged = None;
+    let mut conflicted = false;
+    for record in index.stdout.split_terminator('\0') {
+        let (header, file) = match record.split_once('\t') { Some(parts) => parts, None => continue };
+        if file != path { continue; }
+        let parts: Vec<_> = header.split_whitespace().collect();
+        if let ["160000", sha, stage] = parts.as_slice() {
+            if *stage == "0" {
+                staged = Some((*sha).to_owned());
+            } else {
+                conflicted = true;
+            }
+        }
+    }
+    let tree = git::run(dir, &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path]);
+    let recorded = tree.stdout.split_once('\t').and_then(|(header, _)| header.strip_prefix("160000 commit ")).map(str::to_owned);
+    let config_key = format!("submodule.{name}.url");
+    let registered = git::run(dir, &["config", "--local", "--get", &config_key]).ok;
+    let mut checked_out = None;
+    let mut dirty = None;
+    if folder.join(".git").exists() && folder.canonicalize().ok().zip(dir.canonicalize().ok())
+        .is_some_and(|(folder, root)| folder.starts_with(&root) && folder != root)
+    {
+        let head = git::run(&folder, &["rev-parse", "--verify", "HEAD"]);
+        if head.ok {
+            checked_out = Some(head.stdout.trim().to_owned());
+            let status = git::run_limited(&folder, &["status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none"], 1024 * 1024);
+            dirty = status.ok.then(|| !status.stdout.is_empty());
+        }
+    }
+    Ok(SubmoduleDetails { name, url, recorded, staged, checked_out, dirty, registered, conflicted, config_token })
+}
+
+pub fn validate_submodule_url(url: &str) -> Result<(), String> {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        Err("Enter a remote URL or path without control characters.".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn verify_submodule_url_review(dir: &Path, path: &str, token: &str, new_url: &str) -> Result<(), String> {
+    validate_submodule_url(new_url)?;
+    let root = dir.canonicalize().map_err(|error| format!("Could not resolve repository folder: {error}"))?;
+    let folder = crate::files::repo_file(&root, path)?;
+    if folder.canonicalize().is_ok_and(|actual| actual != folder) {
+        return Err("Resolve the linked submodule folder before updating its URL.".into());
+    }
+    if submodule_config_token(dir)? != token {
+        return Err(".gitmodules changed since this review. Open the submodule details again.".into());
+    }
+    submodule_entry(dir, path)?;
+    Ok(())
+}
 
 /// Git LFS: whether it's installed, the tracked patterns and the current locks.
 #[derive(Serialize, Default, Clone)]
