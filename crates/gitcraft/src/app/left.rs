@@ -6,12 +6,12 @@ use super::widgets::Tip;
 use super::App;
 use super::ctxmenu::{self, Entry, Later, item};
 use super::icons::{self, Icon};
-use super::repo::{RepoTab, Selection};
+use super::repo::{DiffTarget, RepoTab, Selection};
 use super::theme::{ACCENT, GOOD, WARN, p};
 use super::widgets::{self, Kind};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
-use gitcraft_core::git::{GitRef, RefKind};
+use gitcraft_core::git::{DiffSource, GitRef, RefKind};
 use gitcraft_core::session::RepoView;
 
 /// What the side sections read besides the repository itself.
@@ -24,7 +24,7 @@ pub struct SideData {
     /// A lock list is being read: no second request meanwhile.
     pub locks_loading: bool,
     pub submodules: Option<Vec<gitcraft_core::manage::Submodule>>,
-    pub conflicts: Option<gitcraft_core::extras::ConflictCheck>,
+    conflicts: Option<(gitcraft_core::extras::ConflictCheck, i64)>,
     pub issue_base: Option<String>,
 }
 
@@ -61,7 +61,10 @@ impl App {
         r.side.conflicts = None;
         self.spawn(move || {
             let dir = std::path::Path::new(&path);
-            let conflicts = request.detect.then(|| gitcraft_core::extras::conflict_check_with(dir, &request.base, &request.excluded));
+            let conflicts = request.detect.then(|| {
+                let check = gitcraft_core::extras::conflict_check_with(dir, &request.base, &request.excluded);
+                (check, chrono::Local::now().timestamp())
+            });
             let issue_base = if has_remotes {
                 let remotes = gitcraft_core::manage::remotes(dir);
                 remotes.iter().find(|r| r.name == "origin").or_else(|| (remotes.len() == 1).then(|| &remotes[0]))
@@ -421,7 +424,7 @@ impl App {
             self.hosted_sections(ui, tab, &*r, &mut open, &f, later);
             // TEAMS: files that would conflict with the target branch.
             let conflicts = r.side.conflicts.as_ref();
-            let n = conflicts.map_or(0, |c| c.files.len());
+            let n = conflicts.map_or(0, |(check, _)| check.files.len());
             let teams_open = is_open("teams", &open) || (n > 0 && !open.contains_key("teams"));
             let resp = section(ui, "TEAMS", Icon::Users, (n > 0).then_some(n), teams_open, None, &mut |_| {});
             if resp.0 {
@@ -434,11 +437,34 @@ impl App {
                         let detecting = self.settings.flag("conflictDetection", true) && self.repo_pref(&r.path, "conflictDetection").and_then(|v| v.as_bool()).unwrap_or(true);
                         note(ui, if detecting { "Checking for conflicts…" } else { "Conflict prevention is off for this repository." });
                     }
-                    Some(cc) if cc.files.is_empty() => note(ui, &cc.note.clone().unwrap_or_else(|| format!("No conflicts with {}.", cc.target))),
-                    Some(cc) => {
-                        note(ui, &format!("{} file{} would conflict with {}:", cc.files.len(), if cc.files.len() == 1 { "" } else { "s" }, cc.target));
-                        for f in &cc.files {
-                            row(ui, 1, Icon::TriangleAlert, f, None, false, Some(WARN));
+                    Some((check, checked_at)) => {
+                        if !check.target.is_empty() {
+                            note(ui, &format!("Merge target  {}", check.target));
+                            let date_format = self.settings.string("dateTimeFormat", "MM/DD/YYYY @ h:mm A");
+                            note(ui, &format!("Last checked  {}", widgets::format_date(*checked_at, &date_format)));
+                        }
+                        if let Some(reason) = check.note.as_deref() {
+                            note(ui, reason);
+                        } else if check.files.is_empty() {
+                            note(ui, "No conflicts in the committed changes.");
+                        } else {
+                            note(ui, "Potential conflicts in committed changes. Pick a file to compare both tips.");
+                            if let Some([head, target]) = &check.revisions {
+                                for file in &check.files {
+                                    let resp = row(ui, 1, Icon::TriangleAlert, file, Some("Compare"), false, Some(WARN))
+                                        .tip(format!("Compare {file} with {}", check.target));
+                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Compare {file}")));
+                                    if resp.clicked() {
+                                        let diff = DiffTarget { source: DiffSource::Range(head.clone(), target.clone()), file: file.clone(), untracked: false, parent: None };
+                                        later.push(Box::new(move |app| {
+                                            if let Some(repo) = app.repo_mut(tab) {
+                                                repo.ui.history = None;
+                                                repo.ui.diff = Some(diff.clone());
+                                            }
+                                        }));
+                                    }
+                                }
+                            }
                         }
                     }
                 }

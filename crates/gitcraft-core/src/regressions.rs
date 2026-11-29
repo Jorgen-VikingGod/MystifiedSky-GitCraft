@@ -1235,6 +1235,11 @@ fn conflict_prevention_supports_both_object_formats_and_reports_real_errors() {
         let clean = crate::extras::conflict_check(path, Some("side")); assert!(clean.files.is_empty()); assert!(clean.note.is_none());
         std::fs::write(path.join("f.txt"), "main\n").unwrap(); assert!(git::run(path, &["commit", "-qam", "main"]).ok);
         let conflicts = crate::extras::conflict_check(path, Some("side")); assert_eq!(conflicts.files, vec!["f.txt"]); assert!(conflicts.note.is_none(), "{format}: {:?}", conflicts.note);
+        let [current, incoming] = conflicts.revisions.expect("checked tips");
+        assert_eq!(current, git::run(path, &["rev-parse", "HEAD"]).stdout.trim());
+        assert_eq!(incoming, git::run(path, &["rev-parse", "side"]).stdout.trim());
+        assert_eq!(std::fs::read_to_string(path.join("f.txt")).unwrap(), "main\n");
+        assert!(git::run(path, &["status", "--porcelain"]).stdout.is_empty());
         let error = crate::extras::conflict_check(path, Some("missing-branch")); assert!(error.files.is_empty()); assert!(error.note.is_some());
         assert_eq!(git::run(path, &["branch", "--show-current"]).stdout.trim(), "main");
     }
