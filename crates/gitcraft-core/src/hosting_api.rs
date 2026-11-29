@@ -1269,6 +1269,7 @@ pub struct LaunchpadPullRequest {
     checks_url: Option<String>,
     same_repository: bool,
     can_retarget: bool,
+    requested_reviewers: Option<Vec<String>>,
     role: &'static str,
     labels: Vec<String>,
 }
@@ -1276,7 +1277,7 @@ pub struct LaunchpadPullRequest {
 impl From<PullRequest> for LaunchpadPullRequest {
     fn from(pull_request: PullRequest) -> Self {
         let attention = if pull_request.draft { "draft" } else { "unknown" };
-        Self { pull_request, attention, checks: "unknown", checks_url: None, same_repository: false, can_retarget: false, role: "", labels: Vec::new() }
+        Self { pull_request, attention, checks: "unknown", checks_url: None, same_repository: false, can_retarget: false, requested_reviewers: None, role: "", labels: Vec::new() }
     }
 }
 
@@ -1336,6 +1337,13 @@ fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
     };
     let repo = s(&node["repository"]["nameWithOwner"]);
     let same_repository = !repo.is_empty() && repo.eq_ignore_ascii_case(&s(&node["headRepository"]["nameWithOwner"]));
+    let requested_reviewers = node["reviewRequests"]["nodes"].as_array().and_then(|nodes| {
+        let names = collect_reviewers(nodes.iter().map(|node| {
+            let reviewer = &node["requestedReviewer"];
+            reviewer["login"].as_str().or(reviewer["combinedSlug"].as_str()).unwrap_or_default()
+        }));
+        (!names.is_empty() || nodes.is_empty()).then_some(names)
+    });
     LaunchpadPullRequest {
         pull_request: PullRequest {
             number: node["number"].as_u64().unwrap_or(0),
@@ -1356,6 +1364,7 @@ fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
         checks_url: github_launchpad_check_url(&node["statusCheckRollup"], checks),
         same_repository,
         can_retarget: same_repository && node["viewerCanUpdate"] == true,
+        requested_reviewers,
         role,
         labels: Vec::new(),
     }
@@ -1415,7 +1424,9 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
                     }
                   }
                 }
-                reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+                reviewRequests(first: 20) {
+                  nodes { requestedReviewer { ... on User { login } ... on Team { combinedSlug } } }
+                }
               }
           }
         }
@@ -1464,6 +1475,9 @@ fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
     pr.checks_url = launchpad_check_url(&item["head_pipeline"]["web_url"]);
     pr.same_repository = item["source_project_id"].as_u64().filter(|id| *id != 0)
         .is_some_and(|id| item["target_project_id"].as_u64() == Some(id));
+    pr.requested_reviewers = item["reviewers"].as_array().map(|reviewers| {
+        collect_reviewers(reviewers.iter().filter_map(|reviewer| reviewer["username"].as_str()))
+    });
     pr.attention = match (pr.pull_request.draft, merge, pr.checks) {
         (true, _, _) | (_, "draft_status", _) => "draft",
         (_, "requested_changes", _) => "changes_requested",
@@ -1475,6 +1489,13 @@ fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
         _ => "unknown",
     };
     pr
+}
+
+fn collect_reviewers<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut names: Vec<_> = names.map(str::trim).filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase()).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 #[derive(Debug, PartialEq, Eq)]

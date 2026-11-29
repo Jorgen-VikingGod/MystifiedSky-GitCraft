@@ -456,6 +456,7 @@ enum LaunchpadGroup {
     #[default]
     Attention,
     Repository,
+    Reviewer,
     Flat,
 }
 
@@ -527,7 +528,8 @@ enum LaunchpadViewAction {
 fn launchpad_matches(row: &Value, search: &str) -> bool {
     search.is_empty() || ["title", "repo", "author", "source", "target", "key", "provider", "role", "number"]
         .iter().any(|key| s(row, key).to_lowercase().contains(search))
-        || row["labels"].as_array().into_iter().flatten().any(|label| label.as_str().is_some_and(|label| label.to_lowercase().contains(search)))
+        || ["labels", "requested_reviewers"].into_iter().flat_map(|key| row[key].as_array().into_iter().flatten())
+            .any(|value| value.as_str().is_some_and(|value| value.to_lowercase().contains(search)))
         || format!("#{}", s(row, "number")) == search
 }
 
@@ -551,6 +553,25 @@ fn launchpad_repository_groups(rows: &[Value]) -> std::collections::BTreeMap<&st
     for row in rows {
         let name = row["repo"].as_str().filter(|name| !name.is_empty()).unwrap_or("Unknown repository");
         groups.entry(name).or_default().push(row);
+    }
+    groups
+}
+
+fn launchpad_reviewer_groups(rows: &[Value]) -> std::collections::BTreeMap<String, Vec<&Value>> {
+    let mut groups = std::collections::BTreeMap::<String, Vec<&Value>>::new();
+    for row in rows {
+        let Some(reviewers) = row["requested_reviewers"].as_array() else {
+            groups.entry("Reviewer unavailable".into()).or_default().push(row);
+            continue;
+        };
+        let reviewers: std::collections::BTreeSet<_> = reviewers.iter().filter_map(Value::as_str)
+            .map(str::trim).filter(|name| !name.is_empty()).map(str::to_lowercase).collect();
+        if reviewers.is_empty() {
+            groups.entry("No reviewers requested".into()).or_default().push(row);
+        }
+        for reviewer in reviewers {
+            groups.entry(format!("@{reviewer}")).or_default().push(row);
+        }
     }
     groups
 }
@@ -2417,7 +2438,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let search = egui::TextEdit::singleline(&mut self.launchpad.search)
-                            .hint_text("Search title, repository, author, label or number")
+                            .hint_text("Search title, repository, person, label or number")
                             .desired_width((ui.available_width() - 60.0).max(80.0));
                         ui.add(search);
                         if !self.launchpad.search.is_empty() && widgets::link(ui, "Clear", 12.5).clicked() {
@@ -2462,11 +2483,13 @@ impl App {
                         let group = match self.launchpad.group {
                             LaunchpadGroup::Attention => "By attention",
                             LaunchpadGroup::Repository => "By repository",
+                            LaunchpadGroup::Reviewer => "By reviewer",
                             LaunchpadGroup::Flat => "Flat list",
                         };
                         egui::ComboBox::from_id_salt("launchpad_group").selected_text(group).show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.launchpad.group, LaunchpadGroup::Attention, "By attention");
                             ui.selectable_value(&mut self.launchpad.group, LaunchpadGroup::Repository, "By repository");
+                            ui.selectable_value(&mut self.launchpad.group, LaunchpadGroup::Reviewer, "By reviewer");
                             ui.selectable_value(&mut self.launchpad.group, LaunchpadGroup::Flat, "Flat list");
                         });
                         let density = if self.launchpad.density == LaunchpadDensity::Compact { "Compact" } else { "Comfortable" };
@@ -2767,6 +2790,9 @@ impl App {
                                 LaunchpadGroup::Repository => for (repo, rows) in launchpad_repository_groups(&prs) {
                                     list(ui, &format!("{repo} pull requests"), &rows, false, &mut open);
                                 },
+                                LaunchpadGroup::Reviewer => for (reviewer, rows) in launchpad_reviewer_groups(&prs) {
+                                    list(ui, &reviewer, &rows, false, &mut open);
+                                },
                                 LaunchpadGroup::Flat => {
                                     let rows: Vec<_> = prs.iter().collect();
                                     list(ui, "Pull requests", &rows, false, &mut open);
@@ -2970,6 +2996,20 @@ mod review_tests {
         assert_eq!(fresh["pull_requests"].as_array().unwrap().len(), 2);
         assert_eq!(fresh["pull_requests"][0]["title"], "New title");
         assert_eq!(fresh["pull_requests"][1]["title"], "Previous result");
+    }
+
+    #[test]
+    fn launchpad_reviewer_groups_distinguish_missing_assignments_and_deduplicate_people() {
+        let rows = [
+            serde_json::json!({"requested_reviewers":["riley","Riley","example/ui"]}),
+            serde_json::json!({"requested_reviewers":[]}),
+            serde_json::json!({}),
+        ];
+        let groups = launchpad_reviewer_groups(&rows);
+        for label in ["@riley", "@example/ui", "No reviewers requested", "Reviewer unavailable"] {
+            assert_eq!(groups[label].len(), 1);
+        }
+        assert!(launchpad_matches(&rows[0], "example/ui"));
     }
 
     #[test]
