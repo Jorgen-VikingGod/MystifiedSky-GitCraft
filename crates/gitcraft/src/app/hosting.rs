@@ -87,6 +87,7 @@ struct OpenPr {
     branch: String,
     sha: String,
     remote: Option<RemoteRepo>,
+    url: String,
 }
 
 const OPEN_PR_PAGES: usize = 4;
@@ -269,6 +270,13 @@ impl OpenPrList {
         });
         let first = candidates.next()?;
         candidates.next().is_none().then_some(first.number)
+    }
+
+    /// The open pull request of `reference` (see `for_ref`): its number and web address.
+    pub(super) fn link_for_ref(&self, view: &gitcraft_core::session::RepoView, reference: &GitRef) -> Option<(u64, String)> {
+        let number = self.for_ref(view, reference)?;
+        let url = self.items.iter().find(|pr| pr.number == number).map(|pr| pr.url.clone())?;
+        (!url.is_empty()).then_some((number, url))
     }
 }
 
@@ -938,6 +946,7 @@ impl App {
                         branch: pr.source,
                         sha: pr.source_sha,
                         remote: hosting::parse_remote(&pr.source_url, &gitlab),
+                        url: pr.url,
                     }).collect();
                     Some((items, next))
                 });
@@ -1006,6 +1015,11 @@ impl App {
                 hosted.open = hosted.open.take().and_then(OpenPrCache::expire);
             }
         }
+    }
+
+    /// The open pull requests already read for `tab`, without asking for them again (for menus).
+    pub(super) fn cached_open_prs(&self, tab: u64) -> Option<&OpenPrList> {
+        self.hosted.get(&tab).and_then(|h| h.open.as_ref()).and_then(OpenPrCache::list)
     }
 
     pub(super) fn graph_open_prs(&self, tab: u64, ui: &Ui, later: &mut Vec<Later>) -> Option<&OpenPrList> {
@@ -3398,9 +3412,9 @@ mod review_tests {
         let fork = |owner| hosting::parse_remote(&format!("https://github.com/{owner}/app.git"), "").unwrap();
         let list = OpenPrList {
             items: vec![
-                OpenPr { number: 2, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("other")) },
-                OpenPr { number: 3, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("mine")) },
-                OpenPr { number: 4, branch: "merge-request".into(), sha: "exact".into(), remote: None },
+                OpenPr { number: 2, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("other")), url: "https://github.com/other/app/pull/2".into() },
+                OpenPr { number: 3, branch: "topic".into(), sha: "shared".into(), remote: Some(fork("mine")), url: "https://github.com/other/app/pull/3".into() },
+                OpenPr { number: 4, branch: "merge-request".into(), sha: "exact".into(), remote: None, url: String::new() },
             ].into(),
             remotes: HashMap::from([("team".into(), fork("other")), ("team/fork".into(), fork("mine"))]),
             ..Default::default()
@@ -3420,6 +3434,11 @@ mod review_tests {
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "topic", "shared", "")), None);
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "merge-request", "exact", "")), Some(4));
         assert_eq!(list.for_ref(&view, &reference(RefKind::Tag, "merge-request", "exact", "")), None);
+        // The branch menu's "View pull request" and "Copy link" use the same match, with its web address.
+        assert_eq!(list.link_for_ref(&view, &reference(RefKind::Local, "local-topic", "ahead", "team/fork/topic")), Some((3, "https://github.com/other/app/pull/3".into())));
+        assert_eq!(list.link_for_ref(&view, &reference(RefKind::Local, "topic", "shared", "")), None);
+        // Without a web address from the hosting service there is nothing to open.
+        assert_eq!(list.link_for_ref(&view, &reference(RefKind::Local, "merge-request", "exact", "")), None);
     }
 
     #[test]
@@ -3452,7 +3471,7 @@ mod review_tests {
 
         let failed = super::super::unique_id();
         let previous = Some(OpenPrList { query: "example/other".into(), items: vec![OpenPr {
-            number: 3, branch: "dev".into(), sha: "tip".into(), remote: None,
+            number: 3, branch: "dev".into(), sha: "tip".into(), remote: None, url: String::new(),
         }].into(), remotes: HashMap::new() });
         app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: failed, previous });
         app.open_prs_loaded(tab, failed, expires, Some("example/other"), None);
