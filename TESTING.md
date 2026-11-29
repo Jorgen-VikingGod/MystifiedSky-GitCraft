@@ -130,6 +130,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### General checks
 
+- Open Agents with a main checkout and a linked worktree nested inside it. Send a hook event from a directory in the linked worktree and verify it appears only on that card. Hover the report time for its exact timestamp and working folder. End the fixture session and check the recovery link opens Agent Preferences.
+
 Use a disposable repository with a local bare remote. Record the app version, OS version, architecture, package format, and results.
 
 - Edit a tracked file with CRLF line endings and repeated identifiers. Fold a function, find text inside it, edit repeated selections, and undo once. Switch among File, Inline, and Split views, then save and check that the file contains only the intended edits.
