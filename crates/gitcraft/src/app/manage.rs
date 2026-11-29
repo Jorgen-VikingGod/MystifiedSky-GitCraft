@@ -3,7 +3,7 @@
 
 use super::widgets::Tip;
 use super::App;
-use super::dialogs::{Body, Dialog, Field, FieldKind};
+use super::dialogs::{Body, Dialog, Field, FieldKind, Pick};
 use super::icons::{self, Icon};
 use super::theme::{GOOD, WARN, p};
 use super::widgets::{self, Kind, REMOVED};
@@ -13,6 +13,7 @@ use gitcraft_core::manage::{CleanupBranch, CleanupExclusion, CleanupReview};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The latest branch review's number and, once it is done, its branches.
 type Review = Arc<Mutex<(u64, Option<Result<CleanupReview, String>>)>>;
@@ -23,6 +24,26 @@ fn cleanup_candidates(review: &Option<Result<CleanupReview, String>>) -> &[Clean
 
 /// A repository's pull mode and its autostash preference for a rebase pull.
 type PullMode = (String, Option<bool>);
+
+#[derive(Default)]
+struct RepositoryScanProgress {
+    visited: AtomicUsize,
+    canceled: AtomicBool,
+}
+
+struct RepositoryScanDialog(Arc<RepositoryScanProgress>);
+
+impl RepositoryScanDialog {
+    fn visited(&self) -> usize {
+        self.0.visited.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for RepositoryScanDialog {
+    fn drop(&mut self) {
+        self.0.canceled.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone)]
 struct CheckedRepository {
@@ -147,6 +168,121 @@ fn headless_branch_cleanup_fits_results_and_keeps_actions_visible() {
 }
 
 impl App {
+    pub(crate) fn scan_repository_folder(&mut self, root: String) {
+        let progress = Arc::new(RepositoryScanProgress::default());
+        let guard = RepositoryScanDialog(progress.clone());
+        let label = root.clone();
+        let dialog = Dialog::new("Scan for repositories", Body::Custom(Box::new(move |_, ui| {
+            ui.add(egui::Label::new(&label).wrap().selectable(true));
+            ui.spinner();
+            ui.label(format!("Checked {} folders", guard.visited()));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            false
+        }))).width(580.0);
+        let token = dialog.token;
+        self.show_dialog(dialog);
+        self.spawn(move || {
+            let result = gitcraft_core::manage::scan_repositories(Path::new(&root), |visited| {
+                progress.visited.store(visited, Ordering::Relaxed);
+                !progress.canceled.load(Ordering::Relaxed)
+            });
+            super::Msg::Apply(Box::new(move |app| {
+                if app.dialog.as_ref().is_some_and(|dialog| dialog.token == token) {
+                    app.review_repository_scan(root, result);
+                }
+            }))
+        });
+    }
+
+    fn review_repository_scan(&mut self, root: String, result: Result<gitcraft_core::manage::RepositoryScan, String>) {
+        let scan = match result {
+            Ok(scan) => scan,
+            Err(error) => {
+                self.show_dialog(Dialog::new("Scan for repositories", Body::Info(error)).cancel_label("Close"));
+                return;
+            }
+        };
+        let favorites: Vec<String> = self.settings.get("favorites").unwrap_or_default();
+        let paths: std::rc::Rc<Vec<String>> = std::rc::Rc::new(scan.repositories.iter().map(|path| crate::plain_path(&path.to_string_lossy())).collect());
+        let available: Vec<bool> = paths.iter().map(|path| !favorites.iter().any(|favorite| super::same_folder(favorite, path))).collect();
+        let selected = std::rc::Rc::new(std::cell::RefCell::new(available.clone()));
+        let checked_selection = selected.clone();
+        let draw_selection = selected.clone();
+        let draw_paths = paths.clone();
+        let mut query = String::new();
+        let body = Body::Custom(Box::new(move |_, ui| {
+            let colors = p();
+            ui.add(egui::Label::new(&root).wrap().selectable(true));
+            ui.horizontal_wrapped(|ui| {
+                let found = draw_paths.len();
+                ui.label(format!("{found} {} found", if found == 1 { "repository" } else { "repositories" }));
+                if scan.linked_worktrees > 0 {
+                    let count = scan.linked_worktrees;
+                    ui.label(format!("{count} linked {} grouped", if count == 1 { "worktree" } else { "worktrees" }));
+                }
+                if scan.unreadable > 0 {
+                    ui.colored_label(WARN, format!("{} folders could not be read", scan.unreadable));
+                }
+            });
+            widgets::field(ui, &mut query, "Filter discovered repositories", ui.available_width().min(380.0), 24.0, 12.0);
+            let needle = query.trim().to_lowercase();
+            let visible: Vec<_> = draw_paths.iter().enumerate().filter(|(_, path)| needle.is_empty() || path.to_lowercase().contains(&needle)).map(|(index, _)| index).collect();
+            let mut selection = draw_selection.borrow_mut();
+            ui.horizontal_wrapped(|ui| {
+                if widgets::link(ui, "Select visible", 12.0).clicked() {
+                    for &i in &visible {
+                        selection[i] = available[i];
+                    }
+                }
+                if widgets::link(ui, "Clear visible", 12.0).clicked() {
+                    for &i in &visible {
+                        selection[i] = false;
+                    }
+                }
+                ui.label(egui::RichText::new(format!("{} selected", selection.iter().filter(|chosen| **chosen).count())).size(12.0).color(colors.fg3));
+            });
+            ui.separator();
+            if visible.is_empty() {
+                ui.label(if draw_paths.is_empty() { "No Git working directories found." } else { "No repositories match the filter." });
+            } else {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 40.0, visible.len(), |ui, rows| {
+                    for row in rows {
+                        let i = visible[row];
+                        let path = &draw_paths[i];
+                        ui.push_id(i, |ui| {
+                            ui.horizontal(|ui| {
+                                let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
+                                ui.add_enabled_ui(available[i], |ui| {
+                                    widgets::checkbox(ui, &mut selection[i], name, 12.5);
+                                });
+                                if !available[i] {
+                                    ui.label(egui::RichText::new("Already in Favorites").size(11.0).color(colors.fg3));
+                                }
+                            });
+                            ui.add(egui::Label::new(egui::RichText::new(path).size(11.5).color(colors.fg3)).truncate()).tip(path);
+                        });
+                    }
+                });
+            }
+            false
+        }));
+        self.show_dialog(Dialog::new("Review discovered repositories", body).width(730.0).resizable_height(420.0)
+            .checked(move |_| (!checked_selection.borrow().iter().any(|selected| *selected)).then(String::new))
+            .choice("Add to Favorites", Kind::Primary, move |app, _| {
+                let mut favorites: Vec<String> = app.settings.get("favorites").unwrap_or_default();
+                let original_count = favorites.len();
+                for (path, selected) in paths.iter().zip(selected.borrow().iter()) {
+                    if *selected && !favorites.iter().any(|favorite| super::same_folder(favorite, path)) {
+                        favorites.push(path.clone());
+                    }
+                }
+                let added = favorites.len() - original_count;
+                app.settings.set("favorites", favorites);
+                app.toast(true, format!("Added {added} {} to Favorites", if added == 1 { "repository" } else { "repositories" }));
+                app.repo_management_dialog();
+            }));
+    }
+
     /// Clean Up Local Branches: filter by age, merge and upstream state, then delete the picked ones.
     pub(crate) fn cleanup_dialog(&mut self, tab: u64) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
@@ -404,8 +540,11 @@ impl App {
             }
             let mut run: Option<(Vec<String>, bool)> = None;
             ui.horizontal_wrapped(|ui| {
-                let w = (ui.available_width() - 340.0).clamp(140.0, 370.0);
+                let w = (ui.available_width() - 432.0).clamp(140.0, 370.0);
                 widgets::field(ui, &mut query, "Search repositories", w, 26.0, 12.5);
+                if widgets::button(ui, Kind::Default, Some(Icon::Folder), "Scan Folder", 26.0, true).clicked() {
+                    app.pick_folder("Choose a folder to scan for Git repositories", Pick::ScanRepositoryFolder);
+                }
                 if widgets::button(ui, Kind::Default, None, "Refresh status", 26.0, true).tip("Read the working copy and branch status again").clicked() {
                     reads.lock().unwrap_or_else(|e| e.into_inner()).refresh();
                 }

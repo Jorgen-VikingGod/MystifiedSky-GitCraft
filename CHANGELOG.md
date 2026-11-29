@@ -16,6 +16,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Remote details show the effective fetch and push destinations and the local branches that track the remote. Editing the remote keeps unchanged URL aliases and additional push destinations.
 - Blame's revision actions can open the prior revision at its historical file path, show the originating commit, or copy its SHA.
 - A branch's context menu opens a comparison with its upstream, showing both commit IDs and the remote's latest fetch status.
+- Repository Management can scan a folder, group linked worktrees, and show the repositories it found before adding your selection to Favorites.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
