@@ -25,6 +25,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - See the target and time of a conflict prediction in the sidebar, and open a read-only comparison of each affected file at the two checked revisions.
 - Review the old and new commit IDs after a rebase and open a comparison from the repository view.
+- Inspect binary file sizes and Git LFS object status in file previews. Download one LFS object to the cache, then restore its matching working file separately.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 

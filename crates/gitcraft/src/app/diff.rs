@@ -228,6 +228,97 @@ fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(data).ok()
 }
 
+fn format_file_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    for (unit, size) in [("GiB", KIB * KIB * KIB), ("MiB", KIB * KIB), ("KiB", KIB)] {
+        if bytes >= size {
+            return format!("{:.1} {unit}", bytes as f64 / size as f64);
+        }
+    }
+    format!("{bytes} {}", if bytes == 1 { "byte" } else { "bytes" })
+}
+
+fn lfs_file_details(ui: &mut Ui, tab: u64, target: &DiffTarget, file: &FileVersions, lfs: &gitcraft_core::files::LfsFilePreview, busy: bool, later: &mut Vec<Later>) {
+    let c = p();
+    let (status, ink) = match lfs.cached {
+        Some(true) => ("Cached locally", GOOD),
+        Some(false) => ("Download required", super::theme::WARN),
+        None => ("Git LFS status unavailable", super::theme::WARN),
+    };
+    ui.add_space(8.0);
+    egui::Frame::new().fill(c.panel).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::same(11))
+        .outer_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Git LFS object").strong().size(13.5));
+                ui.label(egui::RichText::new(format_file_size(lfs.object_size)).size(12.0).color(c.fg2));
+                ui.label(egui::RichText::new(status).size(12.0).color(ink));
+            });
+            let oid = &lfs.oid[..12];
+            let object = lfs.previous_oid.as_ref().map_or_else(|| format!("Object {oid}"), |old| format!("Object {} → {oid}", &old[..12]));
+            ui.add(egui::Label::new(egui::RichText::new(object).monospace().size(11.5).color(c.fg2)).truncate()).tip(&lfs.oid);
+            let message = match (lfs.cached, lfs.matching_worktree_pointer) {
+                (None, _) => "Install or enable Git LFS to recover the stored object.",
+                (Some(false), true) => "The working file contains a pointer. Download the object before restoring it.",
+                (Some(true), true) => "Restore the working file to replace its pointer with the cached contents.",
+                (Some(false), false) => "Download this revision's object to the local cache.",
+                (Some(true), false) => "The object is available in the cache for this revision.",
+            };
+            ui.add(egui::Label::new(egui::RichText::new(message).size(12.0).color(c.fg2)).wrap());
+            if lfs.cached == Some(false) && widgets::button(ui, Kind::Primary, Some(Icon::Download), "Download object", 24.0, !busy).clicked() {
+                let action = Action::LfsFetchObject { file: lfs.source_path.clone(), revision: lfs.source_revision.clone(), oid: lfs.oid.clone() };
+                later.push(Box::new(move |app| app.act(tab, action)));
+            }
+            if lfs.cached == Some(true) && lfs.matching_worktree_pointer
+                && widgets::button(ui, Kind::Primary, None, "Restore working file", 24.0, !busy).clicked()
+            {
+                let action = Action::LfsCheckoutObject { file: target.file.clone(), oid: lfs.oid.clone() };
+                later.push(Box::new(move |app| app.act(tab, action)));
+            }
+            if file.worktree_copy && !lfs.matching_worktree_pointer
+                && widgets::link(ui, "Reveal working file", 12.5).clicked()
+            {
+                let path = target.file.clone();
+                later.push(Box::new(move |app| app.reveal_file(tab, &path)));
+            }
+        });
+}
+
+fn binary_file_details(ui: &mut Ui, tab: u64, target: &DiffTarget, file: &FileVersions, allow_large: &mut bool, later: &mut Vec<Later>) {
+    let c = p();
+    ui.add_space(8.0);
+    egui::Frame::new().fill(c.panel).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::same(11))
+        .outer_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let title = if file.too_large {
+                format!("File exceeds the {} preview limit", format_file_size(file.preview_limit as u64))
+            } else {
+                "Binary file".into()
+            };
+            ui.add(egui::Label::new(egui::RichText::new(title).strong().size(13.5)).wrap());
+            ui.horizontal_wrapped(|ui| {
+                for (label, size) in [("Before", file.old_size), ("After", file.new_size)] {
+                    if let Some(size) = size {
+                        ui.label(egui::RichText::new(format!("{label}  {}", format_file_size(size))).size(12.0).color(c.fg2))
+                            .tip(format!("{size} bytes"));
+                        ui.add_space(10.0);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if file.too_large && !*allow_large && widgets::link(ui, "Load preview (up to 20 MiB)", 12.5).clicked() {
+                    *allow_large = true;
+                }
+                if file.worktree_copy && !file.lfs.as_ref().is_some_and(|info| info.matching_worktree_pointer)
+                    && widgets::link(ui, "Reveal working file", 12.5).clicked()
+                {
+                    let path = target.file.clone();
+                    later.push(Box::new(move |app| app.reveal_file(tab, &path)));
+                }
+            });
+        });
+}
+
 impl App {
     pub(super) fn file_editor_shortcut(&self, ctx: &egui::Context, key: egui::Key, mods: egui::Modifiers) -> bool {
         self.repo(self.active).is_some_and(|r| {
@@ -660,7 +751,9 @@ impl App {
                                 later.push(Box::new(move |app| app.open_history_at(tab, &file, mode, start)));
                             }
                         }
-                        if historical.is_some() && widgets::small(ui, Kind::Default, "Open Working Copy").tip("Open the current file in your configured editor").clicked() {
+                        if historical.is_some() && v.is_none_or(|versions| versions.lfs.is_none())
+                            && widgets::small(ui, Kind::Default, "Open Working Copy").tip("Open the current file in your configured editor").clicked()
+                        {
                             let file = target.file.clone();
                             later.push(Box::new(move |app| {
                                 if app.repo(tab).is_some_and(|repo| std::path::Path::new(&repo.path).join(&file).is_file()) {
@@ -719,17 +812,11 @@ impl App {
             note(ui, "Loading…", false);
             return;
         };
+        if let Some(lfs) = &v.lfs {
+            lfs_file_details(ui, tab, target, v, lfs, r.running.is_some(), later);
+        }
         if v.too_large {
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(egui::RichText::new(format!("This file exceeds the {} MB preview limit.", (v.preview_limit as f64 / 1048576.0).round())).size(13.0).color(c.fg3));
-                if r.diff_ui.allow_large {
-                    ui.label(egui::RichText::new("Open it in an external editor to inspect it.").size(13.0).color(c.fg3));
-                } else if widgets::link(ui, "Load preview (up to 20 MB)", 13.0).clicked() {
-                    r.diff_ui.allow_large = true;
-                }
-            });
+            binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
             return;
         }
         if !r.diff_ui.file_view
@@ -741,10 +828,16 @@ impl App {
             }
         }
         if let Some((before, after)) = cache.and_then(|c| c.images.as_ref()) {
+            if v.lfs.is_none() {
+                binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
+            }
             return image_diff(ui, &key, before.as_deref(), after.as_deref());
         }
         if v.binary {
-            return note(ui, "This is a binary file, so there is no text to compare.", false);
+            if v.lfs.is_none() {
+                binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
+            }
+            return;
         }
         let dark = c.dark;
         let editing = r.diff_ui.editing && can_edit_locked;

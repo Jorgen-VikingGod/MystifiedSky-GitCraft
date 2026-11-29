@@ -659,6 +659,8 @@ fn action_caption(action: &Action) -> &'static str {
         Action::StashBranch { .. } => "Create branch from stash",
         Action::Discard { .. } | Action::DiscardAll | Action::DiscardReviewed { .. } => "Discard changes",
         Action::DeleteWorkingFile { .. } => "Delete file",
+        Action::LfsFetchObject { .. } => "Download LFS object",
+        Action::LfsCheckoutObject { .. } => "Restore LFS working file",
         _ => "Git operation",
     }
 }
@@ -681,6 +683,8 @@ fn busy_label(a: &Action) -> &'static str {
         Action::CheckoutRemote { .. } => "Checking out remote branch…",
         Action::Merge { .. } => "Merging…",
         Action::Rebase { .. } => "Rebasing…",
+        Action::LfsFetchObject { .. } => "Downloading LFS object…",
+        Action::LfsCheckoutObject { .. } => "Restoring LFS working file…",
         Action::Stash { .. } | Action::StashTracked { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => "Stashing…",
         _ => "Working…",
     }
