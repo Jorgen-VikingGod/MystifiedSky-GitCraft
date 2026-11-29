@@ -88,7 +88,11 @@ impl Store {
 
     /// A preference, or `None` when it is missing or of another type.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        serde_json::from_value(self.settings()?.get(key)?.clone()).ok()
+        serde_json::from_value(self.value(key)?.clone()).ok()
+    }
+
+    pub(crate) fn value(&self, key: &str) -> Option<&Value> {
+        self.settings()?.get(key)
     }
 
     pub fn set(&mut self, key: &str, value: impl Serialize) {

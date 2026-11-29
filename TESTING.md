@@ -121,6 +121,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ### Repository, history, and diff workflows
 
+- Run `cargo test -p gitcraft workspace_label`. Open a workspace with one member and an unrelated tab already open, then verify existing tabs keep their positions and the remaining member opens. Narrow the window and check the workspace icon still opens Workspaces. Close all member tabs and verify the label disappears.
+
 - In **Workspaces**, use **Import Workspace File** with a .code-workspace file containing comments, two different repos, a duplicate subfolder, and a missing path. Verify the preview, remove one selection, and import. Open the saved workspace and confirm its repositories open in file order. Run `cargo test -p gitcraft-core editor_workspace` for the parsing and resolution regression.
 
 - In the sample project, follow the [quickstart](docs/quickstart.md) from the Start screen through the commit, diff, and file views. The path was verified on GitCraft 0.1.56 on Windows 11.

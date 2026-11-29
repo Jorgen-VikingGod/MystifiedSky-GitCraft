@@ -165,6 +165,15 @@ impl App {
             .show(ui, |ui| {
                 let bar = ui.max_rect();
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let workspace = self.active_workspace_name().map(str::to_owned);
+                let workspace_width = workspace.as_ref().map_or(0.0, |name| {
+                    if bar.width() < 720.0 {
+                        SLOT_WIDTH
+                    } else {
+                        let width = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(12.0), c.fg).size().x;
+                        (width + 38.0).clamp(64.0, 154.0)
+                    }
+                });
                 let rects = ui.horizontal(|ui| {
                     if icon_tab(ui, Icon::Folder, "Repositories (start screen)", false).clicked() {
                         self.new_tab();
@@ -173,7 +182,7 @@ impl App {
                     if icon_tab(ui, Icon::Rocket, "Launchpad", on_launchpad).clicked() {
                         self.open_launchpad();
                     }
-                    let rects = self.tab_strip(ui);
+                    let rects = self.tab_strip(ui, workspace_width);
                     let new_tip = format!("New tab ({})", self.keys_of("nav:newTab").map(|k| super::keys::label(&k)).unwrap_or_default());
                     if icon_tab(ui, Icon::Plus, &new_tip, false).clicked() {
                         self.new_tab();
@@ -202,6 +211,25 @@ impl App {
                         list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &list_tip));
                         let list = list.tip(list_tip);
                         egui::Popup::menu(&list).id(tabs_list_id()).align(egui::RectAlign::BOTTOM_END).show(|ui| self.tabs_list(ui));
+                        if let Some(name) = &workspace {
+                            let (rect, response) = ui.allocate_exact_size(vec2(workspace_width, HEIGHT), Sense::click());
+                            let label = format!("Workspace {name}");
+                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                            let label_visible = workspace_width > SLOT_WIDTH;
+                            let background = rect.shrink2(vec2(4.0, 4.0));
+                            ui.painter().rect_filled(background, CornerRadius::same(4), if response.hovered() { c.white(0.13) } else { c.white(0.06) });
+                            let x = if label_visible { rect.left() + 15.0 } else { rect.center().x };
+                            let glyph = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(14.0));
+                            icons::paint(ui, glyph, Icon::Layers, 14.0, c.link);
+                            if label_visible {
+                                let text = super::widgets::fit(ui, name, FontId::proportional(12.0), c.fg, rect.right() - glyph.right() - 10.0);
+                                let pos = pos2(glyph.right() + 5.0, rect.center().y - text.size().y / 2.0);
+                                ui.painter().galley(pos, text, c.fg);
+                            }
+                            if response.tip(label).clicked() {
+                                self.workspaces_dialog();
+                            }
+                        }
                     });
                     rects
                 }).inner;
@@ -251,11 +279,11 @@ impl App {
         }
     }
 
-    fn tab_strip(&mut self, ui: &mut Ui) -> Vec<(u64, Rect)> {
+    fn tab_strip(&mut self, ui: &mut Ui, workspace_width: f32) -> Vec<(u64, Rect)> {
         self.group_worktree_tabs();
         let (profile, _) = self.settings.active_profile();
         // New Tab and the two right slots sit beside the settings and profile buttons.
-        let reserved = 2.0 * ICON_TAB + 2.0 * SLOT_WIDTH + profile_width(ui, &profile);
+        let reserved = 2.0 * ICON_TAB + 2.0 * SLOT_WIDTH + profile_width(ui, &profile) + workspace_width;
         let room = (ui.available_width() - reserved).max(MIN_TAB_WIDTH);
         egui::ScrollArea::horizontal()
             .id_salt("tab_strip")

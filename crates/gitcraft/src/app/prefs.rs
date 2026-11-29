@@ -219,7 +219,9 @@ impl App {
     pub(crate) fn open_workspace(&mut self, index: usize) {
         let ws: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         let Some(w) = ws.get(index) else { return };
+        let workspace_id = w["id"].as_str().map(str::to_owned);
         let repos: Vec<String> = w["repos"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        self.settings.set("activeWorkspace", workspace_id);
         self.spawn(move || {
             let checked: Vec<_> = repos.into_iter().map(|path| {
                 gitcraft_core::git::repo_root(std::path::Path::new(&path))
@@ -235,6 +237,17 @@ impl App {
                 }
             }))
         });
+    }
+
+    pub(super) fn active_workspace_name(&self) -> Option<&str> {
+        let id = self.settings.value("activeWorkspace")?.as_str()?;
+        let groups = self.settings.value("workspaces")?.as_array()?;
+        let workspace = groups.iter().find(|group| group["id"].as_str() == Some(id))?;
+        let repositories = workspace["repos"].as_array()?;
+        let member_open = self.tabs.iter().filter_map(|tab| tab.path()).any(|open| {
+            repositories.iter().filter_map(|repo| repo.as_str()).any(|repo| super::same_folder(open, repo))
+        });
+        member_open.then(|| workspace["name"].as_str().unwrap_or("Workspace"))
     }
 
     pub(crate) fn workspaces_dialog(&mut self) {
@@ -709,6 +722,23 @@ mod tests {
         assert_eq!(notices.each_ref().map(|notice| notice.read), [true, true]);
         NoticeFilter::Read.mark_all(&mut notices, false);
         assert_eq!(notices.each_ref().map(|notice| notice.read), [false, false]);
+    }
+
+    #[test]
+    fn workspace_label_exists_only_while_a_member_is_open() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.open_repo("/outside");
+        app.open_repo("/second");
+        app.open_repo("/first");
+        app.settings.set("workspaces", serde_json::json!([{"id": "alpha", "name": "Alpha", "repos": ["/first", "/second"]}]));
+        app.settings.set("activeWorkspace", "alpha");
+        assert_eq!(app.active_workspace_name(), Some("Alpha"));
+        let current_order: Vec<_> = app.tabs.iter().filter_map(|tab| tab.path()).collect();
+        assert_eq!(current_order, ["/outside", "/second", "/first"]);
+        let members: Vec<_> = app.tabs.iter().filter(|tab| matches!(tab.path(), Some("/first" | "/second"))).map(|tab| tab.id).collect();
+        app.close_tabs(members);
+        assert_eq!(app.active_workspace_name(), None);
     }
 
     #[test]
