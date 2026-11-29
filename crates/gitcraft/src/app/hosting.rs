@@ -193,7 +193,9 @@ enum LaunchpadOpen {
     Accounts,
     ProviderAccount(&'static str),
     Browser(String),
+    CopyLink(String),
     PullRequest { url: String, number: u64 },
+    CheckoutPullRequest { url: String, number: u64 },
 }
 
 struct LaunchpadProblem {
@@ -1524,10 +1526,20 @@ impl App {
     }
 
     fn checkout_pr(&mut self, tab: u64, number: u64) {
+        self.queue_pr_checkout(tab, number, None);
+    }
+
+    fn queue_pr_checkout(&mut self, tab: u64, number: u64, reviewed: Option<url::Url>) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
         let gitlab = self.gitlab();
         self.spawn(move || {
-            let r = gitcraft_core::session::remote_of(&path, &gitlab).and_then(|remote| gitcraft_core::hosting::pr_checkout(&remote, &gitcraft_core::hosting::pull_request(&remote, number)?));
+            let r = gitcraft_core::session::remote_of(&path, &gitlab).and_then(|remote| {
+                if reviewed.as_ref().is_some_and(|url| !launchpad_pr_matches(&remote, url, number)) {
+                    return Err("The repository’s destination remote changed. Open the pull request again.".into());
+                }
+                let pr = gitcraft_core::hosting::pull_request(&remote, number)?;
+                gitcraft_core::hosting::pr_checkout(&remote, &pr)
+            });
             super::Msg::Apply(Box::new(move |app: &mut App| match r {
                 Ok(t) => app.act(tab, Action::CheckoutPullRequest { url: t.url, reference: t.reference, expected: t.expected }),
                 Err(e) => app.toast(false, e),
@@ -1985,7 +1997,7 @@ impl App {
         });
     }
 
-    fn open_launchpad_pr(&mut self, url: String, number: u64) {
+    fn open_launchpad_pr(&mut self, url: String, number: u64, checkout: bool) {
         let Ok(parsed) = url::Url::parse(&url) else { return };
         if number == 0 {
             self.open_url(&url);
@@ -2012,8 +2024,26 @@ impl App {
                 if let Some((id, path)) = matched
                     && app.repo(id).is_some_and(|repo| repo.path == path)
                 {
-                    app.open_repo(&path);
-                    app.open_pr(id, number);
+                    if checkout {
+                        let repository = path.clone();
+                        app.dialog = Some(Dialog::confirm_with(
+                            &format!("Check out pull request #{number}?"),
+                            &format!("GitCraft will check out the pull request’s source commit in detached HEAD mode in:\n{path}"),
+                            "Check Out", false, move |app, _| {
+                                if !app.repo(id).is_some_and(|repo| repo.path == repository) {
+                                    app.toast(false, "The selected repository is no longer open.");
+                                    return;
+                                }
+                                app.open_repo(&repository);
+                                app.queue_pr_checkout(id, number, Some(parsed));
+                            },
+                        ));
+                    } else {
+                        app.open_repo(&path);
+                        app.open_pr(id, number);
+                    }
+                } else if checkout {
+                    app.toast(false, "Open the pull request’s destination repository in GitCraft before checking it out.");
                 } else {
                     app.open_url(&url);
                 }
@@ -2247,6 +2277,9 @@ impl App {
                                 ui.add_space(10.0);
                             }
                             for row in rows {
+                                let url = s(row, "url");
+                                let number = row["number"].as_u64().unwrap_or(0);
+                                let row_actions = !issue && !url.is_empty() && number != 0;
                                 let compact = w < 592.0;
                                 let height = match (compact, self.launchpad.density) {
                                     (true, LaunchpadDensity::Comfortable) => 46.0,
@@ -2273,7 +2306,7 @@ impl App {
                                 let title = s(row, "title");
                                 let meta = format!("{}  {num}", s(row, "repo"));
                                 let left = r.left() + 34.0;
-                                let age_x = r.right() - 12.0 - age.size().x;
+                                let age_x = r.right() - if row_actions { 36.0 } else { 12.0 } - age.size().x;
                                 let text_y = if compact { r.top() + 13.0 } else { r.center().y };
                                 let meta_y = if compact { r.bottom() - 13.0 } else { r.center().y };
                                 let (checks, check_tone) = match row["checks"].as_str() {
@@ -2321,20 +2354,38 @@ impl App {
                                 ui.painter().galley(pos2(title_x, text_y - tg.size().y / 2.0), tg, c.white(0.9));
                                 ui.painter().galley(pos2(left, meta_y - meta.size().y / 2.0), meta, c.fg3);
                                 ui.painter().galley(pos2(age_x, meta_y - age.size().y / 2.0), age, color);
-                                let url = s(row, "url");
                                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
                                 let resp = resp.tip(if issue { title } else { format!("{title}\n{checks}") });
-                                if resp.clicked() && !opened_check {
-                                    *open = Some(if issue { LaunchpadOpen::Browser(url.clone()) } else {
-                                        LaunchpadOpen::PullRequest { url: url.clone(), number: row["number"].as_u64().unwrap_or(0) }
-                                    });
-                                }
-                                if !issue && !url.is_empty() {
-                                    resp.context_menu(|ui| {
-                                        if ui.button("Open in Browser").clicked() {
-                                            *open = Some(LaunchpadOpen::Browser(url));
-                                            ui.close();
+                                let mut opened_menu = false;
+                                if row_actions {
+                                    let menu_rect = Rect::from_center_size(
+                                        pos2(r.right() - 16.0, r.center().y), vec2(24.0, height - 4.0));
+                                    let menu = ui.interact(menu_rect, resp.id.with("actions"), Sense::click()).tip("Pull request actions");
+                                    menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Pull request actions"));
+                                    if menu.hovered() {
+                                        ui.painter().rect_filled(menu_rect, CornerRadius::same(4), c.white(0.08));
+                                    }
+                                    icons::paint(ui, menu_rect, Icon::EllipsisVertical, 15.0, c.fg2);
+                                    opened_menu = menu.clicked();
+                                    let mut actions = |ui: &mut Ui| {
+                                        for (label, action) in [
+                                            ("Open Pull Request", LaunchpadOpen::PullRequest { url: url.clone(), number }),
+                                            ("Check Out…", LaunchpadOpen::CheckoutPullRequest { url: url.clone(), number }),
+                                            ("Copy Link", LaunchpadOpen::CopyLink(url.clone())),
+                                            ("Open in Browser", LaunchpadOpen::Browser(url.clone())),
+                                        ] {
+                                            if ui.button(label).clicked() {
+                                                *open = Some(action);
+                                                ui.close();
+                                            }
                                         }
+                                    };
+                                    egui::Popup::menu(&menu).show(&mut actions);
+                                    resp.context_menu(actions);
+                                }
+                                if resp.clicked() && !opened_check && !opened_menu {
+                                    *open = Some(if issue { LaunchpadOpen::Browser(url.clone()) } else {
+                                        LaunchpadOpen::PullRequest { url, number }
                                     });
                                 }
                             }
@@ -2404,7 +2455,9 @@ impl App {
                 self.launchpad.opening_pr = None;
                 self.open_url(&url);
             }
-            Some(LaunchpadOpen::PullRequest { url, number }) => self.open_launchpad_pr(url, number),
+            Some(LaunchpadOpen::CopyLink(url)) => self.copy(&url),
+            Some(LaunchpadOpen::PullRequest { url, number }) => self.open_launchpad_pr(url, number, false),
+            Some(LaunchpadOpen::CheckoutPullRequest { url, number }) => self.open_launchpad_pr(url, number, true),
             None => {}
         }
         self.want_launchpad_workspace(&workspaces);
