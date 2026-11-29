@@ -11,6 +11,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Identify stash and pull-autostash conflicts in Working Changes. Review the retained stash and see which affected paths are unresolved, staged, or unstaged before deciding whether to delete the saved copy.
 - Search Preferences by task, such as auto-fetch, signing, or checkout. Results link to the relevant application, profile, Git, or repository section and preserve pending edits.
 - Merge commit details let you compare with any parent. Switching parents updates the changed-file list and keeps the current file open.
+- Applying a patch now previews affected files, patch hunks, and any direct apply errors. GitCraft checks that the patch still matches the preview before applying.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
