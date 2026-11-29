@@ -258,14 +258,18 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
         }
     }
     let extras_w: f32 = extras.iter().map(|e| e.1).sum();
-    let roomy = custom || pane - extras_w >= base_ref + base_graph + m::MESSAGE_ZONE_DEFAULT_WIDTH as f32;
-    let msg_reserve = preferred_msg.min((pane - extras_w - ref_min - graph_min).max(msg_min));
+    // Metadata columns can scroll horizontally when their saved widths exceed the pane.
+    // Reserve visible space for branch labels, lanes and messages before placing them.
+    let extras_budget = (pane - base_ref - base_graph - preferred_msg).max(0.0);
+    let primary_w = pane - extras_w.min(extras_budget);
+    let roomy = custom || primary_w >= base_ref + base_graph + m::MESSAGE_ZONE_DEFAULT_WIDTH as f32;
+    let msg_reserve = preferred_msg.min((primary_w - ref_min - graph_min).max(msg_min));
     let refs = if !cols.refs {
         0.0
     } else if roomy {
-        base_ref.min(pane - extras_w - graph_min - msg_reserve).max(ref_min)
+        base_ref.min(primary_w - graph_min - msg_reserve).max(ref_min)
     } else {
-        ref_min.max(base_ref.min((pane - extras_w) * 0.42).min(pane - extras_w - graph_min - msg_reserve)).round()
+        ref_min.max(base_ref.min(primary_w * 0.42).min(primary_w - graph_min - msg_reserve)).round()
     };
     let graph = if !cols.graph {
         0.0
@@ -274,10 +278,10 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
         let wanted = if custom_graph { base_graph } else { auto_graph.min(360.0) };
         // A width the user dragged can take the room up to the message minimum; the automatic
         // width keeps the larger message reserve.
-        let limit = if custom_graph { pane - extras_w - refs - msg_min } else { (pane * 0.5).min(pane - extras_w - refs - msg_reserve) };
+        let limit = if custom_graph { primary_w - refs - msg_min } else { (pane * 0.5).min(primary_w - refs - msg_reserve) };
         wanted.min(limit.max(graph_min)).max(graph_min)
     };
-    let msg = sized(Col::Message, msg_min.max(pane - refs - graph - extras_w));
+    let msg = sized(Col::Message, msg_min.max(primary_w - refs - graph));
     Layout { refs, graph, msg, extras, lanes_w }
 }
 
@@ -1511,8 +1515,26 @@ fn describe_ref(r: &GitRef, v: &RepoView) -> String {
         RefKind::Local if Some(&r.name) == v.data.head_branch.as_ref() => "Current Branch",
         RefKind::Local => "Local Branch",
     };
-    let counts = ref_counts(r);
-    if counts.is_empty() { format!("{} ({kind})", r.name) } else { format!("{} ({kind}) · {counts}", r.name) }
+    let label = format!("{} ({kind})", r.name);
+    if r.kind == RefKind::Local { format!("{label}\n{}", tracking_description(r)) } else { label }
+}
+
+/// Describe the divergence of the Git refs available locally. A fetch may change remote-tracking refs.
+pub(super) fn tracking_description(branch: &GitRef) -> String {
+    let upstream = &branch.upstream;
+    if branch.upstream_gone {
+        return format!("Upstream {upstream} is missing locally. Fetch with pruning or set a new upstream.");
+    }
+    if upstream.is_empty() {
+        return "No upstream branch configured.".into();
+    }
+    let commits = |count| if count == 1 { "commit" } else { "commits" };
+    match (branch.ahead, branch.behind) {
+        (0, 0) => format!("Up to date with the local ref for {upstream}."),
+        (ahead, 0) => format!("{ahead} {} ahead of the local ref for {upstream}.", commits(ahead)),
+        (0, behind) => format!("{behind} {} behind the local ref for {upstream}.", commits(behind)),
+        (ahead, behind) => format!("{ahead} ahead and {behind} behind the local ref for {upstream}."),
+    }
 }
 
 const REF_LABEL_PAD: f32 = 5.0;
@@ -1577,6 +1599,7 @@ fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32
         let w = max_w.min(34.0);
         let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - INNER / 2.0), vec2(w, INNER));
         let resp = ui.interact(rect, id, sense);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), describe_ref(r, v)));
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         painter.rect_filled(rect, CornerRadius::same(2), fill.gamma_multiply(fade));
         let icon = if r.kind == RefKind::Tag { Icon::Tag } else { Icon::GitBranch };
@@ -1587,6 +1610,7 @@ fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32
     let name_w = name.size().x.min(name_space);
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - INNER / 2.0), vec2((fixed_w + name_w).min(max_w), INNER));
     let resp = ui.interact(rect, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), describe_ref(r, v)));
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.rect_filled(rect, CornerRadius::same(2), fill.gamma_multiply(fade));
     let mut x = rect.left() + REF_LABEL_PAD;
@@ -1821,6 +1845,39 @@ mod tests {
         let lay = layout(&Columns::default(), &HashMap::new(), 187, 900.0);
         assert!(lay.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
         assert_eq!(lay.graph, 360.0);
+    }
+
+    #[test]
+    fn saved_metadata_column_widths_keep_branch_labels_and_messages_readable() {
+        let cols = Columns { author: true, date: true, sha: true, changes: true, ..Columns::default() };
+        let widths = HashMap::from([("author".into(), 450.0), ("date".into(), 450.0)]);
+        for pane in [480.0, 900.0, 2500.0] {
+            let lay = layout(&cols, &widths, 187, pane);
+            let visible_message = (pane - lay.refs - lay.graph).min(lay.msg);
+            assert!(visible_message >= m::MESSAGE_ZONE_DEFAULT_WIDTH as f32 * 0.85, "{pane}: message width {visible_message}");
+            assert_eq!(lay.refs, m::REF_ZONE_DEFAULT_WIDTH as f32);
+            assert_eq!(lay.extras.len(), 4);
+            assert_eq!(lay.extras[0].1, 450.0);
+        }
+    }
+
+    #[test]
+    fn branch_tracking_text_distinguishes_missing_upstreams_and_divergence() {
+        let mut branch = GitRef {
+            name: "main".into(), full: "refs/heads/main".into(), sha: "fixture".into(),
+            kind: RefKind::Local, upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0,
+        };
+        assert_eq!(tracking_description(&branch), "No upstream branch configured.");
+        branch.upstream = "origin/main".into();
+        assert!(tracking_description(&branch).starts_with("Up to date with the local ref"));
+        branch.ahead = 1;
+        assert!(tracking_description(&branch).starts_with("1 commit ahead"));
+        branch.behind = 3;
+        assert!(tracking_description(&branch).starts_with("1 ahead and 3 behind"));
+        branch.ahead = 0;
+        assert!(tracking_description(&branch).starts_with("3 commits behind"));
+        branch.upstream_gone = true;
+        assert!(tracking_description(&branch).starts_with("Upstream origin/main is missing locally"));
     }
 
     #[test]

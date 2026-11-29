@@ -194,7 +194,9 @@ impl App {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pill).layout(egui::Layout::left_to_right(egui::Align::Center)));
             self.merged_pill(&mut child, tab, Some(head), None, later);
         }
-        let resp = resp.tip(&bname);
+        let branch_tip = head.map_or_else(|| bname.clone(), |branch| format!("{bname}\n{}", super::graph::tracking_description(branch)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, v.is_some(), &branch_tip));
+        let resp = resp.tip(branch_tip);
         if let Some(v) = v {
             let filter_id = resp.id.with((tab, "filter"));
             let opening = resp.clicked();
