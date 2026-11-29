@@ -78,6 +78,8 @@ pub struct DiffUi {
     pub token: Option<String>,
     /// Picked lines: hunk, line indexes, the line a Shift+click range starts from.
     pub picked: Option<(usize, Vec<usize>, usize)>,
+    /// A line in the unchanged side of a patch, used after rebuilding the hunk list.
+    pub(super) patch_position: Option<usize>,
     pub jump: Option<f32>,
     pub allow_large: bool,
     pub saving: bool,
@@ -758,6 +760,7 @@ impl App {
         }
         let Some(lines) = lines else { return note(ui, "Loading diff…", false) };
         if lines.is_empty() {
+            r.diff_ui.patch_position = None;
             return note(ui, "No text changes to show.", false);
         }
         let actions = (can_stage || can_unstage || matches!(target.source, DiffSource::Commit(_))) && !ignore_ws;
@@ -821,6 +824,10 @@ impl App {
             }
         } else if prev && let Some(t) = tops.iter().rev().find(|t| **t < cur - 8.0) {
             scroll = scroll.vertical_scroll_offset(*t);
+        } else if let Some(position) = r.diff_ui.patch_position.take()
+            && let Some(index) = nearest_patch_hunk(&hunks, &target.source, position)
+        {
+            scroll = scroll.vertical_scroll_offset(tops[index]);
         }
         let mut run: Option<(PatchOp, usize, Option<Vec<usize>>)> = None;
         let mut stash: Option<(usize, Option<Vec<usize>>)> = None;
@@ -992,6 +999,53 @@ impl App {
             later.push(Box::new(move |app| app.act(tab, action)));
         }
     }
+}
+
+// The worktree stays fixed while staging, and HEAD stays fixed while unstaging.
+fn patch_line(line: &DiffLine, source: &DiffSource) -> Option<usize> {
+    if *source == DiffSource::Staged { line.old_no } else { line.new_no }
+}
+
+pub(super) fn patch_position(source: &DiffSource, expected: &[DiffLine], hunk: usize, picked: Option<&[usize]>) -> Option<usize> {
+    let (_, hunks) = textdiff::split_hunks(expected);
+    let lines = &hunks.get(hunk)?.lines;
+    let position = picked.and_then(|indices| {
+        indices.iter().filter_map(|&i| lines.get(i).and_then(|line| patch_line(line, source))).min()
+    });
+    position.or_else(|| lines.iter().filter(|line| matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed))
+        .find_map(|line| patch_line(line, source)))
+        .or_else(|| lines.iter().find_map(|line| patch_line(line, source)))
+}
+
+fn nearest_patch_hunk(hunks: &[Hunk], source: &DiffSource, position: usize) -> Option<usize> {
+    hunks.iter().enumerate().filter_map(|(index, hunk)| {
+        let distance = hunk.lines.iter()
+            .filter_map(|line| patch_line(line, source))
+            .map(|line| line.abs_diff(position))
+            .min()?;
+        Some((distance, index))
+    }).min().map(|(_, index)| index)
+}
+
+#[cfg(test)]
+#[test]
+fn partial_patch_uses_the_side_whose_lines_did_not_move() {
+    let line = |kind, old_no, new_no| DiffLine { kind, old_no, new_no, text: String::new() };
+    let original = vec![
+        line(DiffLineKind::Hunk, None, None),
+        line(DiffLineKind::Context, Some(200), Some(100)),
+        line(DiffLineKind::Removed, Some(201), None),
+        line(DiffLineKind::Added, None, Some(101)),
+    ];
+    let remaining = [
+        Hunk { header: String::new(), lines: vec![line(DiffLineKind::Context, Some(198), Some(19))] },
+        Hunk { header: String::new(), lines: vec![line(DiffLineKind::Context, Some(520), Some(105))] },
+    ];
+    let staged = patch_position(&DiffSource::Staged, &original, 0, Some(&[1])).unwrap();
+    let unstaged = patch_position(&DiffSource::Unstaged, &original, 0, Some(&[2])).unwrap();
+    assert_eq!((staged, unstaged), (201, 101));
+    assert_eq!(nearest_patch_hunk(&remaining, &DiffSource::Staged, staged), Some(0));
+    assert_eq!(nearest_patch_hunk(&remaining, &DiffSource::Unstaged, unstaged), Some(1));
 }
 
 /// Colours for the hunk view: old and new lines each carry their own state through a hunk.

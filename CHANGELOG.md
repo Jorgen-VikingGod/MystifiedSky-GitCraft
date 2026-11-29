@@ -86,6 +86,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Navigate to the next unresolved file from the conflict editor and keep file actions and output controls reachable in narrow windows.
 - Review a worktree's status before removing it. See whether GitCraft will delete the folder or only remove a stale registration. Branch deletion is optional and starts unchecked.
 - When adding a worktree, see where a branch is already checked out and open it. Fix an invalid branch or destination without re-entering the form.
+- Working Changes marks files that have both staged and unstaged edits. After staging or unstaging lines, the diff stays on the same file and moves to the nearest remaining hunk.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
