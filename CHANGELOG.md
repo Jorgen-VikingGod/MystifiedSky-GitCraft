@@ -100,6 +100,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Clone and Create keep long destination paths readable and show the full path on hover. Shallow clone fields use the full form width, drop-down options stay above their dialogs, and blobless clone is available with or without sparse checkout.
 - Commit options show the effective author and signing key for the current worktree. Profiles explain when switching updates your global Git author settings.
 - Repository Management shows when each working copy was checked, displays repository operations in progress, and explains why an unavailable repository could not be read. Refresh status rereads local state without fetching.
+- The commit graph looks beyond the first page of open pull requests. Worktrees of the same hosted repository share the request, and badges remain visible while a refresh is running.
 
 - Branch tooltips and screen reader labels explain ahead and behind counts, missing upstreams, and when a branch matches its local tracking ref. ([#120](https://github.com/MystifiedSky/GitCraft/pull/120))
 
