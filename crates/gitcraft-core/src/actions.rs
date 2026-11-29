@@ -604,6 +604,7 @@ impl Engine {
             command: format!("git {}", args.join(" ")),
             ok: o.ok,
             output: log_output(&o),
+            pull: None,
         };
         self.append_log(entry);
         o
@@ -632,7 +633,7 @@ impl Engine {
     }
 
     fn record(&self, command: &str, o: &git::GitOut) {
-        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: o.ok, output: log_output(o) });
+        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: o.ok, output: log_output(o), pull: None });
     }
 
     fn in_progress(&self, dir: &Path, what: &str) -> bool {
@@ -641,7 +642,7 @@ impl Engine {
     }
 
     fn log_note(&self, command: &str) {
-        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: true, output: String::new() });
+        self.append_log(LogEntry { time: chrono::Local::now().format("%H:%M:%S").to_string(), command: command.to_string(), ok: true, output: String::new(), pull: None });
     }
 
     fn rev(&self, dir: &Path, r: &str) -> String {
@@ -1283,14 +1284,21 @@ impl Engine {
                     std::iter::once("pull").chain(opts).map(str::to_owned).collect()
                 };
                 let out = self.job(repo, "pull", dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
-                if out.ok && !before.is_empty() && self.branch_ref(dir) == branch {
-                    let after = self.rev(dir, "HEAD");
-                    if after != before && !after.is_empty() { self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: "pull (local branch)".into(), protect_index: false }); }
-                }
+                let after = self.rev(dir, "HEAD");
+                let conflicted = self.has_unmerged_files(dir);
                 // Git can exit successfully after integrating the upstream even when restoring
                 // its automatic stash leaves unmerged entries in the worktree.
-                if out.ok && self.has_unmerged_files(dir) {
+                if out.ok && conflicted {
                     *retained_autostash = self.pull_autostash(dir, &out);
+                }
+                self.record_pull_activity(&out, &before, git::PullLogLink {
+                    repo: repo.into(), branch: branch.trim_start_matches("refs/heads/").into(),
+                    head: after.clone(), conflicted, stash: retained_autostash.clone(),
+                });
+                if out.ok && !before.is_empty() && self.branch_ref(dir) == branch {
+                    if after != before && !after.is_empty() { self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: "pull (local branch)".into(), protect_index: false }); }
+                }
+                if out.ok && conflicted {
                     return ActionResult { ok: false, message: format!("{PULL_STASH_CONFLICTS} {STASH_CONFLICTS}") };
                 }
                 done(out, message)
@@ -2275,6 +2283,40 @@ impl Engine {
         let sha = self.rev(dir, &format!("{reported}^{{commit}}"));
         let list = self.git(dir, &["stash", "list", "--format=%H"]);
         (valid_undo_oid(&sha) && list.ok && list.stdout.lines().any(|oid| oid == sha)).then_some(sha)
+    }
+
+    fn record_pull_activity(&self, out: &git::GitOut, before: &str, link: git::PullLogLink) {
+        let lines = || out.stdout.lines().chain(out.stderr.lines()).map(str::trim);
+        let created = lines().any(|line| line.starts_with("Created autostash: "));
+        let applied = lines().any(|line| line.starts_with("Applied autostash."));
+        let mut steps = Vec::new();
+        if created {
+            steps.push("Stash · Git saved the local tracked changes temporarily.");
+        }
+        steps.push(match (out.ok, link.conflicted, before == link.head) {
+            (false, true, _) => "Pull · Integration stopped on conflicts.",
+            (false, false, _) => "Pull · The command stopped. See the Git output below.",
+            (true, _, true) => "Pull · The branch tip stayed the same.",
+            (true, _, false) => "Pull · Updated the checked-out branch.",
+        });
+        if created {
+            steps.push(if link.stash.is_some() {
+                "Reapply · Git hit conflicts and kept a copy in Stashes."
+            } else if out.ok && link.conflicted {
+                "Reapply · Git hit conflicts. Look in Stashes for the retained copy."
+            } else if applied {
+                "Reapply · Git restored the local changes."
+            } else {
+                "Reapply · Git did not report a completed restore."
+            });
+        }
+        self.append_log(LogEntry {
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            command: format!("Pull · {}", link.branch),
+            ok: out.ok && !link.conflicted,
+            output: steps.join("\n"),
+            pull: Some(link),
+        });
     }
 
     fn restore_stash(&self, dir: &Path, action: &str, success: &str, index: usize, without_index: bool) -> ActionResult {

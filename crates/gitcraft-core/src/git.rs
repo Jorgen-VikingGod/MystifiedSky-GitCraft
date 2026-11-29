@@ -192,6 +192,18 @@ pub struct LogEntry {
     pub command: String,
     pub ok: bool,
     pub output: String,
+    #[serde(skip)]
+    pub pull: Option<PullLogLink>,
+}
+
+/// The working tree and Git identities a pull affected.
+#[derive(Clone, Debug)]
+pub struct PullLogLink {
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub conflicted: bool,
+    pub stash: Option<String>,
 }
 
 pub struct GitOut {
