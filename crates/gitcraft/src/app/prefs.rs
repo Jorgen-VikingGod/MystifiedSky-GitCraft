@@ -39,8 +39,12 @@ impl NoticeFilter {
         }
     }
 
-    fn mark_all(self, notices: &mut [super::Notice], read: bool) {
-        for notice in notices.iter_mut().filter(|notice| self.matches(notice.read)) {
+    fn includes(self, notice: &super::Notice, enabled: impl FnOnce(super::NoticeCategory) -> bool) -> bool {
+        self.matches(notice.read) && enabled(notice.category)
+    }
+
+    fn mark_all(self, notices: &mut [super::Notice], read: bool, enabled: impl Fn(super::NoticeCategory) -> bool) {
+        for notice in notices.iter_mut().filter(|notice| self.includes(notice, &enabled)) {
             notice.read = read;
         }
     }
@@ -171,6 +175,7 @@ impl App {
         self.settings.set_root("activeProfile", target.get("id").cloned().unwrap_or_default());
         self.settings.replace_settings(next);
         self.launchpad.reset_view();
+        self.reset_launchpad();
         let theme = self.settings.theme();
         super::theme::choose(super::theme::Theme::from_id(&theme), &self.ctx);
         self.ctx.set_zoom_factor(self.settings.zoom());
@@ -580,13 +585,16 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let more = ui.add(egui::Button::new(egui::RichText::new("⋮").size(15.0).color(c.white(0.7))).frame_when_inactive(false).min_size(egui::vec2(22.0, 22.0))).tip("Notification options");
                 let drop = egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-                    let any_unread = filter.matches(false) && self.notices.iter().any(|n| !n.read);
-                    let any_read = filter.matches(true) && self.notices.iter().any(|n| n.read);
+                    let settings = &self.settings;
+                    let enabled = |category: NoticeCategory| category.preference().is_none_or(|key| settings.flag(key, true));
+                    let visible = || self.notices.iter().filter(|notice| filter.includes(notice, enabled));
+                    let any_unread = visible().any(|notice| !notice.read);
+                    let any_read = visible().any(|notice| notice.read);
                     if ui.add_enabled(any_unread, egui::Button::new("Mark all as read")).clicked() {
-                        filter.mark_all(&mut self.notices, true);
+                        filter.mark_all(&mut self.notices, true, enabled);
                     }
                     if ui.add_enabled(any_read, egui::Button::new("Mark all as unread")).clicked() {
-                        filter.mark_all(&mut self.notices, false);
+                        filter.mark_all(&mut self.notices, false, enabled);
                     }
                     if ui.button("Notification Settings").clicked() {
                         self.open_prefs(Some("notifications"));
@@ -620,7 +628,7 @@ impl App {
         }
         let shown: Vec<usize> = (0..self.notices.len()).rev().filter(|i| {
             let notice = &self.notices[*i];
-            filter.matches(notice.read) && self.notice_enabled(notice.category)
+            filter.includes(notice, |category| self.notice_enabled(category))
         }).collect();
         if shown.is_empty() {
             if update_row {
@@ -758,13 +766,13 @@ mod tests {
             Notice { text: "already read".into(), repository: None, action: None, at: 0, read: true, category: super::super::NoticeCategory::Other },
             Notice { text: "unread".into(), repository: None, action: None, at: 1, read: false, category: super::super::NoticeCategory::Other },
         ];
-        NoticeFilter::Read.mark_all(&mut notices, true);
+        NoticeFilter::Read.mark_all(&mut notices, true, |_| true);
         assert_eq!(notices.each_ref().map(|notice| notice.read), [true, false]);
-        NoticeFilter::Unread.mark_all(&mut notices, false);
+        NoticeFilter::Unread.mark_all(&mut notices, false, |_| true);
         assert_eq!(notices.each_ref().map(|notice| notice.read), [true, false]);
-        NoticeFilter::Unread.mark_all(&mut notices, true);
+        NoticeFilter::Unread.mark_all(&mut notices, true, |_| true);
         assert_eq!(notices.each_ref().map(|notice| notice.read), [true, true]);
-        NoticeFilter::Read.mark_all(&mut notices, false);
+        NoticeFilter::Read.mark_all(&mut notices, false, |_| true);
         assert_eq!(notices.each_ref().map(|notice| notice.read), [false, false]);
     }
 

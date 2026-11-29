@@ -80,6 +80,7 @@ fn read_upstream_comparison(dir: &Path, name: String) -> Result<super::repo::Ups
         local: (name, local.to_owned()),
         upstream: (upstream.to_owned(), tip.stdout.trim().to_owned()),
         remote,
+        fetch_note: String::new(),
     })
 }
 
@@ -290,12 +291,19 @@ impl App {
     }
 
     pub(crate) fn compare_branch_upstream(&mut self, tab: u64, name: String) {
-        let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let Some(repo) = self.repo(tab) else { return };
+        let path = repo.path.clone();
+        let fetch_history = repo.fetch_history.clone();
         let token = Dialog::new("Compare with upstream", Body::Text("Reading the local and upstream branch tips…".into()));
         let request = token.token;
         self.show_dialog(token);
         self.spawn(move || {
-            let comparison = read_upstream_comparison(Path::new(&path), name);
+            let comparison = read_upstream_comparison(Path::new(&path), name).map(|mut comparison| {
+                if let Some(remote) = comparison.remote.as_deref() {
+                    comparison.fetch_note = fetch_history.describe(Some(remote));
+                }
+                comparison
+            });
             super::Msg::Apply(Box::new(move |app| {
                 if app.dialog.as_ref().is_none_or(|dialog| dialog.token != request) {
                     return;
@@ -303,7 +311,7 @@ impl App {
                 match comparison {
                     Ok(comparison) => {
                         app.dialog = None;
-                        if let Some(repo) = app.repo_mut(tab) {
+                        if let Some(repo) = app.repo_mut(tab).filter(|repo| repo.path == path) {
                             repo.ui.compare_with_upstream(comparison);
                         }
                     }
@@ -421,8 +429,8 @@ impl App {
         let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return; };
         let fields = vec![
             Field::new("author", "Authors", FieldKind::Multiline(2)).placeholder("Name or email, one per line"),
-            Field::new("from", "Committed from (UTC)", FieldKind::Text).placeholder("YYYY-MM-DD"),
-            Field::new("through", "Committed through (UTC)", FieldKind::Text).placeholder("YYYY-MM-DD"),
+            Field::new("from", "Committer date from (UTC)", FieldKind::Text).placeholder("YYYY-MM-DD"),
+            Field::new("through", "Committer date through (UTC)", FieldKind::Text).placeholder("YYYY-MM-DD"),
             Field::new("path", "File or folder path", FieldKind::Text).placeholder("src/components"),
             Field::new("text", "Changes containing", FieldKind::Text),
             Field::new("mode", "Content search", FieldKind::Select(vec![("text".into(), "Added or removed text".into()), ("regex".into(), "Added or removed lines matching a regular expression".into())])),
@@ -446,8 +454,11 @@ impl App {
                     return app.history_filter_form(tab, filter);
                 }
                 app.save_history_filter_prompt(tab, filter);
-            })
-            .choice("Apply filters", Kind::Primary, move |app, v| {
+            });
+        if !self.saved_history_filters(&path).is_empty() {
+            dialog = dialog.choice("Saved filters\u{2026}", Kind::Default, move |app, _| app.saved_history_filter_picker(tab));
+        }
+        let dialog = dialog.choice("Apply filters", Kind::Primary, move |app, v| {
                 let filter = history_filter_from_fields(v);
                 if let Err(error) = filter.validate() {
                     app.toast(false, error);
@@ -455,9 +466,6 @@ impl App {
                 }
                 app.set_history_filter(tab, filter.is_active().then_some(filter));
             });
-        if !self.saved_history_filters(&path).is_empty() {
-            dialog = dialog.choice("Saved filters…", Kind::Default, move |app, _| app.saved_history_filter_picker(tab));
-        }
         self.dialog = Some(dialog);
     }
 
@@ -1023,40 +1031,47 @@ impl App {
 
     pub(crate) fn review_lfs_cache(&mut self, tab: u64) {
         let Some(path) = self.repo(tab).map(|repo| repo.path.clone()) else { return };
+        let dialog = Dialog::new("Git LFS cache", Body::Text("Checking the local cache...".into()));
+        let token = dialog.token;
+        self.dialog = Some(dialog);
         self.spawn(move || {
             let preview = gitcraft_core::manage::preview_lfs_prune(Path::new(&path));
-            super::Msg::Apply(Box::new(move |app| {
-                if app.repo(tab).is_none_or(|repo| repo.path != path) { return; }
-                let preview = match preview {
-                    Ok(preview) => preview,
-                    Err(message) => return app.toast(false, message),
-                };
-                if preview.objects.is_empty() {
-                    app.dialog = Some(Dialog::new("Git LFS cache", Body::Text("Git LFS found no cached objects eligible for cleanup.".into())).cancel_label("Close"));
-                    return;
-                }
-                let count = preview.objects.len();
-                let objects = if count == 1 { "object" } else { "objects" };
-                let size = if preview.bytes >= 1024 * 1024 * 1024 {
-                    format!("{:.1} GiB", preview.bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-                } else if preview.bytes >= 1024 * 1024 {
-                    format!("{:.1} MiB", preview.bytes as f64 / (1024.0 * 1024.0))
-                } else if preview.bytes >= 1024 {
-                    format!("{:.1} KiB", preview.bytes as f64 / 1024.0)
-                } else {
-                    format!("{} bytes", preview.bytes)
-                };
-                let estimate = format!("{path}\n\nGit LFS found {count} cached {objects} totaling {size}. Older revisions may need to download these files again.");
-                if !preview.supports_verification {
-                    let message = format!("{estimate}\n\n{} has no Git LFS batch endpoint to verify these backups. The cache can be reviewed here.", preview.remote);
-                    app.dialog = Some(Dialog::new("Git LFS cache", Body::Text(message)).cancel_label("Close"));
-                    return;
-                }
-                let message = format!("{estimate}\n\nBefore clearing the cache, Git LFS checks that every candidate is backed up on {}. If verification fails, the cleanup stops.", preview.remote);
-                app.dialog = Some(Dialog::new("Review Git LFS cache cleanup", Body::Text(message))
-                    .choice("Verify and prune", Kind::Danger, move |app, _| app.act(tab, Action::LfsPrune { preview })));
-            }))
+            super::Msg::Apply(Box::new(move |app| app.lfs_cache_review_ready(tab, &path, token, preview)))
         });
+    }
+
+    fn lfs_cache_review_ready(&mut self, tab: u64, path: &str, token: u64, preview: Result<gitcraft_core::manage::LfsPrunePreview, String>) {
+        if self.dialog.as_ref().is_none_or(|dialog| dialog.token != token) { return; }
+        self.dialog = None;
+        if self.repo(tab).is_none_or(|repo| repo.path != path) { return; }
+        let preview = match preview {
+            Ok(preview) => preview,
+            Err(message) => return self.toast(false, message),
+        };
+        if preview.objects.is_empty() {
+            self.dialog = Some(Dialog::new("Git LFS cache", Body::Text("Git LFS found no cached objects eligible for cleanup.".into())).cancel_label("Close"));
+            return;
+        }
+        let count = preview.objects.len();
+        let objects = if count == 1 { "object" } else { "objects" };
+        let size = if preview.bytes >= 1024 * 1024 * 1024 {
+            format!("{:.1} GiB", preview.bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+        } else if preview.bytes >= 1024 * 1024 {
+            format!("{:.1} MiB", preview.bytes as f64 / (1024.0 * 1024.0))
+        } else if preview.bytes >= 1024 {
+            format!("{:.1} KiB", preview.bytes as f64 / 1024.0)
+        } else {
+            format!("{} bytes", preview.bytes)
+        };
+        let estimate = format!("{path}\n\nGit LFS found {count} cached {objects} totaling {size}. Older revisions may need to download these files again.");
+        if !preview.supports_verification {
+            let message = format!("{estimate}\n\n{} has no Git LFS batch endpoint to verify these backups. The cache can be reviewed here.", preview.remote);
+            self.dialog = Some(Dialog::new("Git LFS cache", Body::Text(message)).cancel_label("Close"));
+            return;
+        }
+        let message = format!("{estimate}\n\nBefore clearing the cache, Git LFS checks that every candidate is backed up on {}. If verification fails, the cleanup stops.", preview.remote);
+        self.dialog = Some(Dialog::new("Review Git LFS cache cleanup", Body::Text(message))
+            .choice("Verify and prune", Kind::Danger, move |app, _| app.act(tab, Action::LfsPrune { preview })));
     }
 
     /// After a worktree action succeeded: a new worktree opens in a tab of its own, and a removed
@@ -1086,4 +1101,27 @@ impl App {
             _ => {}
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn lfs_cache_review_updates_only_its_own_dialog() {
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let tab = 42;
+    let path = "lfs-cache-fixture";
+    app.ensure_repo(tab, path);
+    let preview = gitcraft_core::manage::LfsPrunePreview {
+        objects: vec![], bytes: 0, remote: "origin".into(), supports_verification: true,
+    };
+    let loading = Dialog::new("Git LFS cache", Body::Text("Checking".into()));
+    let replacement = Dialog::prompt("Other dialog", "Field", "unsaved input", "Save", |_, _| {});
+    let replacement_token = replacement.token;
+    app.dialog = Some(replacement);
+    app.lfs_cache_review_ready(tab, path, loading.token, Ok(preview.clone()));
+    assert_eq!(app.dialog.as_ref().unwrap().token, replacement_token);
+    let token = loading.token;
+    app.dialog = Some(loading);
+    app.lfs_cache_review_ready(tab, path, token, Ok(preview));
+    assert!(matches!(&app.dialog.as_ref().unwrap().body, Body::Text(text) if text.contains("no cached objects")));
 }

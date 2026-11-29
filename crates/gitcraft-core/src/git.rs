@@ -87,6 +87,7 @@ pub struct WorkStatus {
 pub struct Worktree {
     pub path: String,
     pub branch: String,
+    pub detached: bool,
     pub locked: bool,
     pub prunable: bool,
 }
@@ -95,12 +96,13 @@ fn parse_worktrees(output: &str) -> Vec<Worktree> {
     output.split("\0\0").filter_map(|record| {
         let mut fields = record.split('\0');
         let path = fields.next()?.strip_prefix("worktree ")?.to_owned();
-        let mut worktree = Worktree { path, branch: String::new(), locked: false, prunable: false };
+        let mut worktree = Worktree { path, branch: String::new(), detached: false, locked: false, prunable: false };
         for field in fields {
             if let Some(branch) = field.strip_prefix("branch refs/heads/") {
                 worktree.branch = branch.to_owned();
             } else if field == "detached" {
                 worktree.branch = "(detached)".into();
+                worktree.detached = true;
             } else if field == "locked" || field.starts_with("locked ") {
                 worktree.locked = true;
             } else if field == "prunable" || field.starts_with("prunable ") {
@@ -135,6 +137,7 @@ pub struct RepoData {
     pub status: WorkStatus,
     pub bisect: Option<BisectProgress>,
     pub state_note: Option<String>, // "merging", "rebasing" ...
+    pub merge_head: Option<String>,
     /// More commits exist beyond the ones loaded (lazy loading in the graph).
     pub has_more: bool,
     /// Message git prepared for a merge commit (MERGE_MSG), to prefill the commit box.
@@ -149,6 +152,23 @@ pub struct RepoData {
 pub struct BisectProgress {
     pub tested: usize,
     pub first_bad: Option<String>,
+}
+
+pub fn state_note(git_dir: &Path) -> Option<String> {
+    [
+        ("MERGE_HEAD", "merging"),
+        ("rebase-apply/applying", "applying-mailbox"),
+        ("rebase-merge", "rebasing"),
+        ("rebase-apply", "rebasing"),
+        ("CHERRY_PICK_HEAD", "cherry-picking"),
+        ("REVERT_HEAD", "reverting"),
+    ].into_iter().find(|(file, _)| git_dir.join(file).exists()).map(|(_, operation)| operation.to_owned())
+}
+
+pub(crate) fn read_merge_head(git_dir: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(git_dir.join("MERGE_HEAD")).ok()?;
+    let contents = contents.trim_end();
+    (!contents.is_empty()).then(|| contents.to_owned())
 }
 
 pub fn bisect_progress(gitdir: &Path) -> Option<BisectProgress> {
@@ -362,10 +382,12 @@ pub(crate) fn command_args<'a>(mut args: &'a [&'a str]) -> &'a [&'a str] {
 }
 
 fn uses_network_credentials(args: &[&str]) -> bool {
-    matches!(command_args(args),
+    let command = command_args(args);
+    matches!(command,
         ["fetch" | "pull" | "push" | "clone" | "ls-remote", ..]
             | ["submodule", "update" | "add", ..]
-            | ["lfs", "fetch" | "pull" | "push" | "lock" | "unlock" | "locks", ..])
+            | ["lfs", "fetch" | "pull" | "push" | "lock" | "unlock" | "locks" | "smudge", ..])
+        || matches!(command, ["lfs", "prune", flags @ ..] if flags.contains(&"--verify-remote"))
 }
 
 #[cfg(windows)]
@@ -466,7 +488,7 @@ pub struct HistoryFilter {
 }
 
 impl HistoryFilter {
-    /// Whether the history is narrowed by author, path, text or commit date.
+    /// Whether the history is narrowed by author, path, text or committer date.
     pub fn is_active(&self) -> bool {
         [&self.author, &self.path, &self.text, &self.from_date, &self.through_date]
             .iter().any(|value| value.as_deref().is_some_and(|value| !value.trim().is_empty()))
@@ -791,17 +813,10 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
     let gitdir = gitdir.stdout.trim().to_string();
     let gd = dir.join(gitdir);
     d.bisect = bisect_progress(&gd);
-    if gd.join("MERGE_HEAD").exists() {
-        d.state_note = Some("merging".into());
+    d.state_note = state_note(&gd);
+    if d.state_note.as_deref() == Some("merging") {
+        d.merge_head = read_merge_head(&gd);
         d.merge_msg = crate::rewrite::merge_message(dir);
-    } else if gd.join("rebase-apply/applying").exists() {
-        d.state_note = Some("applying-mailbox".into());
-    } else if gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists() {
-        d.state_note = Some("rebasing".into());
-    } else if gd.join("CHERRY_PICK_HEAD").exists() {
-        d.state_note = Some("cherry-picking".into());
-    } else if gd.join("REVERT_HEAD").exists() {
-        d.state_note = Some("reverting".into());
     }
     if d.state_note.is_some() {
         d.conflict_labels = Some(crate::rewrite::conflict_labels(dir));

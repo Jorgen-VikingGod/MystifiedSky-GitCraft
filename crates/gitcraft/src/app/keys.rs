@@ -1017,12 +1017,17 @@ impl App {
                                     let others = clashes.iter().map(|other| format!("{} · {}", self.command_label(other), shortcut_scope(other).label())).collect::<Vec<_>>().join("\n");
                                     format!("{}\n{use_hint}\n\nAlso assigned to\n{others}", scope.label())
                                 };
+                                let scope_caption = if kr.left() - row.left() < 205.0 {
+                                    if clashes.is_empty() { "" } else { "!" }
+                                } else { scope_caption };
                                 let tag = ui.painter().text(pos2(kr.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, scope_caption, FontId::proportional(11.0),
                                     if clashes.is_empty() { c.fg3 } else { WARN });
                                 ui.interact(tag, ui.scope_id().with(("scope", cmd.id)), Sense::hover()).tip(tip);
                                 let command = self.command_label(cmd);
                                 let command_text = widgets::fit(ui, &command, FontId::proportional(13.0), c.fg,
                                     (tag.left() - row.left() - 10.0).max(0.0));
+                                let name_rect = Rect::from_min_max(row.left_top(), pos2(tag.left() - 4.0, row.bottom()));
+                                ui.interact(name_rect, ui.scope_id().with(("command", cmd.id)), Sense::hover()).tip(&command);
                                 ui.painter().galley(pos2(row.left(), row.center().y - command_text.size().y / 2.0), command_text, c.fg);
                                 if s.resetting == Some(cmd.id) {
                                     let defaults = default_bindings(cmd);

@@ -305,7 +305,11 @@ impl App {
             },
         }
         if let Some(sha) = on_graph {
-            r.ui.select(Selection::Commit(sha));
+            if r.commit(&sha).is_some() {
+                r.ui.select(Selection::Commit(sha));
+            } else {
+                later.push(Box::new(|app| app.toast(false, "This commit is outside the loaded graph or its current filters. File History is still open.")));
+            }
             return;
         }
         if close {

@@ -1312,19 +1312,21 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                             values.0.insert(f.key.clone(), Value::Text(current));
                         }
                         FieldKind::Destination { suggest_from_url } => {
+                            let dir = values.text("dir");
                             let folder = if *suggest_from_url {
                                 let typed = values.text("folder");
                                 if typed.trim().is_empty() {
                                     let url = values.text("url");
-                                    if url.trim().is_empty() { String::new() } else { gitcraft_core::session::clone_folder_base(url.trim()) }
+                                    if url.trim().is_empty() || dir.trim().is_empty() { Ok(String::new()) }
+                                    else { gitcraft_core::session::suggest_clone_folder(url.trim(), &dir) }
                                 } else {
-                                    typed.trim().to_owned()
+                                    Ok(typed.trim().to_owned())
                                 }
                             } else {
-                                values.text("name").trim().to_owned()
+                                Ok(values.text("name").trim().to_owned())
                             };
-                            let dir = values.text("dir");
-                            let text = std::path::Path::new(&dir).join(folder).to_string_lossy().into_owned();
+                            let text = folder.map(|folder| std::path::Path::new(&dir).join(folder).to_string_lossy().into_owned())
+                                .unwrap_or_else(|error| error);
                             let display = if dir.trim().is_empty() { "Choose a parent folder" } else { &text };
                             let galley = widgets::fit_path(ui, display, FontId::proportional(12.5), c.fg2, width);
                             let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());

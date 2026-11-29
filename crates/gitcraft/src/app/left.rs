@@ -663,6 +663,9 @@ impl App {
                                                     later.push(Box::new(move |app| {
                                                         if let Some(repo) = app.repo_mut(tab) {
                                                             repo.ui.history = None;
+                                                            repo.ui.pr = None;
+                                                            repo.ui.issue = None;
+                                                            repo.ui.conflict = None;
                                                             repo.ui.diff = Some(diff.clone());
                                                         }
                                                     }));

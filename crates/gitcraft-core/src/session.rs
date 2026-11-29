@@ -218,14 +218,18 @@ pub fn head_is_upstream(path: &str, sha: &str) -> bool {
 
 /// The hosting service of a repository's origin (or first) remote.
 pub fn remote_of(path: &str, gitlab_host: &str) -> Result<crate::hosting::RemoteRepo, String> {
+    try_remote_of(path, gitlab_host)?.ok_or_else(|| "This repository's remote isn't on a connected service (Preferences > Integrations).".to_owned())
+}
+
+pub fn try_remote_of(path: &str, gitlab_host: &str) -> Result<Option<crate::hosting::RemoteRepo>, String> {
     let dir = Path::new(path);
-    let mut url = git::run(dir, &["remote", "get-url", "origin"]).stdout.trim().to_string();
-    if url.is_empty() {
-        if let Some(first) = git::run(dir, &["remote"]).stdout.lines().next() {
-            url = git::run(dir, &["remote", "get-url", first]).stdout.trim().to_string();
-        }
-    }
-    crate::hosting::parse_remote(&url, gitlab_host).ok_or_else(|| "This repository's remote isn't on a connected service (Preferences > Integrations).".to_string())
+    let remotes = git::run(dir, &["remote"]);
+    if !remotes.ok { return Err(remotes.message()); }
+    let remote = remotes.stdout.lines().find(|name| *name == "origin").or_else(|| remotes.stdout.lines().next());
+    let Some(remote) = remote else { return Ok(None); };
+    let url = git::run(dir, &["remote", "get-url", "--", remote]);
+    if !url.ok { return Err(url.message()); }
+    Ok(crate::hosting::parse_remote(url.stdout.trim(), gitlab_host))
 }
 
 /// What an interactive rebase onto `base` would replay, and the state it expects to find.

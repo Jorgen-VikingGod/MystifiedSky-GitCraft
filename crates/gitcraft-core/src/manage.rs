@@ -72,17 +72,18 @@ fn scanned_worktree(folder: &Path) -> Option<(PathBuf, PathBuf, bool)> {
         return None;
     }
     let result = git::run_limited(folder,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], 64 * 1024);
+        &["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir", "--show-toplevel"], 64 * 1024);
     if !result.ok {
         return None;
     }
     let mut paths = result.stdout.lines();
     let common_dir = Path::new(paths.next()?).canonicalize().ok()?;
+    let git_dir = Path::new(paths.next()?).canonicalize().ok()?;
     let top = Path::new(paths.next()?).canonicalize().ok()?;
     if folder.canonicalize().ok()? != top {
         return None;
     }
-    let primary = git_path.canonicalize().is_ok_and(|path| path == common_dir);
+    let primary = git_dir == common_dir;
     Some((common_dir, top, primary))
 }
 
@@ -259,6 +260,21 @@ fn gitflow_checkpoint_matches(checkpoint: &Path, branch: &str, source: &str, tag
     saved["branch"] == branch && saved["source"] == source && saved["tag"] == tag && saved["commit"] == commit
 }
 
+fn gitflow_tag_commit(dir: &Path, tag: &str) -> Result<Option<String>, String> {
+    let reference = format!("refs/tags/{tag}");
+    if !git::run(dir, &["check-ref-format", &reference]).ok {
+        return Err(format!("The tag {tag} is invalid."));
+    }
+    if !git::run(dir, &["show-ref", "--verify", "--quiet", &reference]).ok {
+        return Ok(None);
+    }
+    let result = git::run(dir, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]);
+    if !result.ok {
+        return Err(format!("Tag {tag} exists and does not point to a commit."));
+    }
+    Ok(Some(result.stdout.trim().to_owned()))
+}
+
 pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<GitflowFinishPlan, String> {
     let config = gitflow_config(dir);
     let source_name = format!("{}{name}", gitflow_finish_prefix(&config, kind)?);
@@ -281,18 +297,11 @@ pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<Gitf
     }
     let tag = (kind != "feature").then(|| format!("{}{name}", config.versiontag));
     let existing_tag_commit = tag.as_ref().map(|tag| {
-        if !git::run(dir, &["check-ref-format", &format!("refs/tags/{tag}")]).ok {
-            return Err(format!("The tag {tag} is invalid."));
-        }
-        let existing = git::run(dir, &["rev-parse", "--verify", &format!("refs/tags/{tag}^{{commit}}")]);
-        if !existing.ok {
-            return Ok(None);
-        }
-        let commit = existing.stdout.trim();
-        if !gitflow_checkpoint_matches(&gitflow_checkpoint(dir), &source.branch, &source.sha, tag, commit) {
+        let Some(commit) = gitflow_tag_commit(dir, tag)? else { return Ok(None); };
+        if !gitflow_checkpoint_matches(&gitflow_checkpoint(dir), &source.branch, &source.sha, tag, &commit) {
             return Err(format!("Tag {tag} already exists and does not match this unfinished operation."));
         }
-        Ok(Some(commit.to_owned()))
+        Ok(Some(commit))
     }).transpose()?.flatten();
     Ok(GitflowFinishPlan { source, targets, tag, existing_tag_commit })
 }
@@ -331,10 +340,13 @@ pub fn gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool, tag_messag
         }
         let tag = format!("{}{name}", cfg.versiontag);
         let checkpoint = gitflow_checkpoint(dir);
-        let existing = git::run(dir, &["rev-parse", "--verify", &format!("refs/tags/{tag}^{{commit}}")]);
-        if existing.ok {
+        let existing = match gitflow_tag_commit(dir, &tag) {
+            Ok(commit) => commit,
+            Err(error) => return err(error),
+        };
+        if let Some(existing) = existing {
             let branch_sha = git::run(dir, &["rev-parse", &branch]).stdout.trim().to_owned();
-            if !gitflow_checkpoint_matches(&checkpoint, &branch, &branch_sha, &tag, existing.stdout.trim()) {
+            if !gitflow_checkpoint_matches(&checkpoint, &branch, &branch_sha, &tag, &existing) {
                 return err(format!("Tag {tag} already exists and does not match this unfinished operation."));
             }
         } else {
@@ -421,15 +433,24 @@ pub fn cleanup_review(dir: &Path, detect_patches: bool) -> Result<CleanupReview,
     let merged = git::run(dir, &["for-each-ref", "--merged", &target, "--format=%(refname)", "refs/heads/"]);
     if !merged.ok { return Err(merged.message()); }
     let merged: std::collections::HashSet<_> = merged.stdout.lines().collect();
-    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)", "refs/heads/"]);
+    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)%00", "refs/heads/"]);
     if !refs.ok { return Err(refs.message()); }
     let target_patches = if detect_patches {
         read_patch_ids(dir, &["log", "--first-parent", "--no-merges", "-n512", "--format=commit %H", "-p", "--no-ext-diff", "--no-textconv", &target])
     } else { Default::default() };
     let mut review = CleanupReview::default();
-    for line in refs.stdout.lines() {
-        let [reference, time, remote, remote_ref, worktree, track] = line.split('\0').collect::<Vec<_>>().try_into()
-            .map_err(|_| "Git returned an incomplete branch record.")?;
+    let mut fields = refs.stdout.split('\0');
+    let incomplete = "Git returned an incomplete branch record.";
+    let mut first = true;
+    while let Some(reference) = fields.next() {
+        let reference = if first { reference } else { reference.strip_prefix('\n').ok_or(incomplete)? };
+        first = false;
+        if reference.is_empty() { break; }
+        let time = fields.next().ok_or(incomplete)?;
+        let remote = fields.next().ok_or(incomplete)?;
+        let remote_ref = fields.next().ok_or(incomplete)?;
+        let worktree = fields.next().ok_or(incomplete)?;
+        let track = fields.next().ok_or(incomplete)?;
         let Some(name) = reference.strip_prefix("refs/heads/") else { continue };
         if name == default {
             review.excluded.push(CleanupExclusion::DefaultBranch(name.into()));

@@ -17,7 +17,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Applying a patch now previews affected files, patch hunks, and any direct apply errors. GitCraft checks that the patch still matches the preview before applying. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Remote details show the effective fetch and push destinations and the local branches that track the remote. Editing the remote keeps unchanged URL aliases and additional push destinations. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Blame's revision actions can open the prior revision at its historical file path, show the originating commit, or copy its SHA. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
-- A branch's context menu opens a comparison with its upstream, showing both commit IDs and the remote's latest fetch status. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- A branch's context menu opens a comparison with its upstream, showing both commit IDs and the fetch status at the time of the comparison. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Repository Management can scan a folder, group linked worktrees, and show the repositories it found before adding your selection to Favorites. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Import a local editor workspace into GitCraft. The preview resolves relative folders and identifies missing, non-Git, and duplicate entries before saving your chosen repositories. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Choose which files to stash from the working changes panel, and see what will be included before making a commit. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
@@ -47,7 +47,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Review the source, merge targets, tag and source-branch deletion before finishing Gitflow work. A resumed release shows the existing tag it will reuse. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Save named instructions for each AI feature, preview a commit message’s request locally, and choose whether to review the suggestion before replacing the draft. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Preview Git LFS cache cleanup before freeing disk space. GitCraft shows the estimated savings and asks Git LFS to verify that every candidate is backed up before removing its local copy. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
-- Filter commit history by several authors and an inclusive commit date range. Save named filters per repository and reuse them from the history filter dialog. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
+- Filter commit history by several authors and an inclusive committer date range. Save named filters per repository and reuse them from the history filter dialog. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Compare image changes with linked zoom and panning, pixel dimensions, and an adjustable overlay. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Choose whether Tab moves focus out of the in-app terminal or goes to your shell for completion. Shell-native key handling remains the default. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Review and share a patch on a branch in a private GitHub repository you own or administer. GitCraft shows the affected files and checks the destination again before creating the patch file. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
@@ -187,6 +187,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Protect working files and saved stashes when recovering conflicts or restoring Git LFS content. Keep open dialogs and drafts intact when a review completes in the background. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Closing a commit comparison restores the previously selected commit or file. Press Escape from the graph or use Close comparison in the details pane. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Launchpad explains when accounts, permissions, or filters leave its list empty. Retry one provider while results from other services stay visible. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 

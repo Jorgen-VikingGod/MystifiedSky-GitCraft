@@ -70,22 +70,29 @@ pub fn installed_editors<'a>(tools: &[&'a str]) -> Vec<&'a str> {
     tools.iter().copied().filter(|tool| editor_command(tool).is_some_and(|cmd| find_program(cmd).is_some())).collect()
 }
 
+fn is_executable(path: &Path) -> bool {
+    path.metadata().is_ok_and(|metadata| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        metadata.is_file()
+    })
+}
+
 /// Resolve native programs and launcher scripts without asking a command shell to parse a file path.
 pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
-    if path.is_absolute() { return path.is_file().then(|| path.to_path_buf()); }
+    if path.is_absolute() { return is_executable(path).then(|| path.to_path_buf()); }
     if path.components().count() != 1 { return None; }
     let extensions: &[&str] = if cfg!(windows) && path.extension().is_none() { &["exe", "com", "cmd", "bat"] } else { &[""] };
     let folders = std::env::var_os("PATH")?;
     for folder in std::env::split_paths(&folders).filter(|path| path.is_absolute()) {
         for ext in extensions {
             let candidate = folder.join(if ext.is_empty() { name.to_owned() } else { format!("{name}.{ext}") });
-            if candidate.is_file() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if !candidate.metadata().is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0) { continue; }
-                }
+            if is_executable(&candidate) {
                 return Some(candidate);
             }
         }

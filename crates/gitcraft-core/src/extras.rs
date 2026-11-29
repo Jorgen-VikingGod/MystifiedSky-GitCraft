@@ -81,7 +81,8 @@ pub fn patch_paths(dir: &Path, bytes: &[u8]) -> Result<Vec<String>, String> {
         if !output.ok {
             return Err(git::redact_diagnostic(String::from_utf8_lossy(&output.stderr).trim()));
         }
-        let paths_text = String::from_utf8_lossy(&output.stdout);
+        let paths_text = std::str::from_utf8(&output.stdout)
+            .map_err(|_| "The patch contains a path that is not valid UTF-8.")?;
         let mut records = paths_text.split_terminator('\0');
         while let Some(record) = records.next() {
             let path = record.splitn(3, '\t').nth(2).ok_or("Git could not list all paths in the patch.")?;

@@ -164,7 +164,7 @@ fn dropped_actions(v: &RepoView, source: &GitRef, target: &GitRef, head: Option<
 }
 
 /// One line under a dropped branch's action saying what it does.
-fn drop_detail(v: &RepoView, action: &Action) -> String {
+fn drop_detail(v: &RepoView, action: &Action, worktree: Option<&str>) -> String {
     let (mut detail, branch, checkout) = match action {
         Action::FastForward { branch, to } => (format!("Move {} to {} without a merge commit.", short_ref(branch), short_ref(to)), Some(branch), false),
         Action::Merge { branch, into: Some(into), .. } => (format!("Merge {} into {}. Git fast-forwards when possible.", short_ref(branch), short_ref(into)), Some(into), true),
@@ -173,9 +173,9 @@ fn drop_detail(v: &RepoView, action: &Action) -> String {
         _ => (String::new(), None, false),
     };
     if let Some(branch) = branch {
-        if let Some(worktree) = super::repo::other_worktree(v, branch) {
-            detail.push_str(&format!(" Runs in {}.", worktree.path));
-        } else if checkout && v.data.head_branch.as_ref() != Some(branch) {
+        if let Some(worktree) = worktree {
+            detail.push_str(&format!(" Runs in {worktree}."));
+        } else if checkout && super::repo::other_worktree(v, branch).is_none() && v.data.head_branch.as_ref() != Some(branch) {
             detail.push_str(&format!(" Checks out {branch} in this worktree."));
         } else if v.data.head_branch.as_ref() == Some(branch) {
             detail.push_str(" Updates the current worktree.");
@@ -251,7 +251,14 @@ impl App {
             return self.toast(false, format!("Check out {t} or {s} first to merge or rebase them."));
         }
         let mut actions: Vec<(String, String, Later)> = choices.into_iter().map(|(label, action)| {
-            let detail = drop_detail(v, &action);
+            let target = match &action {
+                Action::FastForward { branch, .. } | Action::Rebase { branch: Some(branch), .. } => Some(branch),
+                Action::Merge { into: Some(branch), .. } => Some(branch),
+                _ => None,
+            };
+            let worktree = target.filter(|branch| super::repo::other_worktree(v, branch).is_some())
+                .and_then(|_| self.engine.checkout_worktree(std::path::Path::new(&v.path), &action));
+            let detail = drop_detail(v, &action, worktree.as_deref());
             (label, detail, Box::new(move |app: &mut App| app.act(tab, action)) as Later)
         }).collect();
         if pull_request {
@@ -865,13 +872,13 @@ mod tests {
             path: "/repo/main".into(), name: "main".into(),
             data: gitcraft_core::git::RepoData {
                 worktrees: vec![gitcraft_core::git::Worktree {
-                    path: "/repo/linked".into(), branch: "dev".into(), locked: false, prunable: false,
+                    path: "/repo/linked".into(), branch: "dev".into(), detached: false, locked: false, prunable: false,
                 }],
                 ..Default::default()
             },
             graph: Default::default(), history_cursor: None, undo: Default::default(),
         };
-        assert_eq!(drop_detail(&view, &action), "Merge ff into dev. Git fast-forwards when possible. Runs in /repo/linked.");
+        assert_eq!(drop_detail(&view, &action, Some("/repo/linked")), "Merge ff into dev. Git fast-forwards when possible. Runs in /repo/linked.");
     }
 
     #[test]

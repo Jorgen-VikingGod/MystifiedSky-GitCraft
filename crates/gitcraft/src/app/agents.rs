@@ -35,7 +35,8 @@ pub fn folder_key(s: &str) -> String {
     let p = s.replace('\\', "/");
     let p = p.strip_prefix("//?/UNC/").map(|r| format!("//{r}")).or_else(|| p.strip_prefix("//?/").map(str::to_owned)).unwrap_or(p);
     let p = p.trim_end_matches('/').to_owned();
-    let drive = p.len() >= 3 && p.as_bytes()[0].is_ascii_alphabetic() && &p[1..3] == ":/";
+    let drive = p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && (p.ends_with(':') && p.len() == 2 || p.as_bytes().get(1..3) == Some(b":/"));
     if drive || p.starts_with("//") { p.to_lowercase() } else { p }
 }
 
@@ -323,7 +324,7 @@ impl App {
         };
         let mut worktrees: Vec<Worktree> = v.data.worktrees.clone();
         if !worktrees.iter().any(|w| same_folder(&w.path, &v.path)) {
-            worktrees.insert(0, Worktree { path: v.path.clone(), branch: v.data.head_branch.clone().unwrap_or_default(), locked: false, prunable: false });
+            worktrees.insert(0, Worktree { path: v.path.clone(), branch: v.data.head_branch.clone().unwrap_or_default(), detached: v.data.head_branch.is_none(), locked: false, prunable: false });
         }
         let roots: Vec<String> = worktrees.iter().map(|w| w.path.clone()).collect();
         let key = roots.join("\n");
@@ -747,7 +748,7 @@ mod tests {
 
     #[test]
     fn agent_reports_use_the_most_specific_worktree_boundary() {
-        let make = |path: &str| Worktree { path: path.into(), branch: String::new(), locked: false, prunable: false };
+        let make = |path: &str| Worktree { path: path.into(), branch: String::new(), detached: false, locked: false, prunable: false };
         let worktrees = [make("C:/repo"), make("C:/repo/worktrees/test")];
         assert_eq!(worktree_for_agent("c:\\REPO\\worktrees\\test\\src", &worktrees).unwrap().path, worktrees[1].path);
         assert_eq!(worktree_for_agent("C:/repo/worktrees/testing", &worktrees).unwrap().path, worktrees[0].path);

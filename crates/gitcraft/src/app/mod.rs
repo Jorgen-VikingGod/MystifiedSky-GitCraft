@@ -270,6 +270,7 @@ pub struct App {
     pub(crate) ai_requests: u64,
     /// AI requests in flight (their read ids, for Stop AI).
     pub(crate) ai_reads: Vec<String>,
+    pending_commit_ai: std::collections::VecDeque<ai::PendingCommitMessage>,
     pub(crate) ai_label: Option<String>,
     /// The last few AI explanations (what was explained, title, text), newest first.
     pub(crate) explanations: std::collections::VecDeque<(String, String, String)>,
@@ -281,6 +282,7 @@ pub struct App {
     pub(crate) synced: u64,
     pub(crate) prefs: Option<prefs_ui::PrefsUi>,
     pub(crate) prefs_data: prefs_ui::PrefsData,
+    editor_samples: Vec<gitcraft_core::external::EditorSample>,
     pub(crate) terminals: gitcraft_core::terminal::Terminals,
     pub(crate) term_panels: HashMap<u64, terminal::Panel>,
     pub(crate) term_pending: terminal::Pending,
@@ -366,6 +368,7 @@ impl App {
             focus_summary: None,
             ai_requests: 0,
             ai_reads: Vec::new(),
+            pending_commit_ai: Default::default(),
             ai_label: None,
             explanations: Default::default(),
             recompose_pending: None,
@@ -373,6 +376,7 @@ impl App {
             synced: 0,
             prefs: None,
             prefs_data: Default::default(),
+            editor_samples: Vec::new(),
             terminals: Default::default(),
             term_panels: HashMap::new(),
             term_pending: Default::default(),
@@ -570,7 +574,7 @@ impl App {
             }
         }
         if warn && let Some(error) = result.error {
-            self.toast(false, error);
+            self.toast_category(error, NoticeCategory::Git);
         }
     }
 
@@ -992,6 +996,7 @@ impl eframe::App for App {
         self.draw_shortcuts(&ctx);
         // After everything that can open another file or close one, before the prompt it asks.
         self.guard_unsaved_moves();
+        self.show_pending_commit_ai();
         self.draw_dialog(&ctx);
 
         frame::window_edges(&ctx);
@@ -1475,7 +1480,7 @@ mod tests {
         let linked_path = linked_path.to_str().unwrap();
         let linked_tab = app.repo_tab_id(linked_path);
         let worktree = |path: &str| gitcraft_core::git::Worktree {
-            path: path.into(), branch: String::new(), locked: false, prunable: false,
+            path: path.into(), branch: String::new(), detached: false, locked: false, prunable: false,
         };
         let view = app.repo_mut(tab).unwrap().view.as_mut().unwrap();
         view.data.worktrees = vec![worktree(path), worktree(linked_path)];

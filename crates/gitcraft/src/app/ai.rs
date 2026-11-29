@@ -29,7 +29,30 @@ enum Reviewed {
     Compose,
 }
 
+pub(super) struct PendingCommitMessage {
+    path: String,
+    before: super::repo::Draft,
+    summary: String,
+    description: String,
+}
+
 impl App {
+    pub(super) fn show_pending_commit_ai(&mut self) {
+        if self.dialog.is_some() { return; }
+        let Some(PendingCommitMessage { path, before, summary, description }) = self.pending_commit_ai.pop_front() else { return; };
+        let mut text = format!("{summary}\n\n{description}");
+        if self.draft(&path) != before {
+            text.push_str("\n\nYour draft changed while this was generated.");
+        }
+        self.dialog = Some(Dialog::new("Generated commit message", super::dialogs::Body::Text(text))
+            .choice("Use generated message", Kind::Default, move |app, _| {
+                let mut draft = app.draft(&path);
+                draft.summary = summary;
+                draft.description = description;
+                app.set_draft(&path, draft);
+            }));
+    }
+
     /// Preferences > AI as the backend reads it.
     pub(crate) fn ai_config(&self) -> AiConfig {
         let mut base = serde_json::to_value(AiConfig::default()).unwrap_or_default();
@@ -99,16 +122,8 @@ impl App {
                 }
                 let now = self.draft(&path);
                 if review || now != before {
-                    let mut text = format!("{summary}\n\n{description}");
-                    if now != before {
-                        text.push_str("\n\nYour draft changed while this was generated.");
-                    }
-                    self.dialog = Some(Dialog::new("Generated commit message", super::dialogs::Body::Text(text)).choice("Use generated message", Kind::Default, move |app, _| {
-                        let mut d = app.draft(&path);
-                        d.summary = summary;
-                        d.description = description;
-                        app.set_draft(&path, d);
-                    }));
+                    self.pending_commit_ai.push_back(PendingCommitMessage { path, before, summary, description });
+                    self.show_pending_commit_ai();
                 } else {
                     let mut d = now;
                     d.summary = summary;
@@ -272,6 +287,8 @@ impl App {
             Field::new("text", "Instructions", FieldKind::Multiline(5)),
         ];
         let original = old.clone();
+        let validation_original = old.clone();
+        let existing_names: std::collections::HashSet<String> = existing.into_iter().flat_map(|presets| presets.keys().cloned()).collect();
         let mut dialog = Dialog::form("AI instruction preset", fields, "Save Preset", move |app, values| {
             let name = values.text("name").trim().to_owned();
             let text = values.text("text");
@@ -289,7 +306,17 @@ impl App {
             app.save_instruction_presets(config);
         }).text_value("name", old.as_deref().unwrap_or_default())
             .text_value("text", text)
-            .checked(|values| (values.text("name").trim().is_empty() || values.text("text").trim().is_empty()).then(String::new));
+            .checked(move |values| {
+                let name = values.text("name");
+                let name = name.trim();
+                if name.is_empty() || values.text("text").trim().is_empty() {
+                    Some(String::new())
+                } else if validation_original.as_deref() != Some(name) && existing_names.contains(name) {
+                    Some("An instruction preset already has that name for this feature.".into())
+                } else {
+                    None
+                }
+            });
         if let Some(old) = old {
             dialog = dialog.choice("Delete Preset", Kind::Danger, move |app, _| {
                 let mut config = app.ai_config();
@@ -301,6 +328,7 @@ impl App {
                 }
                 app.save_instruction_presets(config);
             });
+            dialog.choices.swap(0, 1);
         }
         self.dialog = Some(dialog);
     }

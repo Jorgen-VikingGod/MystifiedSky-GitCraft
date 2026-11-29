@@ -44,7 +44,7 @@ pub fn review_creation(repo: &Path, path: &str, branch: &str, new_branch: bool) 
     let local_branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
     for worktree in git::try_worktrees(repo)? {
         let same_folder = same_path(Path::new(&worktree.path), &target);
-        if same_folder || (!new_branch && worktree.branch == local_branch) {
+        if same_folder || (!new_branch && !worktree.detached && worktree.branch == local_branch) {
             let openable = !worktree.prunable && Path::new(&worktree.path).is_dir();
             let message = if same_folder {
                 format!("The folder {} already has a worktree.", worktree.path)
@@ -71,8 +71,6 @@ pub fn review_creation(repo: &Path, path: &str, branch: &str, new_branch: bool) 
         if git::run(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).ok {
             return Err(format!("The branch {branch} already exists. Choose the existing branch or enter a new name."));
         }
-    } else if !git::run(repo, &["rev-parse", "--verify", "--end-of-options", &format!("{branch}^{{commit}}")]).ok {
-        return Err(format!("The branch {branch} could not be resolved. Choose an existing branch or create a new one."));
     }
     Ok(CreationCheck::Ready(target.to_string_lossy().into_owned()))
 }
@@ -228,7 +226,8 @@ mod tests {
         let duplicate = review_creation(&main, &other, "topic", false).unwrap();
         assert!(matches!(duplicate, CreationCheck::Existing { path, openable: true, .. } if same_path(Path::new(&path), &linked)));
         assert!(review_creation(&main, &other, "topic", true).is_err());
-        assert!(review_creation(&main, &other, "missing", false).is_err());
+        assert!(matches!(review_creation(&main, &other, "missing", false), Ok(CreationCheck::Ready(_))));
+        assert!(!git::run(&main, &["worktree", "add", "--", &other, "missing"]).ok);
         assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::Connected(status) if status == git::WorkStatus::default()));
         fs::write(linked.join("draft.txt"), "keep").unwrap();
         assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::Connected(status) if status.unstaged.iter().any(|file| file.status == '?')));

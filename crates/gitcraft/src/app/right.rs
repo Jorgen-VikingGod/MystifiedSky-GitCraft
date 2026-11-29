@@ -197,14 +197,15 @@ fn stash_recovery_panel(ui: &mut Ui, recovery: &StashRecovery, view: &gitcraft_c
         StashRecoveryKind::Branch => ("Stash branch stopped on conflicts", "Resolve the files on the new branch."),
         StashRecoveryKind::Pull => ("Pull completed with autostash conflicts", "The upstream changes are on the branch. Resolve the local changes that Git reapplied."),
     };
-    let tone = if unresolved > 0 { MODIFIED } else { GOOD };
+    let other_conflicts = view.data.status.unstaged.iter().any(|file| file.status == 'U' && !recovery.paths.contains(&file.path));
+    let tone = if unresolved > 0 || other_conflicts { MODIFIED } else { GOOD };
     let mut review = false;
     let mut dismiss = false;
     egui::Frame::new().fill(tone.gamma_multiply(0.10)).stroke(Stroke::new(1.0, tone.gamma_multiply(0.5)))
         .corner_radius(CornerRadius::same(4)).outer_margin(egui::Margin::symmetric(8, 4))
         .inner_margin(egui::Margin::symmetric(9, 7)).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-            ui.label(egui::RichText::new(if unresolved > 0 { title } else { "Stash conflicts resolved" }).strong().color(c.fg));
+            ui.label(egui::RichText::new(if unresolved > 0 { title } else if other_conflicts { "Other conflicts remain" } else { "Stash conflicts resolved" }).strong().color(c.fg));
             let paths = recovery.paths.len();
             let scope = if recovery.stash_paths.is_empty() { "Conflict paths" } else { "Stash paths" };
             ui.label(egui::RichText::new(format!("{scope} · {unresolved} unresolved · {staged} staged · {unstaged} unstaged")).size(12.0).color(c.fg2));
@@ -748,7 +749,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt(("work_lists", tab)).max_height(lists_h).min_scrolled_height(lists_h).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let recovery = r.stash_recovery.as_ref().filter(|recovery| recovery.head == v.data.head_sha && v.data.state_note.is_none());
-            let showing_recovery = recovery.is_some();
+            let showing_recovery = recovery.is_some_and(|recovery| conflicted.iter().all(|file| recovery.paths.contains(&file.path)));
             if recovery.is_some_and(|recovery| stash_recovery_panel(ui, recovery, v, &mut r.ui)) {
                 r.stash_recovery = None;
             }
@@ -1763,7 +1764,7 @@ impl App {
             if let Some(comparison) = &upstream {
                 let status = comparison.remote.as_deref().map_or_else(
                     || "The upstream is a local branch.".to_owned(),
-                    |remote| r.fetch_history.describe(Some(remote)),
+                    |remote| format!("Comparison uses a snapshot of {remote}. Fetch status when it was requested: {}", comparison.fetch_note),
                 );
                 ui.add(egui::Label::new(egui::RichText::new(status).size(11.5).color(c.fg3)).wrap());
             }

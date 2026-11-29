@@ -343,9 +343,13 @@ impl GraphPresentation {
 }
 
 pub(super) fn smart_branches(settings: &crate::settings::Store, path: &str) -> bool {
+    branch_visibility_override(settings, path).unwrap_or_else(|| settings.flag("smartBranches", false))
+}
+
+pub(super) fn branch_visibility_override(settings: &crate::settings::Store, path: &str) -> Option<bool> {
     settings.get::<RepositoryGraphLayouts>(&graph_layout_key(path))
         .and_then(|layouts| layouts.active)
-        .map_or_else(|| settings.flag("smartBranches", false), |layout| layout.smart)
+        .map(|layout| layout.smart)
 }
 
 /// Branch and tag labels per commit, the checked-out branch first, then local, remote, tags.
@@ -965,9 +969,7 @@ impl App {
 
         // ---- Search, filters, solo, bisect and operation bars ----
         let restore_search_offset = if r.ui.search_open {
-            if r.ui.search_origin.is_none() {
-                r.ui.search_origin = Some((r.ui.selection(), r.graph_offset));
-            }
+            r.ui.capture_search_origin(r.graph_offset);
             self.search_bar(ui, tab, r, v, &matches, later)
         } else {
             None
@@ -984,9 +986,9 @@ impl App {
                     }
                     let authors = f.author.as_deref().unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
                     let dates = match (f.from_date.as_deref().filter(|date| !date.is_empty()), f.through_date.as_deref().filter(|date| !date.is_empty())) {
-                        (Some(from), Some(through)) => format!("{from} through {through} UTC"),
-                        (Some(from), None) => format!("From {from} UTC"),
-                        (None, Some(through)) => format!("Through {through} UTC"),
+                        (Some(from), Some(through)) => format!("Committer dates {from} through {through} UTC"),
+                        (Some(from), None) => format!("Committer date from {from} UTC"),
+                        (None, Some(through)) => format!("Committer date through {through} UTC"),
                         (None, None) => String::new(),
                     };
                     let detail = [&authors, &dates, f.path.as_deref().unwrap_or_default(), f.text.as_deref().unwrap_or_default()]
@@ -1840,13 +1842,7 @@ impl App {
             r.ui.search_open = false;
             r.ui.search.clear();
             r.ui.search_advance = None;
-            return r.ui.search_origin.take().map(|(selection, offset)| {
-                if r.ui.selection() != selection {
-                    r.ui.select(selection);
-                }
-                r.ui.reveal = false;
-                offset
-            });
+            return r.ui.restore_search_origin();
         }
         if changed || r.ui.search.trim().is_empty() {
             r.ui.search_advance = None;
@@ -2085,9 +2081,15 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
             ui.spacing_mut().item_spacing.x = 8.0;
             let abort = if merging { "Abort Merge".to_owned() } else { format!("Abort {}", sequencer.unwrap_or("Rebase")) };
             if widgets::small(ui, Kind::Danger, &abort).clicked() {
-                let a = if merging { Action::AbortMerge } else { recovery("abort") };
+                let a = if merging {
+                    let Some(merge_head) = v.data.merge_head.clone() else {
+                        later.push(Box::new(|app| app.toast(false, "Git could not verify the merge. Refresh the repository and try again.")));
+                        return;
+                    };
+                    Action::AbortMerge { head: v.data.head_sha.clone(), merge_head }
+                } else { recovery("abort") };
                 let text = match a {
-                    Action::AbortMerge => "Git will try to restore the index and working tree from before the merge. Review Working Changes afterward, especially if the merge started with local edits.",
+                    Action::AbortMerge { .. } => "Git will try to restore the index and working tree from before the merge. Review Working Changes afterward, especially if the merge started with local edits.",
                     Action::AbortRebase => "Git will return the branch to its pre-rebase tip. Edits made during the rebase can be lost. Review Working Changes afterward for any reapplied autostash.",
                     _ => "Git will stop this operation and try to restore its starting state. Conflict resolutions made during the operation can be lost.",
                 };

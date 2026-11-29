@@ -218,7 +218,7 @@ pub enum Action {
     Merge { branch: String, #[serde(default)] into: Option<String>, #[serde(default)] changes: CheckoutChanges },
     /// Rebase the checked-out branch, or `branch` after checking it out, onto `onto`.
     Rebase { onto: String, #[serde(default)] branch: Option<String>, #[serde(default)] changes: CheckoutChanges },
-    AbortMerge,
+    AbortMerge { head: String, merge_head: String },
     Sequencer { operation: String, command: String },
     AbortRebase,
     ContinueRebase,
@@ -1032,7 +1032,7 @@ impl Engine {
         DesktopActionResult::Performed(result)
     }
 
-    fn checkout_worktree(&self, dir: &Path, action: &Action) -> Option<String> {
+    pub fn checkout_worktree(&self, dir: &Path, action: &Action) -> Option<String> {
         let (branch, remote) = match action {
             Action::Checkout { target, branch, .. } => {
                 if !branch && valid_undo_oid(target) { return None; }
@@ -1050,7 +1050,7 @@ impl Engine {
         };
         let worktrees = git::try_worktrees(dir).ok()?;
         let target_branch = format!("refs/heads/{branch}");
-        if !worktrees.iter().any(|w| w.branch == branch) || self.branch_ref(dir) == target_branch {
+        if !worktrees.iter().any(|w| !w.prunable && !w.detached && w.branch == branch) || self.branch_ref(dir) == target_branch {
             return None;
         }
         if let Some(remote) = remote {
@@ -1064,7 +1064,7 @@ impl Engine {
             out.ok.then(|| Path::new(out.stdout.trim()).canonicalize().ok()).flatten()
         };
         let common = common_dir(dir)?;
-        worktrees.into_iter().filter(|w| w.branch == branch).find_map(|worktree| {
+        worktrees.into_iter().filter(|w| !w.prunable && !w.detached && w.branch == branch).find_map(|worktree| {
             let path = Path::new(&worktree.path);
             (path.join(".git").exists() && common_dir(path).as_ref() == Some(&common)
                 && self.branch_ref(path) == target_branch).then_some(worktree.path)
@@ -1099,7 +1099,7 @@ impl Engine {
             _ => {},
         }
         if matches!(&action, Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. } | Action::CherryPick { .. } | Action::CherryPickMany { .. } | Action::InteractiveRebase { .. }) { crate::prefs::begin_orig_cleanup(dir); }
-        if matches!(&action, Action::AbortMerge | Action::AbortRebase) { crate::prefs::cancel_orig_cleanup(dir); }
+        if matches!(&action, Action::AbortMerge { .. } | Action::AbortRebase) { crate::prefs::cancel_orig_cleanup(dir); }
         let deleting_tag = matches!(&action, Action::DeleteRemoteTag { .. });
         match action {
             Action::Stage { paths } => {
@@ -1496,7 +1496,16 @@ impl Engine {
                 }
                 done(out, &format!("Created {name} from stash"))
             }
-            Action::StashDrop { index, .. } => done(self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]), "Deleted stash"),
+            Action::StashDrop { index, .. } => {
+                let unmerged = git::run(dir, &["ls-files", "--unmerged", "-z"]);
+                if !unmerged.ok {
+                    return ActionResult { ok: false, message: unmerged.message() };
+                }
+                if !unmerged.stdout.is_empty() {
+                    return ActionResult { ok: false, message: "Resolve the unmerged files before deleting the stash.".into() };
+                }
+                done(self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]), "Deleted stash")
+            }
             Action::CherryPick { sha, mainline } => self.apply_commit(dir, &sha, mainline, false),
             Action::Revert { sha, mainline } => self.apply_commit(dir, &sha, mainline, true),
             Action::Reset { sha, mode } => {
@@ -1534,7 +1543,16 @@ impl Engine {
                 let result = done(o, &format!("Rebased onto {}", ref_name(&onto)));
                 Self::with_checkout_notice(result, notice)
             }
-            Action::AbortMerge => self.abort_result(dir, self.git(dir, &["merge", "--abort"]), "Merge aborted"),
+            Action::AbortMerge { head, merge_head } => {
+                let git_dir = git::run(dir, &["rev-parse", "--git-dir"]);
+                let current = git::run(dir, &["rev-parse", "HEAD"]);
+                if !git_dir.ok || !current.ok || current.stdout.trim() != head
+                    || git::read_merge_head(&dir.join(git_dir.stdout.trim())).as_deref() != Some(merge_head.as_str())
+                {
+                    return ActionResult { ok: false, message: "The Git operation changed. Review the current state before aborting.".into() };
+                }
+                self.abort_result(dir, self.git(dir, &["merge", "--abort"]), "Merge aborted")
+            }
             Action::Sequencer { operation, command } => {
                 if !["cherry-pick", "revert", "am"].contains(&operation.as_str()) || !["continue", "skip", "abort"].contains(&command.as_str()) {
                     return done(git::GitOut::failed("Unsupported recovery command."), "");
@@ -1718,7 +1736,9 @@ impl Engine {
                     let start = start.unwrap_or_else(|| "HEAD".into());
                     self.git(dir, &["worktree", "add", "-b", branch.trim(), path.trim(), &start])
                 } else {
-                    self.git(dir, &["worktree", "add", path.trim(), branch.trim()])
+                    let branch = branch.trim();
+                    let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+                    self.git(dir, &["worktree", "add", "--", path.trim(), branch])
                 };
                 done(o, &format!("Worktree created at {}", path.trim()))
             }
@@ -1968,7 +1988,7 @@ impl Engine {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record(Some(dir), "Download LFS object", "Download LFS object", &output);
+                self.record(Some(dir), "Git LFS", "Download LFS object", &output);
                 done(output, "LFS object downloaded to the local cache")
             }
             Action::LfsCheckoutObject { file, oid } => {
@@ -1977,7 +1997,7 @@ impl Engine {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record(Some(dir), "Restore LFS file", "Restore LFS file", &output);
+                self.record(Some(dir), "Git LFS", "Restore LFS file", &output);
                 done(output, "Restored the LFS working file")
             }
             Action::LfsPrune { preview } => {

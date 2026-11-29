@@ -97,6 +97,9 @@ impl App {
                 let repository = values.text("repository").trim().to_owned();
                 let branch = values.text("branch").trim().to_owned();
                 let file = values.text("file").trim().to_owned();
+                let dialog = Dialog::new("Share a private patch", Body::Text("Checking the destination and preparing the patch...".into()));
+                let token = dialog.token;
+                app.dialog = Some(dialog);
                 app.spawn(move || {
                     let prepare = || -> Result<_, String> {
                         let dir = std::path::Path::new(&source);
@@ -106,9 +109,14 @@ impl App {
                         Ok((patch, files, destination))
                     };
                     let review = prepare();
-                    Msg::Apply(Box::new(move |app| match review {
-                        Ok((patch, files, destination)) => app.confirm_private_patch(patch, files, destination),
-                        Err(error) => app.toast(false, error),
+                    Msg::Apply(Box::new(move |app| {
+                        if app.dialog.as_ref().is_none_or(|dialog| dialog.token != token) { return; }
+                        app.dialog = None;
+                        if app.repo(tab).is_none_or(|repo| repo.path != source) { return; }
+                        match review {
+                            Ok((patch, files, destination)) => app.confirm_private_patch(patch, files, destination),
+                            Err(error) => app.toast(false, error),
+                        }
                     }))
                 });
             }));
@@ -122,25 +130,38 @@ impl App {
         for file in files {
             summary.push_str(&format!("  {}\n", file.escape_debug()));
         }
-        if let Ok(preview) = std::str::from_utf8(&bytes) {
-            let mut end = preview.len().min(12_000);
-            while !preview.is_char_boundary(end) { end -= 1; }
-            summary.push_str("\nPatch preview\n\n");
-            summary.push_str(&preview[..end]);
-            if end < preview.len() { summary.push_str("\n\nPreview ends here. Local patch export contains the full changes."); }
+        let mut end = bytes.len().min(12_000);
+        let truncated = end < bytes.len();
+        if truncated && let Err(error) = std::str::from_utf8(&bytes[..end]) && error.error_len().is_none() {
+            end = error.valid_up_to();
         }
+        let excerpt = String::from_utf8_lossy(&bytes[..end]);
+        summary.push_str("\nPatch preview\n\n");
+        summary.push_str(&excerpt);
+        if matches!(excerpt, std::borrow::Cow::Owned(_)) {
+            summary.push_str("\n\nInvalid UTF-8 bytes are shown as replacement characters.");
+        }
+        if truncated { summary.push_str("\n\nPreview ends here. Local patch export contains the full changes."); }
         self.dialog = Some(Dialog::new("Review private patch upload", Body::Mono(summary)).width(740.0).resizable_height(620.0)
             .choice("Upload patch", Kind::Primary, move |app, _| {
+                let dialog = Dialog::new("Share a private patch", Body::Text("Uploading the reviewed patch...".into())).cancel_label("Close");
+                let token = dialog.token;
+                app.dialog = Some(dialog);
                 app.spawn(move || {
                     let uploaded = gitcraft_core::hosting_api::upload_private_github_patch(&destination, &bytes);
-                    Msg::Apply(Box::new(move |app| match uploaded {
-                        Ok(link) => {
-                            let copy = link.clone();
-                            app.dialog = Some(Dialog::new("Patch uploaded", Body::Text(link.clone())).cancel_label("Close")
-                                .choice("Copy link", Kind::Default, move |app, _| app.copy(&copy))
-                                .choice("Open on GitHub", Kind::Primary, move |app, _| app.open_url(&link)));
+                    Msg::Apply(Box::new(move |app| {
+                        let owns_dialog = app.dialog.as_ref().is_some_and(|dialog| dialog.token == token);
+                        if owns_dialog { app.dialog = None; }
+                        match uploaded {
+                            Ok(link) if !owns_dialog => app.toast(true, format!("Patch uploaded to {link}")),
+                            Ok(link) => {
+                                let copy = link.clone();
+                                app.dialog = Some(Dialog::new("Patch uploaded", Body::Text(link.clone())).cancel_label("Close")
+                                    .choice("Copy link", Kind::Default, move |app, _| app.copy(&copy))
+                                    .choice("Open on GitHub", Kind::Primary, move |app, _| app.open_url(&link)));
+                            }
+                            Err(error) => app.toast(false, error),
                         }
-                        Err(error) => app.toast(false, error),
                     }))
                 });
             }));

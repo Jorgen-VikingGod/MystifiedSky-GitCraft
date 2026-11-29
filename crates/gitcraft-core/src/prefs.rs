@@ -136,7 +136,8 @@ pub fn versions(gpg_program: &str) -> Versions {
 pub fn config_get(dir: Option<&Path>, scope: &str, keys: &[String]) -> HashMap<String, String> {
     let d = dir.map(|p| p.to_path_buf()).unwrap_or_else(std::env::temp_dir);
     let mut args = vec!["config", "--list", "-z", "--includes"];
-    if !scope.is_empty() { args.push(if scope == "local" { "--local" } else { "--global" }); }
+    let scope_option = match scope { "" => None, "local" => Some("--local"), _ => Some("--global") };
+    args.extend(scope_option);
     let output = git::run(&d, &args);
     let mut values = HashMap::new();
     for record in output.stdout.split('\0') {
@@ -147,11 +148,11 @@ pub fn config_get(dir: Option<&Path>, scope: &str, keys: &[String]) -> HashMap<S
         let lower=key.to_lowercase();
         let mut value=values.get(&lower).cloned().unwrap_or_default();
         if matches!(lower.as_str(), "commit.gpgsign" | "tag.gpgsign" | "tag.forcesignannotated") {
-            let enabled=match value.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" => true,
-                "" | "false" | "no" | "off" => false,
-                _ => value.parse::<i64>().is_ok_and(|number| number != 0),
-            };
+            let mut args = vec!["config", "--type=bool", "--includes"];
+            args.extend(scope_option);
+            args.extend(["--get", &lower]);
+            let result = git::run(&d, &args);
+            let enabled = result.ok && result.stdout.trim() == "true";
             value=enabled.to_string();
         }
         (key.clone(),value)

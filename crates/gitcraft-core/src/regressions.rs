@@ -2009,6 +2009,28 @@ fn reviewed_file_format_writes_exact_bytes_and_rejects_stale_input() {
     assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"\xef\xbb\xbffirst\nsecond\nthird\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn reviewed_format_follows_attributes_and_rejects_a_changed_symlink_target() {
+    use crate::files::{SaveFormat, preview_save_format, save_formatted_token};
+    let fixture = fixture("gitcraft-symlink-format-review-");
+    let dir = fixture.path();
+    let alias = dir.join("alias.txt");
+    for filename in ["first.txt", "second.txt"] {
+        std::fs::write(dir.join(filename), b"same\n").unwrap();
+    }
+    std::os::unix::fs::symlink("first.txt", &alias).unwrap();
+    let format = SaveFormat { utf8_bom: true, line_ending: None };
+    let review = preview_save_format(dir, "alias.txt", "same\n", None, format).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink("second.txt", &alias).unwrap();
+    assert!(save_formatted_token(dir, "alias.txt", "same\n", None, format, Some(&review.output_token))
+        .unwrap_err().contains("destination changed"));
+    assert_eq!(std::fs::read(dir.join("second.txt")).unwrap(), b"same\n");
+    std::fs::write(dir.join(".gitattributes"), "second.txt working-tree-encoding=UTF-16\n").unwrap();
+    assert!(preview_save_format(dir, "alias.txt", "same\n", None, format).unwrap_err().contains("working-tree"));
+}
+
 #[test]
 fn undecodable_editor_previews_keep_original_bytes_until_explicit_conversion() {
     struct Restore(crate::prefs::RuntimeSettings);impl Drop for Restore {fn drop(&mut self){crate::prefs::set_runtime(self.0.clone());}}
@@ -2437,6 +2459,9 @@ fn stash_restore_retries_index_refusal_and_keeps_conflicting_stash() {
         assert_eq!(recovery.stash_sha.as_deref(), Some(saved.as_str()));
         assert_eq!(recovery.paths, ["file.txt"]);
         assert_eq!(recovery.stash_paths, ["file.txt"]);
+        let drop = engine.perform(path, Action::StashDrop { index: 0, expected: Some(saved.clone()) });
+        assert!(!drop.ok && drop.message.contains("unmerged"));
+        assert_eq!(git(&["rev-parse", "refs/stash"]), saved);
         let info = crate::rewrite::conflict_info(dir, "file.txt");
         assert_eq!(info.ours.as_deref(), Some("from main\n"));
         assert_eq!(info.theirs.as_deref(), Some("from stash\n"));
@@ -2503,7 +2528,14 @@ fn abort_merge_reports_what_remains_in_working_changes() {
     run(&["commit", "-qam", "main"]);
     std::fs::write(dir.join("keep.txt"), "untracked\n").unwrap();
     assert!(!git::run(dir, &["merge", "--no-edit", "feature"]).ok);
-    let result = Engine::default().perform(dir.to_str().unwrap(), Action::AbortMerge);
+    let engine = Engine::default();
+    let git_dir = git::run(dir, &["rev-parse", "--git-dir"]);
+    let merge_head = git::read_merge_head(&dir.join(git_dir.stdout.trim())).unwrap();
+    let expected_head = head(dir);
+    let stale = engine.perform(dir.to_str().unwrap(), Action::AbortMerge { head: expected_head.clone(), merge_head: expected_head.clone() });
+    assert!(!stale.ok);
+    assert!(git::status(dir).conflicted);
+    let result = engine.perform(dir.to_str().unwrap(), Action::AbortMerge { head: expected_head, merge_head });
     assert!(result.ok, "{}", result.message);
     assert!(result.message.contains("0 staged and 1 unstaged entries remain"), "{}", result.message);
     assert_eq!(std::fs::read_to_string(dir.join("keep.txt")).unwrap(), "untracked\n");

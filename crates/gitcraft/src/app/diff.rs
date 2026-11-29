@@ -257,19 +257,20 @@ fn lfs_file_details(ui: &mut Ui, tab: u64, target: &DiffTarget, file: &FileVersi
             let oid = &lfs.oid[..12];
             let object = lfs.previous_oid.as_ref().map_or_else(|| format!("Object {oid}"), |old| format!("Object {} → {oid}", &old[..12]));
             ui.add(egui::Label::new(egui::RichText::new(object).monospace().size(11.5).color(c.fg2)).truncate()).tip(&lfs.oid);
-            let message = match (lfs.cached, lfs.matching_worktree_pointer) {
-                (None, _) => "Install or enable Git LFS to recover the stored object.",
-                (Some(false), true) => "The working file contains a pointer. Download the object before restoring it.",
-                (Some(true), true) => "Restore the working file to replace its pointer with the cached contents.",
-                (Some(false), false) => "Download this revision's object to the local cache.",
-                (Some(true), false) => "The object is available in the cache for this revision.",
+            let message = match (lfs.cached, lfs.matching_worktree_pointer, lfs.restore_eligible) {
+                (None, _, _) => "Install or enable Git LFS to recover the stored object.",
+                (Some(false), true, _) => "The working file contains a pointer. Download the object before restoring it.",
+                (Some(true), true, false) => "GitCraft could not verify this pointer against the staged and committed file. Check those versions and any Git LFS extensions.",
+                (Some(true), true, true) => "Restore the working file to replace its pointer with the cached contents.",
+                (Some(false), false, _) => "Download this revision's object to the local cache.",
+                (Some(true), false, _) => "The object is available in the cache for this revision.",
             };
             ui.add(egui::Label::new(egui::RichText::new(message).size(12.0).color(c.fg2)).wrap());
             if lfs.cached == Some(false) && widgets::button(ui, Kind::Primary, Some(Icon::Download), "Download object", 24.0, !busy).clicked() {
                 let action = Action::LfsFetchObject { file: lfs.source_path.clone(), revision: lfs.source_revision.clone(), oid: lfs.oid.clone() };
                 later.push(Box::new(move |app| app.act(tab, action)));
             }
-            if lfs.cached == Some(true) && lfs.matching_worktree_pointer
+            if lfs.restore_eligible
                 && widgets::button(ui, Kind::Primary, None, "Restore working file", 24.0, !busy).clicked()
             {
                 let action = Action::LfsCheckoutObject { file: target.file.clone(), oid: lfs.oid.clone() };
@@ -371,11 +372,11 @@ impl App {
     /// A finished read: it fills the cache entry it was started for, and nothing once that entry
     /// was dropped (the file changed) or replaced by a newer read.
     pub(crate) fn diff_loaded(&mut self, tab: u64, key: String, generation: u64, versions: FileVersions, lines: Option<Vec<DiffLine>>) {
+        let Some(entry) = self.diffs.get_mut(&(tab, key.clone())).filter(|e| e.generation == generation) else { return };
         let images = (versions.old_image.is_some() || versions.new_image.is_some()).then(|| [
             versions.old_image.as_deref().and_then(|url| ImageSide::read(&key, "old", url)),
             versions.new_image.as_deref().and_then(|url| ImageSide::read(&key, "new", url)),
         ]);
-        let Some(entry) = self.diffs.get_mut(&(tab, key)).filter(|e| e.generation == generation) else { return };
         entry.images = images;
         entry.versions = Some(Loaded::Ready(versions));
         entry.lines = lines.map(Loaded::Ready);

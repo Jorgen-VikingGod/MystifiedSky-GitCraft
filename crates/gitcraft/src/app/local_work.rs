@@ -11,7 +11,8 @@ use gitcraft_core::git::{self, WorkStatus};
 pub(super) struct LocalRead {
     at: Instant,
     loading: bool,
-    result: Option<Result<Overview, String>>,
+    overview: Option<Overview>,
+    error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -58,7 +59,10 @@ impl Overview {
         if !remote.ok {
             return Err(remote.message());
         }
-        Ok(Self::new(branch, &status, None, worktrees.len(), !remote.stdout.trim().is_empty()))
+        let git_dir = git::run(dir, &["rev-parse", "--git-dir"]);
+        if !git_dir.ok { return Err(git_dir.message()); }
+        let operation = git::state_note(&dir.join(git_dir.stdout.trim()));
+        Ok(Self::new(branch, &status, operation, worktrees.len(), !remote.stdout.trim().is_empty()))
     }
 }
 
@@ -115,12 +119,22 @@ impl App {
             pending += 1;
         }
         for (tab, path) in requests {
-            self.launchpad.local_reads.entry(tab).or_insert(LocalRead { at: now, loading: true, result: None }).loading = true;
+            self.launchpad.local_reads.entry(tab).or_insert(LocalRead { at: now, loading: true, overview: None, error: None }).loading = true;
             self.spawn(move || {
                 let result = Overview::read(&path);
                 super::Msg::Apply(Box::new(move |app| {
-                    if app.repo(tab).is_some_and(|repo| repo.path == path) {
-                        app.launchpad.local_reads.insert(tab, LocalRead { at: Instant::now(), loading: false, result: Some(result) });
+                    if app.repo(tab).is_some_and(|repo| repo.path == path)
+                        && let Some(read) = app.launchpad.local_reads.get_mut(&tab)
+                    {
+                        read.at = Instant::now();
+                        read.loading = false;
+                        match result {
+                            Ok(overview) => {
+                                read.overview = Some(overview);
+                                read.error = None;
+                            }
+                            Err(error) => read.error = Some(error),
+                        }
                     }
                 }))
             });
@@ -164,12 +178,10 @@ impl App {
                     let mut rows: Vec<_> = self.tabs.iter().filter_map(|tab| {
                         tab.path()?;
                         let repo = self.repo(tab.id)?;
-                        let read = self.launchpad.local_reads.get(&tab.id).and_then(|read| read.result.as_ref());
-                        let overview = match read {
-                            Some(Ok(details)) if repo.view.is_none() || repo.deferred.is_some() => Some(details.clone()),
-                            _ => Overview::from_repo(repo),
-                        };
-                        let error = repo.error.as_deref().or_else(|| read.and_then(|r| r.as_ref().err().map(String::as_str)));
+                        let read = self.launchpad.local_reads.get(&tab.id)
+                            .filter(|_| repo.view.is_none() || repo.deferred.is_some());
+                        let overview = read.and_then(|read| read.overview.clone()).or_else(|| Overview::from_repo(repo));
+                        let error = repo.error.as_deref().or_else(|| read.and_then(|read| read.error.as_deref()));
                         Some((tab, repo, overview, error))
                     }).collect();
                     if !search.is_empty() {
@@ -238,6 +250,10 @@ fn local_repo_card(ui: &mut Ui, tab: &super::Tab, repo: &RepoTab, overview: Opti
                 ui.add(egui::Label::new(RichText::new(path).size(11.5).color(c.fg3)).truncate()).tip(path);
             }
             ui.add_space(5.0);
+            if let Some(error) = error {
+                let status = if overview.is_some() { "Repository unavailable. Showing last known details." } else { "Repository unavailable" };
+                ui.add(egui::Label::new(RichText::new(status).size(12.0).color(BAD)).truncate()).tip(error);
+            }
             if let Some(view) = overview {
                 ui.horizontal_wrapped(|ui| {
                     let changes = if view.staged == 0 && view.unstaged == 0 {
@@ -260,9 +276,7 @@ fn local_repo_card(ui: &mut Ui, tab: &super::Tab, repo: &RepoTab, overview: Opti
                         }
                     }
                 });
-            } else if let Some(error) = error {
-                ui.add(egui::Label::new(RichText::new("Repository unavailable").size(12.0).color(BAD)).truncate()).tip(error);
-            } else {
+            } else if error.is_none() {
                 ui.label(RichText::new("Repository details pending").size(12.0).color(c.fg3));
             }
             ui.add_space(5.0);

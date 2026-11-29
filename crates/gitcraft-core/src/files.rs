@@ -4,6 +4,7 @@
 use crate::git::{self, run, Commit, DiffSource, FileChange, WORKDIR};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// Runs git and returns raw stdout bytes (file contents may not be UTF-8).
@@ -79,6 +80,7 @@ pub struct LfsFilePreview {
     pub object_size: u64,
     pub cached: Option<bool>,
     pub matching_worktree_pointer: bool,
+    pub restore_eligible: bool,
     pub source_revision: String,
     pub source_path: String,
 }
@@ -217,12 +219,16 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
         } else {
             (old_rev.as_deref().unwrap_or("HEAD"), original.as_str())
         };
+        let cached = crate::lfs_preview::cached(dir, pointer);
+        let matching_worktree_pointer = crate::lfs_preview::working_pointer(dir, file).as_ref() == Some(pointer);
         v.lfs = Some(LfsFilePreview {
             oid: pointer.oid.clone(),
             previous_oid: old_pointer.as_ref().filter(|old| old.oid != pointer.oid).map(|old| old.oid.clone()),
             object_size: pointer.size,
-            cached: crate::lfs_preview::cached(dir, pointer),
-            matching_worktree_pointer: crate::lfs_preview::working_pointer(dir, file).as_ref() == Some(pointer),
+            cached,
+            matching_worktree_pointer,
+            restore_eligible: cached == Some(true) && matching_worktree_pointer
+                && crate::lfs_preview::restore_target(dir, file, &pointer.oid).is_ok(),
             source_revision: source_revision.into(),
             source_path: source_path.into(),
         });
@@ -251,7 +257,7 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     v.encoding=new.as_deref().and_then(encoding_rs::Encoding::for_bom).map(|(encoding,_)|encoding).or(enc).unwrap_or(encoding_rs::UTF_8).name().to_owned();
     let utf16 = enc.map(|e| e == encoding_rs::UTF_16LE || e == encoding_rs::UTF_16BE).unwrap_or(false);
     let is_bin = |b: &Option<Vec<u8>>| !utf16 && b.as_ref().map(|x| is_binary(x)).unwrap_or(false);
-    if v.lfs.is_some() || is_bin(&old) || is_bin(&new) {
+    if is_bin(&old) || is_bin(&new) {
         v.binary = true;
         v.editable = false;
         return v;
@@ -582,9 +588,9 @@ pub struct FormatPreview {
 }
 
 pub fn preview_save_format(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat) -> Result<FormatPreview, String> {
-    repo_file(dir, file)?;
-    validate_format(dir, file, format)?;
-    let before = match preview_contents(dir, WORKDIR, file, LARGE_PREVIEW_MAX) {
+    let (destination, destination_file) = format_destination(dir, file)?;
+    validate_format_paths(dir, file, &destination_file, format)?;
+    let before = match preview_contents(dir, WORKDIR, &destination_file, LARGE_PREVIEW_MAX) {
         PreviewBytes::Ready(bytes) => Some(bytes),
         PreviewBytes::Missing => None,
         PreviewBytes::TooLarge(_) => return Err("The file is too large for format preview.".into()),
@@ -610,7 +616,7 @@ pub fn preview_save_format(dir: &Path, file: &str, content: &str, expected: Opti
         output_lines: describe_line_endings(&text),
         original_bytes: before.len(),
         output_bytes: bytes.len(),
-        output_token: content_token(Some(&bytes)),
+        output_token: format_review_token(&destination, &bytes),
     })
 }
 
@@ -655,7 +661,7 @@ fn check_content_token(bytes: Option<&[u8]>, expected: Option<&str>) -> Result<(
     Ok(())
 }
 
-pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat, reviewed: Option<&str>) -> Result<String, String> {
+fn format_destination(dir: &Path, file: &str) -> Result<(std::path::PathBuf, String), String> {
     let root = dir.canonicalize().map_err(|error| error.to_string())?;
     let path = repo_file(&root, file)?;
     let destination = match std::fs::symlink_metadata(&path) {
@@ -678,8 +684,31 @@ pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Opt
     if inside_metadata {
         return Err("The file resolves into the repository's Git metadata and cannot be saved here.".into());
     }
-    let destination_file = destination.strip_prefix(&root).map_err(|error| error.to_string())?.to_string_lossy();
-    let destination_file = if cfg!(windows) { destination_file.replace('\\', "/") } else { destination_file.into_owned() };
+    let destination_file = destination.strip_prefix(&root).map_err(|error| error.to_string())?.to_str()
+        .ok_or("The resolved path is not valid UTF-8 and its attributes cannot be verified.")?;
+    let destination_file = if cfg!(windows) { destination_file.replace('\\', "/") } else { destination_file.to_owned() };
+    Ok((destination, destination_file))
+}
+
+fn validate_format_paths(dir: &Path, file: &str, destination_file: &str, format: SaveFormat) -> Result<(), String> {
+    validate_format(dir, file, format)?;
+    if destination_file != file {
+        validate_format(dir, destination_file, format)?;
+    }
+    Ok(())
+}
+
+fn format_review_token(destination: &Path, bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    let path = destination.as_os_str().as_encoded_bytes();
+    hash.update((path.len() as u64).to_le_bytes());
+    hash.update(path);
+    hash.update(bytes);
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+}
+
+pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Option<&str>, format: SaveFormat, reviewed: Option<&str>) -> Result<String, String> {
+    let (destination, destination_file) = format_destination(dir, file)?;
     let checked_file = if crate::manage::lfs_lockable(dir, &destination_file)? { Some(destination_file.as_str()) }
         else if destination_file != file && crate::manage::lfs_lockable(dir, file)? { Some(file) } else { None };
     if let Some(file) = checked_file {
@@ -688,10 +717,7 @@ pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Opt
             return Err(format!("Lock {file} with Git LFS before editing it."));
         }
     }
-    validate_format(dir, file, format)?;
-    if destination_file != file {
-        validate_format(dir, &destination_file, format)?;
-    }
+    validate_format_paths(dir, file, &destination_file, format)?;
     let before = match std::fs::read(&destination) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -701,8 +727,8 @@ pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Opt
     let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
     let (_, bytes) = save_bytes(content, &before.unwrap_or_default(), configured, format)?;
     let output = content_token(Some(&bytes));
-    if reviewed.is_some_and(|reviewed| reviewed != output) {
-        return Err("The output format changed after preview. Review the file format again before saving.".into());
+    if reviewed.is_some_and(|reviewed| reviewed != format_review_token(&destination, &bytes)) {
+        return Err("The output format or destination changed after preview. Review the file format again before saving.".into());
     }
     replace_file_at(&destination, |file| std::io::Write::write_all(file, &bytes)).map_err(|error| error.to_string())?;
     Ok(output)
@@ -747,7 +773,7 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     replace_file_at(path, |file| std::io::Write::write_all(file, bytes))
 }
 
-fn replace_file_at(destination: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn replace_file_at(destination: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     let parent = destination.parent().ok_or_else(|| std::io::Error::other("File has no parent directory"))?;
     let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     write(pending.as_file_mut())?;
@@ -962,7 +988,10 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
                 if valid_sha(sha) {
                     cur_sha = sha.to_string();
                     cur_line = fin.parse().unwrap_or(0);
-                    current = info.get(sha).cloned().unwrap_or_default();
+                    if it.next().is_some() {
+                        current = info.get(sha).cloned().unwrap_or_default();
+                        current.previous = None;
+                    }
                 }
             }
         }

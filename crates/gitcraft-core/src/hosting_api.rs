@@ -1361,13 +1361,15 @@ pub struct LaunchpadPullRequest {
     can_retarget: bool,
     requested_reviewers: Option<Vec<String>>,
     role: &'static str,
+    roles: Vec<&'static str>,
     labels: Vec<String>,
+    update_snooze: bool,
 }
 
 impl From<PullRequest> for LaunchpadPullRequest {
     fn from(pull_request: PullRequest) -> Self {
         let attention = if pull_request.draft { "draft" } else { "unknown" };
-        Self { pull_request, attention, checks: "unknown", checks_url: None, same_repository: false, can_retarget: false, requested_reviewers: None, role: "", labels: Vec::new() }
+        Self { pull_request, attention, checks: "unknown", checks_url: None, same_repository: false, can_retarget: false, requested_reviewers: None, role: "", roles: Vec::new(), labels: Vec::new(), update_snooze: true }
     }
 }
 
@@ -1456,7 +1458,9 @@ fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
         can_retarget: same_repository && node["viewerCanUpdate"] == true,
         requested_reviewers,
         role,
+        roles: if role.is_empty() { Vec::new() } else { vec![role] },
         labels: Vec::new(),
+        update_snooze: true,
     }
 }
 
@@ -1500,7 +1504,7 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
           nodes(ids: $ids) {
               ... on PullRequest {
                 id
-                number title url isDraft updatedAt headRefName headRefOid baseRefName viewerCanUpdate
+                number title url state isDraft updatedAt headRefName headRefOid baseRefName viewerCanUpdate
                 repository { nameWithOwner }
                 headRepository { nameWithOwner }
                 author { login }
@@ -1531,28 +1535,33 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
             let viewer = data["viewer"]["login"].as_str().unwrap_or("");
             for node in data["nodes"].as_array().into_iter().flatten() {
                 if let Some(id) = node["id"].as_str() {
-                    details.insert(id.to_owned(), github_dashboard_pr(node, viewer));
+                    details.insert(id.to_owned(), match node["state"].as_str() {
+                        Some("CLOSED" | "MERGED") => None,
+                        _ => Some(github_dashboard_pr(node, viewer)),
+                    });
                 }
             }
         }
     }
-    rows.iter().map(|row| {
+    rows.iter().filter_map(|row| {
         let issue = github_issue(row);
-        let mut pr = details.remove(row["node_id"].as_str().unwrap_or_default()).unwrap_or_else(|| {
-            LaunchpadPullRequest::from(PullRequest {
+        let mut pr = match details.remove(row["node_id"].as_str().unwrap_or_default()) {
+            Some(enriched) => enriched?,
+            None => LaunchpadPullRequest::from(PullRequest {
                 number: issue.number, title: issue.title, author: issue.author, repo: issue.repo, state: "open".into(),
                 url: issue.url, updated: issue.updated, draft: row["draft"].as_bool().unwrap_or(false),
                 ..Default::default()
-            })
-        });
+            }),
+        };
         pr.labels = issue.labels;
-        pr
+        Some(pr)
     }).collect()
 }
 
 fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
     let mut pr = LaunchpadPullRequest::from(gitlab_mr(item));
     pr.role = if scope == "created_by_me" { "author" } else { "assignee" };
+    pr.roles.push(pr.role);
     pr.labels = list(&item["labels"]).into_iter().filter_map(|label| label.as_str().map(str::to_owned)).collect();
     let merge = item["detailed_merge_status"].as_str().unwrap_or_default();
     pr.checks = match item["head_pipeline"]["status"].as_str() {
@@ -1650,7 +1659,7 @@ pub fn review_stack_retarget(service: &str, repository: &str, number: u64, targe
     stack_retarget_from_response(service, repository, number, target, &pr, &branch)
 }
 
-pub fn apply_stack_retarget(reviewed: &StackRetarget) -> Result<(), String> {
+pub fn apply_stack_retarget(reviewed: &StackRetarget) -> Result<bool, String> {
     let service = &reviewed.service;
     let repository = &reviewed.repository;
     let number = reviewed.number;
@@ -1658,10 +1667,8 @@ pub fn apply_stack_retarget(reviewed: &StackRetarget) -> Result<(), String> {
         return Err("The source or a base branch changed after review. Review the pull request again.".into());
     }
     let updated = send(service, "PATCH", &format!("/repos/{repository}/pulls/{number}"), json!({ "base": reviewed.requested_base }))?;
-    if updated["base"]["ref"] != reviewed.requested_base {
-        return Err("The hosting service did not confirm the requested base. Refresh the pull request to check its current target.".into());
-    }
-    Ok(())
+    Ok(updated["base"]["ref"] == reviewed.requested_base
+        && updated["base"]["sha"] == reviewed.requested_base_sha)
 }
 
 #[test]
@@ -1734,12 +1741,35 @@ fn launchpad_service(only: &str) -> Launchpad {
         if !connected(id) {
             continue;
         }
+        let mut merge_requests = Vec::new();
         for scope in ["created_by_me", "assigned_to_me"] {
             match get(id, &format!("/merge_requests?state=opened&scope={scope}&per_page=50")) {
-                Ok(v) => out.pull_requests.extend(list(&v).iter().map(|item| gitlab_dashboard_pr(item, scope))),
+                Ok(v) => merge_requests.extend(list(&v).into_iter().map(|item| (item, scope))),
                 Err(e) => out.errors.push(format!("{}: {e}", label(id))),
             }
         }
+        merge_requests.sort_by(|(a, _), (b, _)| b["updated_at"].as_str().cmp(&a["updated_at"].as_str()));
+        let mut pipelines = std::collections::HashMap::new();
+        for (item, _) in &merge_requests {
+            let (Some(project), Some(iid)) = (item["project_id"].as_u64(), item["iid"].as_u64()) else { continue; };
+            if pipelines.len() >= 8 { break; }
+            if !item["head_pipeline"].is_null() { continue; }
+            pipelines.entry((project, iid)).or_insert_with(|| {
+                get(id, &format!("/projects/{project}/merge_requests/{iid}")).map(|value| value["head_pipeline"].clone())
+            });
+        }
+        if pipelines.values().any(Result::is_err) {
+            out.errors.push(format!("{} could not load pipeline details for some merge requests.", label(id)));
+        }
+        out.pull_requests.extend(merge_requests.into_iter().map(|(mut item, scope)| {
+            let lookup = item["project_id"].as_u64().zip(item["iid"].as_u64());
+            if item["head_pipeline"].is_null() {
+                if let Some(Ok(pipeline)) = lookup.and_then(|key| pipelines.get(&key)) {
+                    item["head_pipeline"] = pipeline.clone();
+                }
+            }
+            gitlab_dashboard_pr(&item, scope)
+        }));
         match get(id, "/issues?state=opened&scope=assigned_to_me&per_page=50") {
             Ok(v) => out.issues.extend(list(&v).iter().map(gitlab_issue)),
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
@@ -1767,7 +1797,9 @@ fn launchpad_service(only: &str) -> Launchpad {
                 Ok(v) => out.pull_requests.extend(list(&v["value"]).iter().map(|p| {
                     let mut pr = azure_pr(p, "");
                     pr.url = format!("https://dev.azure.com/{org}/{}/_git/{}/pullrequest/{}", s(&p["repository"]["project"]["name"]), s(&p["repository"]["name"]), pr.number);
-                    pr.into()
+                    let mut row = LaunchpadPullRequest::from(pr);
+                    row.update_snooze = false;
+                    row
                 })),
                 Err(e) => out.errors.push(format!("Azure DevOps: {e}")),
             }
@@ -1787,7 +1819,22 @@ fn launchpad_service(only: &str) -> Launchpad {
         }
     }
     out.pull_requests.sort_by(|a, b| b.pull_request.updated.cmp(&a.pull_request.updated));
-    out.pull_requests.dedup_by(|a, b| a.pull_request.url == b.pull_request.url);
+    let mut by_url = std::collections::HashMap::<String, usize>::new();
+    let mut unique: Vec<LaunchpadPullRequest> = Vec::new();
+    for pr in out.pull_requests {
+        if let Some(index) = by_url.get(&pr.pull_request.url) {
+            let roles = &mut unique[*index].roles;
+            for role in pr.roles {
+                if !roles.contains(&role) { roles.push(role); }
+            }
+        } else {
+            if !pr.pull_request.url.is_empty() {
+                by_url.insert(pr.pull_request.url.clone(), unique.len());
+            }
+            unique.push(pr);
+        }
+    }
+    out.pull_requests = unique;
     out.issues.sort_by(|a, b| b.updated.cmp(&a.updated));
     out
 }

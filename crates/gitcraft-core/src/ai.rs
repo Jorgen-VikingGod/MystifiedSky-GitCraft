@@ -444,7 +444,11 @@ pub fn preview_commit_request(dir: &Path, untracked: &crate::ai_context::Untrack
     } else {
         detailed_commit_prompt(&context)
     };
-    let model = model_override(config, "commit").unwrap_or("Provider default");
+    let model = if ai_cli::Agent::from_provider(&config.provider).is_some() {
+        model_override(config, "commit").unwrap_or("Provider default").to_owned()
+    } else {
+        selected_model(config, "commit")?
+    };
     Ok(format!(
         "Provider · {}\nModel · {model}\n\nInstructions\n{}\n\nFirst request\n{}",
         provider_label(&config.provider), system_with_instructions(config, "commit", COMMIT_SYSTEM), crate::ai_context::redact(&prompt),

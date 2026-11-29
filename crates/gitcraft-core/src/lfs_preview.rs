@@ -68,10 +68,13 @@ fn media_dir(dir: &Path) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-pub(crate) fn cached(dir: &Path, pointer: &Pointer) -> Option<bool> {
-    let store = media_dir(dir)?;
+fn object_path(dir: &Path, pointer: &Pointer) -> Option<PathBuf> {
     let oid = &pointer.oid;
-    Some(std::fs::metadata(store.join(&oid[..2]).join(&oid[2..4]).join(oid))
+    Some(media_dir(dir)?.join(&oid[..2]).join(&oid[2..4]).join(oid))
+}
+
+pub(crate) fn cached(dir: &Path, pointer: &Pointer) -> Option<bool> {
+    Some(std::fs::metadata(object_path(dir, pointer)?)
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() == pointer.size))
 }
 
@@ -96,40 +99,56 @@ pub(crate) fn fetch(dir: &Path, revision: &str, file: &str, oid: &str) -> Result
     }
 }
 
-fn anchored_pattern(file: &str) -> String {
-    let mut pattern = String::from("/");
-    let path = file.trim_end_matches(' ');
-    for ch in path.chars() {
-        if matches!(ch, '*' | '?' | '[' | ']' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    // A bare space at the end would be ignored by the Git LFS pattern parser.
-    for _ in path.len()..file.len() {
-        pattern.push_str("[ ]");
-    }
-    pattern
-}
-
-pub(crate) fn checkout(dir: &Path, file: &str, oid: &str) -> Result<(), String> {
-    let pointer = working_pointer(dir, file).filter(|pointer| pointer.oid == oid)
+pub(crate) fn restore_target(dir: &Path, file: &str, oid: &str) -> Result<Pointer, String> {
+    let bytes = pointer_bytes(dir, git::WORKDIR, file)
         .ok_or("The working copy no longer has this pointer. Existing file content was kept.")?;
+    let pointer = parse(&bytes).filter(|pointer| pointer.oid == oid)
+        .ok_or("The working copy no longer has this pointer. Existing file content was kept.")?;
+    if bytes.split(|byte| *byte == b'\n').any(|line| line.starts_with(b"ext-")) {
+        return Err("This pointer uses a Git LFS extension. Restore it with the repository's Git LFS configuration.".into());
+    }
     let pointer_at = |revision| pointer_bytes(dir, revision, file).and_then(|bytes| parse(&bytes));
     if pointer_at(":").as_ref() != Some(&pointer) || pointer_at("HEAD").as_ref() != Some(&pointer) {
         return Err("The pointer differs from the current commit or staged version. Review the file before restoring it.".into());
     }
-    if cached(dir, &pointer) != Some(true) {
-        return Err("Download the Git LFS object before replacing its working copy pointer.".into());
-    }
-    let output = git::run(dir, &["lfs", "checkout", "--", &anchored_pattern(file)]);
-    if !output.ok {
-        return Err(output.message());
-    }
-    if working_file(dir, file).is_none() || working_pointer(dir, file).is_some() {
-        return Err("Git LFS left the pointer in place. Check the repository's Git LFS tracking rules and try again.".into());
-    }
-    Ok(())
+    Ok(pointer)
+}
+
+pub(crate) fn checkout(dir: &Path, file: &str, oid: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Error, Write};
+
+    let pointer = restore_target(dir, file, oid)?;
+    let destination = working_file(dir, file).ok_or("The working pointer is unavailable.")?;
+    let original = pointer_bytes(dir, git::WORKDIR, file)
+        .filter(|bytes| parse(bytes).as_ref() == Some(&pointer))
+        .ok_or("The working pointer changed. Review the file before restoring it.")?;
+    let cache = object_path(dir, &pointer).ok_or("Git LFS did not report a local cache.")?;
+    let mut object = std::fs::File::open(cache)
+        .map_err(|_| "Download the Git LFS object before replacing its working copy pointer.")?;
+    files::replace_file_at(&destination, |pending| {
+        let mut hash = Sha256::new();
+        let mut remaining = pointer.size;
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            let count = object.read(&mut buffer)?;
+            if count == 0 { break; }
+            remaining = remaining.checked_sub(count as u64)
+                .ok_or_else(|| Error::other("The cached LFS object is larger than the reviewed size."))?;
+            hash.update(&buffer[..count]);
+            pending.write_all(&buffer[..count])?;
+        }
+        if remaining != 0 || hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>() != pointer.oid {
+            return Err(Error::other("The cached LFS object failed verification. The working pointer was kept."));
+        }
+        if working_file(dir, file).as_ref() != Some(&destination)
+            || pointer_bytes(dir, git::WORKDIR, file).as_ref() != Some(&original)
+        {
+            return Err(Error::other("The working pointer changed while reading the cached object."));
+        }
+        restore_target(dir, file, oid).map_err(Error::other)?;
+        Ok(())
+    }).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -180,6 +199,12 @@ mod tests {
 
         assert!(checkout(dir, target, &"0".repeat(64)).is_err());
         assert_eq!(std::fs::read(dir.join(target)).unwrap(), target_bytes);
+        let cached_object = object_path(dir, &pointer).unwrap();
+        let original = std::fs::read(&cached_object).unwrap();
+        std::fs::write(&cached_object, vec![0; original.len()]).unwrap();
+        assert!(checkout(dir, target, &pointer.oid).unwrap_err().contains("failed verification"));
+        assert_eq!(std::fs::read(dir.join(target)).unwrap(), target_bytes);
+        std::fs::write(&cached_object, original).unwrap();
         checkout(dir, target, &pointer.oid).unwrap();
         assert_eq!(std::fs::read(dir.join(target)).unwrap(), b"first\0model");
         assert_eq!(std::fs::read(dir.join(neighbor)).unwrap(), neighbor_bytes);

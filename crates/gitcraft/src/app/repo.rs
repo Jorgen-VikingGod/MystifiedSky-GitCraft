@@ -62,13 +62,22 @@ pub(super) struct HistorySelection {
 }
 
 #[derive(Clone)]
+pub(super) struct GraphSearchOrigin {
+    selection: HistorySelection,
+    comparison: Option<HistorySelection>,
+    working_return: Option<(HistorySelection, Option<HistorySelection>)>,
+    offset: egui::Vec2,
+}
+
+#[derive(Clone)]
 pub(super) struct UpstreamComparison {
     pub local: (String, String),
     pub upstream: (String, String),
     pub remote: Option<String>,
+    pub fetch_note: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct FetchHistory {
     all: FetchAttempt,
     remotes: HashMap<String, FetchAttempt>,
@@ -76,7 +85,7 @@ pub(super) struct FetchHistory {
     recent_failed: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FetchAttempt {
     success: Option<String>,
     failed: Option<String>,
@@ -152,7 +161,7 @@ pub struct TabUi {
     pub search: String,
     pub search_open: bool,
     pub focus_search: bool,
-    pub(super) search_origin: Option<(Selection, egui::Vec2)>,
+    pub(super) search_origin: Option<GraphSearchOrigin>,
     pub(super) search_advance: Option<super::graph::SearchAdvance>,
     pub history_filter: Option<HistoryFilter>,
     pub compare_workdir: Option<String>,
@@ -202,7 +211,8 @@ impl TabUi {
     }
 
     pub(super) fn show_working_changes(&mut self) {
-        let previous = (self.take_history_selection(), self.comparison_return.take());
+        let previous = self.working_return.take()
+            .unwrap_or_else(|| (self.take_history_selection(), self.comparison_return.take()));
         self.select(Selection::Wip);
         self.working_return = Some(previous);
         self.conflict = None;
@@ -283,6 +293,35 @@ impl TabUi {
         self.restore_history_selection(previous);
     }
 
+    pub(super) fn capture_search_origin(&mut self, offset: egui::Vec2) {
+        if self.search_origin.is_some() { return; }
+        let selection = HistorySelection {
+            selection: self.selection.clone(),
+            multi: self.multi.clone(),
+            diff: self.diff.clone(),
+            commit_tree_preview: self.commit_tree_preview.clone(),
+            compare_workdir: self.compare_workdir.clone(),
+            upstream_comparison: self.upstream_comparison.clone(),
+            comparison_order: self.comparison_order.clone(),
+            history: self.history.clone(),
+        };
+        self.search_origin = Some(GraphSearchOrigin {
+            selection,
+            comparison: self.comparison_return.clone(),
+            working_return: self.working_return.clone(),
+            offset,
+        });
+    }
+
+    pub(super) fn restore_search_origin(&mut self) -> Option<egui::Vec2> {
+        let origin = self.search_origin.take()?;
+        self.restore_history_selection(origin.selection);
+        self.comparison_return = origin.comparison;
+        self.working_return = origin.working_return;
+        self.reveal = false;
+        Some(origin.offset)
+    }
+
     fn restore_history_selection(&mut self, previous: HistorySelection) {
         self.selection = previous.selection;
         self.multi = previous.multi;
@@ -330,6 +369,12 @@ fn closing_comparison_restores_its_original_selection() {
     ui.set_graph_selection(Selection::Commit("second".into()), vec!["first".into(), "second".into()]);
     ui.swap_comparison("first", "second", &[]);
     ui.set_graph_selection(Selection::Commit("third".into()), vec!["first".into(), "third".into()]);
+    let offset = egui::vec2(10.0, 20.0);
+    ui.capture_search_origin(offset);
+    ui.select(Selection::Commit("search match".into()));
+    assert_eq!(ui.restore_search_origin(), Some(offset));
+    assert_eq!(ui.multi, ["first", "third"]);
+    ui.show_working_changes();
     ui.show_working_changes();
     ui.return_from_working_changes();
     assert!(ui.close_comparison());
@@ -343,6 +388,7 @@ fn closing_comparison_restores_its_original_selection() {
         local: ("feature".into(), "local-tip".into()),
         upstream: ("origin/feature".into(), "remote-tip".into()),
         remote: Some("origin".into()),
+        fetch_note: "Fetch status before reading comparison".into(),
     });
     assert_eq!(ui.selection(), Selection::Commit("local-tip".into()));
     assert!(ui.close_comparison());
@@ -659,7 +705,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::Pull { .. } | Action::PullBranch { .. } => "Pull",
         Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } => "Push",
         Action::Merge { .. } | Action::MergeSquash { .. } => "Merge",
-        Action::AbortMerge => "Abort merge",
+        Action::AbortMerge { .. } => "Abort merge",
         Action::Rebase { .. } => "Rebase",
         Action::Commit { .. } => "Commit",
         Action::StashPop { .. } => "Pop stash",
@@ -1209,7 +1255,7 @@ impl App {
             r.spinning = None;
             return self.update_busy();
         };
-        if matches!(action, Action::AbortMerge) {
+        if matches!(action, Action::AbortMerge { .. }) {
             // Older versions saved the untouched merge message as a draft. Recognize it
             // even after the app has restarted, using the message before Git removes it.
             r.work.abort_merge_prefill = r.view.as_ref().and_then(|view| view.data.merge_msg.as_deref()).map(|message| {
@@ -1352,7 +1398,7 @@ impl App {
             self.left_saved(tab, super::guard::Editor::Conflict, false);
         }
         if result.ok {
-            if matches!(action, Action::AbortMerge)
+            if matches!(action, Action::AbortMerge { .. })
                 && let Some(r) = self.repo_mut(tab)
                 && let Some(prefill) = r.work.abort_merge_prefill.take()
             {
@@ -1393,6 +1439,10 @@ impl App {
             return false;
         }
         let msg = result.message.as_str();
+        let push_destination_changed = || msg.contains("changed after confirmation") || msg.contains("stale info")
+            || msg.contains("changed while checking the remote")
+            || msg.lines().any(|line| line.contains("[rejected]") && (line.ends_with("(fetch first)") || line.ends_with("(non-fast-forward)")));
+        let push_rejected = || msg.lines().any(|line| line.contains("[remote rejected]"));
         match action {
             Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { into: Some(_), .. } | Action::MergeSquash { into: Some(_), .. } | Action::Rebase { branch: Some(_), .. } if !quiet && self.checkout_changes_dialog(tab, action, msg) => true,
             Action::Push { force: false, .. } if msg == "This repository has no remote to push to. Add one first." => {
@@ -1405,20 +1455,17 @@ impl App {
                 ));
                 true
             }
-            Action::Push { .. } if !quiet && self.active == tab && self.dialog.is_none() => {
+            Action::Push { .. } if !quiet && self.active == tab && self.dialog.is_none()
+                && (push_destination_changed() || push_rejected()) => {
                 use super::dialogs::Then;
                 use super::widgets::Kind;
-                let changed = msg.contains("changed after confirmation") || msg.contains("stale info")
-                    || msg.contains("changed while checking the remote")
-                    || msg.lines().any(|line| line.contains("[rejected]") && (line.ends_with("(fetch first)") || line.ends_with("(non-fast-forward)")));
-                let rejected = msg.lines().any(|line| line.contains("[remote rejected]"));
-                if changed {
+                if push_destination_changed() {
                     self.dialog = Some(Dialog::choice_list(
                         "Update push destination",
                         "The remote or push destination needs a fresh review. Fetch the remotes, check the destination and its latest commits, then retry Push to review the new state. Pull can guide you through temporarily stashing local edits if they block integration.",
                         vec![("Fetch Remotes".into(), Kind::Primary, Then::Act(tab, Action::Fetch))],
                     ));
-                } else if rejected {
+                } else {
                     let mut remote_notes = msg.lines().filter_map(|line| line.trim().strip_prefix("remote: ")).take(6).collect::<Vec<_>>();
                     if let Some(reason) = msg.lines().find(|line| line.contains("[remote rejected]")) {
                         remote_notes.push(reason.trim());
@@ -1430,7 +1477,7 @@ impl App {
                         vec![("Open Terminal".into(), Kind::Default, Then::OpenTerminal(tab))],
                     ));
                 }
-                changed || rejected
+                true
             }
             Action::Pull { .. } if !quiet && msg == "Set an upstream branch before pulling." => {
                 self.prompt_upstream(tab);

@@ -60,7 +60,6 @@ pub struct PrefsData {
     /// The preferences task running, which turns its buttons off.
     /// The tasks running, by name: Find Automatically and Test Connection (and the rest) never share one flag.
     pub busy: Vec<String>,
-    editor_samples: Vec<gitcraft_core::external::EditorSample>,
 }
 
 /// How a field's edit is saved.
@@ -533,7 +532,7 @@ impl App {
                         move || gitcraft_core::external::open_editor_sample(&tool, &path, &args),
                         |app, sample| {
                             app.toast(true, "Sent a temporary sample file to the configured editor.");
-                            app.prefs_data.editor_samples.push(sample);
+                            app.editor_samples.push(sample);
                         });
                 }
                 if widgets::link(ui, "Check again", 12.0).clicked() {
@@ -1070,7 +1069,13 @@ impl App {
                     row(ui, label, &help, None, None, false, |ui| self.text(ui, pui, s(k), "", true));
                 }
                 sub(ui, "Graph");
-                row(ui, "Branch visibility in commit graph", "Smart Branch Visibility shows the checked-out branch, its upstream and the branch it will merge into.", None, None, false, |ui| {
+                let mut visibility_help = "Smart Branch Visibility shows the checked-out branch, its upstream and the branch it will merge into.".to_owned();
+                if let Some(repo) = self.repo(self.active)
+                    && let Some(smart) = super::graph::branch_visibility_override(&self.settings, &repo.path)
+                {
+                    visibility_help.push_str(if smart { " The active graph layout uses Smart Branch Visibility." } else { " The active graph layout shows all branches." });
+                }
+                row(ui, "Default branch visibility", &visibility_help, None, None, false, |ui| {
                     let smart = self.settings.flag("smartBranches", false);
                     let mut chosen = None;
                     let w = ui.available_width();

@@ -57,7 +57,7 @@ pub fn commit_identity(dir: &Path) -> CommitIdentity {
     let author = ident.ok.then(|| {
         ident.stdout.trim_end().rsplitn(3, ' ').nth(2).unwrap_or_default().to_owned()
     }).filter(|author| !author.is_empty());
-    let head = git::run(dir, &["show", "-s", "--format=%an <%ae>", "HEAD"]);
+    let head = git::run(dir, &["show", "-s", "--no-show-signature", "--format=%an <%ae>", "HEAD"]);
     let previous_author = head.ok.then(|| head.stdout.trim().to_owned()).filter(|author| !author.is_empty());
     let config = crate::prefs::config_get(Some(dir), "", &[
         "user.signingkey".into(), "gpg.format".into(), "commit.gpgsign".into(),
