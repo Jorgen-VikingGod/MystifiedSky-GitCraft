@@ -6,8 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
-- Search loaded Launchpad results and switch between all results, pull requests, and issues. Your search stays in place when you refresh.
-- Filter staged and unstaged files by path and see how many match without closing the selected diff.
+- Search loaded Launchpad results and switch between all results, pull requests, and issues. Your search stays in place when you refresh. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
+- Filter staged and unstaged files by path and see how many match without closing the selected diff. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 
 - Branch labels in the commit graph show an icon for open pull requests. Hover a label to see the pull request number and details that fit only in wider labels. The markers refresh after repository and pull request updates. ([#116](https://github.com/MystifiedSky/GitCraft/pull/116))
 - Create a branch from a stash, push or fast-forward a local branch from its menu, and merge, rebase, or reset to a tag. Choose an upstream from remote branches and see what a remote fetch changed. ([#113](https://github.com/MystifiedSky/GitCraft/pull/113))
@@ -75,7 +75,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
-- Preview staged, unstaged, and untracked files before discarding everything. The work form also distinguishes a clean repository from changes that still need staging or an operation Git is finishing.
+- Preview staged, unstaged, and untracked files before discarding everything. The work form also distinguishes a clean repository from changes that still need staging or an operation Git is finishing. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 
 - Narrow the Graph column to give commit messages more room. Commit nodes stay visible and connected to their lanes as the lanes fade under the next column. ([#117](https://github.com/MystifiedSky/GitCraft/pull/117))
 - Branch and tag labels, and their column header, shorten with an ellipsis to fit; a branch icon replaces them when the column is too narrow, and dividers separate the column headers. ([#117](https://github.com/MystifiedSky/GitCraft/pull/117))
@@ -100,7 +100,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
-- Show only the actual line changes in inline and split diffs when Git normalizes CRLF line endings in tracked working files.
+- Show only the actual line changes in inline and split diffs when Git normalizes CRLF line endings in tracked working files. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 
 - Force Push in the Push rejected dialog works again instead of failing with “Review the branch and destination again before forcing a push.” The dialog names the branch and destination it will force push to. ([#115](https://github.com/MystifiedSky/GitCraft/pull/115))
 - Keep branch and tag forms open with their entered values when Git rejects the operation, and flag duplicate tag names before submission. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
