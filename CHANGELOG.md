@@ -78,6 +78,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 ### Changed
 
 - Keep the View Changes button in reach when the commit details pane is narrow.
+- Show the commit summary beside each comparison endpoint and swap the direction of a two-commit diff without closing its selected file.
 
 - Preview staged, unstaged, and untracked files before discarding everything. The work form also distinguishes a clean repository from changes that still need staging or an operation Git is finishing. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 

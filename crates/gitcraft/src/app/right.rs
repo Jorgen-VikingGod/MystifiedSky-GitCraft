@@ -362,6 +362,9 @@ impl App {
             let pos = |x: &str| r.index.get(x).copied().unwrap_or(0);
             let mut pair = r.ui.multi.clone();
             pair.sort_by_key(|x| std::cmp::Reverse(pos(x)));
+            if r.ui.comparison_order.as_ref().is_some_and(|order| order[0] == pair[1] && order[1] == pair[0]) {
+                pair.swap(0, 1);
+            }
             return self.compare_panel(ui, tab, r, &pair[0], &pair[1], later);
         }
         if r.ui.multi.len() > 2 {
@@ -1027,6 +1030,7 @@ impl App {
         let c = p();
         let mut folder = None;
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             ui.horizontal(|ui| {
                 let in_folder = !tree.folder.is_empty();
                 if ui.add_enabled(in_folder, egui::Button::new("Up")).tip("Open the parent folder").clicked() {
@@ -1327,21 +1331,37 @@ impl App {
                 });
             });
         });
-        let short = |x: &str| if x == WORKDIR { "working folder".to_owned() } else { x.chars().take(6).collect() };
         let files = match r.range_files.get(&key) {
             Some(Loaded::Ready(f)) => Some(f.clone()),
             _ => None,
         };
-        ui.horizontal(|ui| {
-            ui.set_height(32.0);
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(short(from)).monospace().size(12.0).color(c.link));
-            ui.label(egui::RichText::new(" → ").size(12.0).color(c.fg2));
-            ui.label(egui::RichText::new(short(to)).monospace().size(12.0).color(c.link));
-            if let Some(f) = &files {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(format!("{} file{} changed", f.len(), if f.len() == 1 { "" } else { "s" })).size(12.0).color(c.fg3));
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (label, sha) in [("From", from), ("To", to)] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([32.0, 19.0], egui::Label::new(egui::RichText::new(label).size(12.0).color(c.fg3)));
+                    if sha == WORKDIR {
+                        ui.label("Working directory");
+                    } else {
+                        let short: String = sha.chars().take(6).collect();
+                        if ui.link(short).tip(format!("Copy {sha}")).clicked() {
+                            let sha = sha.to_owned();
+                            later.push(Box::new(move |app| app.copy(&sha)));
+                        }
+                        if let Some(commit) = r.commit(sha) {
+                            ui.add(egui::Label::new(&commit.summary).truncate()).tip(&commit.summary);
+                        }
+                    }
+                });
             }
+            ui.horizontal(|ui| {
+                if let Some(f) = &files {
+                    if to != WORKDIR && !combined && widgets::small(ui, Kind::Default, "Swap endpoints").clicked() {
+                        r.ui.swap_comparison(from, to, f);
+                    }
+                    ui.label(egui::RichText::new(format!("{} file{} changed", f.len(), if f.len() == 1 { "" } else { "s" })).size(12.0).color(c.fg3));
+                }
+            });
         });
         self.view_switch(ui, later);
         let v = r.view.as_ref().expect("view");
@@ -1544,6 +1564,19 @@ fn m_counter() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn swapping_comparison_keeps_the_renamed_file_selected() {
+        use super::{DiffSource, DiffTarget, FileChange};
+        let mut ui = super::super::repo::TabUi {
+            diff: Some(DiffTarget { source: DiffSource::Range("old".into(), "new".into()), file: "renamed.txt".into(), untracked: false, parent: None }),
+            ..Default::default()
+        };
+        ui.swap_comparison("old", "new", &[FileChange { path: "renamed.txt".into(), original_path: Some("before.txt".into()), status: 'R' }]);
+        assert_eq!(ui.comparison_order, Some(["new".into(), "old".into()]));
+        let diff = ui.diff.unwrap();
+        assert_eq!(diff.file, "before.txt");
+        assert_eq!(diff.source, DiffSource::Range("new".into(), "old".into()));
+    }
     #[test]
     fn discard_summary_distinguishes_unique_files_from_overlapping_changes() {
         let file = |path: &str, status| super::FileChange { path: path.into(), original_path: None, status };
