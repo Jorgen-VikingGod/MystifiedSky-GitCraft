@@ -2277,15 +2277,13 @@ impl App {
         }
     }
 
-    /// Start the Launchpad over. The generation counts these resets (it is not part of the state replaced), so a page
-    /// still on its way from before a reset never lands in the new lists.
+    /// Reload provider data while keeping the current view. Earlier requests are discarded by generation.
     fn reset_launchpad(&mut self) {
-        self.launchpad = Launchpad {
-            search: std::mem::take(&mut self.launchpad.search), scope: self.launchpad.scope,
-            provider: std::mem::take(&mut self.launchpad.provider),
-            role: std::mem::take(&mut self.launchpad.role),
-            workspace: std::mem::take(&mut self.launchpad.workspace), ..Default::default()
-        };
+        self.launchpad.statuses = None;
+        self.launchpad.pages.clear();
+        self.launchpad.checking_connections = false;
+        self.launchpad.workspace_remotes = None;
+        self.launchpad.opening_pr = None;
         self.launchpad_generation += 1;
     }
 
@@ -2387,6 +2385,8 @@ mod review_tests {
         assert_eq!(app.launchpad.view(), LaunchpadView::default());
         app.settings.replace_settings(profile);
         app.launchpad.apply_view(app.named_launchpad_views()[0].view.clone());
+        assert_eq!(app.launchpad.view(), expected);
+        app.reset_launchpad();
         assert_eq!(app.launchpad.view(), expected);
 
         app.manage_launchpad_view(LaunchpadViewAction::Rename("Documentation".into()));
