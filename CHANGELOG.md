@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Save named instructions for each AI feature, preview a commit message’s request locally, and choose whether to review the suggestion before replacing the draft.
+
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
 - Browse the full file tree at a selected commit, expand folders in place, filter visible files, and read files as they existed at that commit. Retry failed folder reads and distinguish unsupported paths and unchanged files. File View, Diff View, Blame, and History share a toolbar. ([#119](https://github.com/MystifiedSky/GitCraft/pull/119))

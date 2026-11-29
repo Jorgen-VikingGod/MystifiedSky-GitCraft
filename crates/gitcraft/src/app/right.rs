@@ -800,9 +800,16 @@ impl App {
                                     commit_now = Some(ui.input(|i| i.modifiers.shift));
                                 }
                                 ui.add_sized([40.0, 30.0], egui::Label::new(egui::RichText::new(left.to_string()).size(14.0).color(if left < 0 { REMOVED } else { c.white(0.6) })));
-                                if Self::ai_button(ui, "Generate a commit message with AI").clicked() {
+                                let ai = Self::ai_button(ui, "Generate a commit message with AI");
+                                if ai.clicked() {
                                     later.push(Box::new(move |app| app.ai_commit_message(tab)));
                                 }
+                                ai.context_menu(|ui| {
+                                    if ui.button("Review AI Context…").clicked() {
+                                        later.push(Box::new(move |app| app.preview_commit_ai_context(tab)));
+                                        ui.close();
+                                    }
+                                });
                             });
                             let rows = description_rows(form_h, default_h, line_h);
                             let dresp = spelling::edit(ui, &mut draft.description, description_id, spelling::Field::Description(rows), language, &mut wu.description_spelling);

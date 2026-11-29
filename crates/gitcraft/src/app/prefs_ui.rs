@@ -265,7 +265,7 @@ impl App {
             Target::Setting(k) if k.contains('.') => {
                 let parts: Vec<&str> = k.split('.').collect();
                 let root = parts[0];
-                let mut v = if root == "ai" { serde_json::to_value(self.ai_config()).unwrap_or_else(|_| json!({})) } else { self.settings.get::<Value>(root).unwrap_or_else(|| json!({})) };
+                let mut v = self.settings.get::<Value>(root).filter(Value::is_object).unwrap_or_else(|| json!({}));
                 {
                     let mut at = &mut v;
                     for part in &parts[1..parts.len() - 1] {
@@ -318,7 +318,7 @@ impl App {
                 });
             }
             Target::Ai(k) => {
-                let mut ai: Value = serde_json::to_value(self.ai_config()).unwrap_or_else(|_| json!({}));
+                let mut ai = self.settings.get::<Value>("ai").filter(Value::is_object).unwrap_or_else(|| json!({}));
                 ai[k] = value;
                 self.settings.set("ai", ai);
             }
@@ -1663,6 +1663,8 @@ impl App {
         });
         sub(ui, "Global Instructions");
         row(ui, "Custom Instructions", "Applied to every AI feature, together with any feature instructions below.", None, None, true, |ui| self.area(ui, pui, a("instructions"), "", 3, false));
+        row(ui, "Review generated commit messages", "Show the suggested message before replacing the commit draft.", None, None, false, |ui| self.toggle(ui, a("reviewCommitMessage"), true));
+        let presets = self.ai_config().instruction_presets;
         for (id, title, help) in AI_FEATURES {
             sub(ui, title);
             row(ui, "Model Override (optional)", &format!("{help} Leave empty to use the Default Model."), None, None, true, |ui| {
@@ -1672,6 +1674,25 @@ impl App {
             row(ui, "Custom Instructions", "", None, None, true, |ui| {
                 let t = Target::Setting(format!("ai.featureInstructions.{id}"));
                 self.area(ui, pui, t, "", 2, false);
+            });
+            row(ui, "Instruction preset", "Adds the selected instructions for this feature.", None, None, true, |ui| {
+                ui.vertical(|ui| {
+                    let t = Target::Setting(format!("ai.activeInstructionPresets.{id}"));
+                    let mut options = vec![("", "No preset")];
+                    if let Some(names) = presets.get(id) {
+                        options.extend(names.keys().map(|name| (name.as_str(), name.as_str())));
+                    }
+                    self.select(ui, t.clone(), &options);
+                    let active = self.pref(&t).as_str().filter(|active| !active.is_empty()).map(str::to_owned);
+                    ui.horizontal_wrapped(|ui| {
+                        if pbutton(ui, "New Preset", Kind::Default, true) {
+                            self.edit_ai_instruction_preset(id, None);
+                        }
+                        if pbutton(ui, "Edit Preset", Kind::Default, active.is_some()) {
+                            self.edit_ai_instruction_preset(id, active);
+                        }
+                    });
+                });
             });
         }
         let _ = c;
