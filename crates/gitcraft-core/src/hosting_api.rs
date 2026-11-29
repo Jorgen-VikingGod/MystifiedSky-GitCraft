@@ -1255,9 +1255,170 @@ pub fn merged_source(r: &RemoteRepo, number: u64, expected: &str) -> Result<Pull
 
 #[derive(Serialize, Default)]
 pub struct Launchpad {
-    pub pull_requests: Vec<PullRequest>,
+    pub pull_requests: Vec<LaunchpadPullRequest>,
     pub issues: Vec<Issue>,
     pub errors: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct LaunchpadPullRequest {
+    #[serde(flatten)]
+    pull_request: PullRequest,
+    attention: &'static str,
+    checks: &'static str,
+    role: &'static str,
+    labels: Vec<String>,
+}
+
+impl From<PullRequest> for LaunchpadPullRequest {
+    fn from(pull_request: PullRequest) -> Self {
+        let attention = if pull_request.draft { "draft" } else { "unknown" };
+        Self { pull_request, attention, checks: "unknown", role: "", labels: Vec::new() }
+    }
+}
+
+fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
+    let author = s(&node["author"]["login"]);
+    let requested = node["reviewRequests"]["nodes"].as_array().is_some_and(|requests| {
+        !viewer.is_empty() && requests.iter().any(|request| {
+            request["requestedReviewer"]["login"].as_str().is_some_and(|login| login.eq_ignore_ascii_case(viewer))
+        })
+    });
+    let role = if !viewer.is_empty() && author.eq_ignore_ascii_case(viewer) {
+        "author"
+    } else if requested {
+        "requested reviewer"
+    } else {
+        ""
+    };
+    let draft = node["isDraft"] == true;
+    let review = node["reviewDecision"].as_str().unwrap_or_default();
+    let merge = node["mergeStateStatus"].as_str().unwrap_or_default();
+    let checks = match node["statusCheckRollup"]["state"].as_str() {
+        Some("SUCCESS") => "passing",
+        Some("FAILURE" | "ERROR") => "failing",
+        Some("PENDING" | "EXPECTED") => "pending",
+        _ => "unknown",
+    };
+    let attention = match (draft, review, merge, checks) {
+        (true, _, _, _) => "draft",
+        (_, "CHANGES_REQUESTED", _, _) => "changes_requested",
+        (_, _, _, "failing" | "pending") => "checks_blocked",
+        (_, "REVIEW_REQUIRED", _, _) => "review_needed",
+        _ if requested => "review_needed",
+        (_, _, "DIRTY" | "BEHIND" | "BLOCKED" | "UNSTABLE", _) => "merge_blocked",
+        (_, _, "CLEAN", "passing") => "ready",
+        _ => "unknown",
+    };
+    LaunchpadPullRequest {
+        pull_request: PullRequest {
+            number: node["number"].as_u64().unwrap_or(0),
+            title: s(&node["title"]),
+            author,
+            source: s(&node["headRefName"]),
+            target: s(&node["baseRefName"]),
+            draft,
+            state: "open".into(),
+            url: s(&node["url"]),
+            updated: s(&node["updatedAt"]),
+            repo: s(&node["repository"]["nameWithOwner"]),
+            ..Default::default()
+        },
+        attention,
+        checks,
+        role,
+        labels: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn github_launchpad_distinguishes_checks_from_readiness() {
+    let mut node = json!({"number": 5, "mergeStateStatus": "CLEAN", "author": {"login":"owner"}});
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "unknown");
+    node["statusCheckRollup"] = json!({"state":"PENDING"});
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "checks_blocked");
+    node["statusCheckRollup"] = json!({"state":"SUCCESS"});
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "ready");
+    node["reviewDecision"] = json!("CHANGES_REQUESTED");
+    assert_eq!(github_dashboard_pr(&node, "owner").attention, "changes_requested");
+    node["reviewDecision"] = json!(null);
+    node["reviewRequests"] = json!({"nodes":[{"requestedReviewer":{"login":"viewer"}}]});
+    let requested = github_dashboard_pr(&node, "viewer");
+    assert_eq!(requested.attention, "review_needed");
+    assert_eq!(requested.role, "requested reviewer");
+}
+
+/// Enrich the current search page in one bounded query. Credentials without GraphQL access
+/// still see all paginated REST results, with unknown review and check status.
+fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
+    const QUERY: &str = r#"
+        query Launchpad($ids: [ID!]!) {
+          viewer { login }
+          nodes(ids: $ids) {
+              ... on PullRequest {
+                id
+                number title url isDraft updatedAt headRefName baseRefName
+                repository { nameWithOwner }
+                author { login }
+                reviewDecision mergeStateStatus statusCheckRollup { state }
+                reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+              }
+          }
+        }
+    "#;
+    let ids: Vec<_> = rows.iter().filter_map(|row| row["node_id"].as_str()).take(50).collect();
+    let mut details = std::collections::HashMap::new();
+    if let Some(auth) = (!ids.is_empty()).then(|| auth(id).ok()).flatten() {
+        let base = api_base(id);
+        let endpoint = format!("{}/graphql", base.strip_suffix("/v3").unwrap_or(&base));
+        if let Ok(response) = http("POST", &endpoint, &auth, Some(json!({"query": QUERY, "variables": {"ids": ids}}))) {
+            let data = &response["data"];
+            let viewer = data["viewer"]["login"].as_str().unwrap_or("");
+            for node in data["nodes"].as_array().into_iter().flatten() {
+                if let Some(id) = node["id"].as_str() {
+                    details.insert(id.to_owned(), github_dashboard_pr(node, viewer));
+                }
+            }
+        }
+    }
+    rows.iter().map(|row| {
+        let issue = github_issue(row);
+        let mut pr = details.remove(row["node_id"].as_str().unwrap_or_default()).unwrap_or_else(|| {
+            LaunchpadPullRequest::from(PullRequest {
+                number: issue.number, title: issue.title, author: issue.author, repo: issue.repo, state: "open".into(),
+                url: issue.url, updated: issue.updated, draft: row["draft"].as_bool().unwrap_or(false),
+                ..Default::default()
+            })
+        });
+        pr.labels = issue.labels;
+        pr
+    }).collect()
+}
+
+fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
+    let mut pr = LaunchpadPullRequest::from(gitlab_mr(item));
+    pr.role = if scope == "created_by_me" { "author" } else { "assignee" };
+    pr.labels = list(&item["labels"]).into_iter().filter_map(|label| label.as_str().map(str::to_owned)).collect();
+    let merge = item["detailed_merge_status"].as_str().unwrap_or_default();
+    pr.checks = match item["head_pipeline"]["status"].as_str() {
+        Some("success") => "passing",
+        Some("failed" | "canceled") => "failing",
+        Some("running" | "pending" | "created" | "preparing") => "pending",
+        _ if merge == "ci_still_running" => "pending",
+        _ => "unknown",
+    };
+    pr.attention = match (pr.pull_request.draft, merge, pr.checks) {
+        (true, _, _) | (_, "draft_status", _) => "draft",
+        (_, "requested_changes", _) => "changes_requested",
+        (_, "ci_still_running" | "ci_must_pass" | "status_checks_must_pass" | "security_policy_pipeline_check", _) => "checks_blocked",
+        (_, _, "failing" | "pending") => "checks_blocked",
+        (_, "not_approved", _) => "review_needed",
+        (_, "conflict" | "merge_request_blocked" | "need_rebase" | "discussions_not_resolved" | "security_policy_violations", _) => "merge_blocked",
+        (_, "mergeable", "passing") => "ready",
+        _ => "unknown",
+    };
+    pr
 }
 
 /// Open pull requests and issues that involve you, across every connected service.
@@ -1284,8 +1445,8 @@ fn parallel_launchpad(ids: &[&str], work: impl Fn(&str) -> Launchpad + Sync) -> 
             }
         });
     }
-    out.pull_requests.sort_by(|a, b| b.updated.cmp(&a.updated));
-    out.pull_requests.dedup_by(|a, b| a.url == b.url);
+    out.pull_requests.sort_by(|a, b| b.pull_request.updated.cmp(&a.pull_request.updated));
+    out.pull_requests.dedup_by(|a, b| a.pull_request.url == b.pull_request.url);
     out.issues.sort_by(|a, b| b.updated.cmp(&a.updated));
     out
 }
@@ -1298,12 +1459,7 @@ fn launchpad_service(only: &str) -> Launchpad {
             continue;
         }
         match get(id, &format!("/search/issues?per_page=50&sort=updated&q={}", q("is:open is:pr involves:@me archived:false"))) {
-            Ok(v) => out.pull_requests.extend(list(&v["items"]).iter().map(|i| {
-                let mut p = PullRequest { number: i["number"].as_u64().unwrap_or(0), title: s(&i["title"]), author: s(&i["user"]["login"]), state: "open".into(), url: s(&i["html_url"]), updated: s(&i["updated_at"]), ..Default::default() };
-                p.repo = github_issue(i).repo;
-                p.draft = i["draft"].as_bool().unwrap_or(false);
-                p
-            })),
+            Ok(v) => out.pull_requests.extend(github_dashboard_prs(id, &list(&v["items"]))),
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
         }
         match get(id, &format!("/search/issues?per_page=50&sort=updated&q={}", q("is:open is:issue assignee:@me archived:false"))) {
@@ -1317,7 +1473,7 @@ fn launchpad_service(only: &str) -> Launchpad {
         }
         for scope in ["created_by_me", "assigned_to_me"] {
             match get(id, &format!("/merge_requests?state=opened&scope={scope}&per_page=50")) {
-                Ok(v) => out.pull_requests.extend(list(&v).iter().map(gitlab_mr)),
+                Ok(v) => out.pull_requests.extend(list(&v).iter().map(|item| gitlab_dashboard_pr(item, scope))),
                 Err(e) => out.errors.push(format!("{}: {e}", label(id))),
             }
         }
@@ -1329,7 +1485,7 @@ fn launchpad_service(only: &str) -> Launchpad {
     if connected("bitbucket") {
         match get("bitbucket", "/user").map(|u| s(&u["uuid"])) {
             Ok(uuid) => match get("bitbucket", &format!("/pullrequests/{}?state=OPEN&pagelen=50", q(&uuid))) {
-                Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(bitbucket_pr)),
+                Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(|value| bitbucket_pr(value).into())),
                 Err(e) => out.errors.push(format!("Bitbucket: {e}")),
             },
             Err(e) => out.errors.push(format!("Bitbucket: {e}")),
@@ -1337,7 +1493,7 @@ fn launchpad_service(only: &str) -> Launchpad {
     }
     if connected("bitbucket-server") {
         match get("bitbucket-server", "/dashboard/pull-requests?state=OPEN&limit=50") {
-            Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(bitbucket_server_pr)),
+            Ok(v) => out.pull_requests.extend(list(&v["values"]).iter().map(|value| bitbucket_server_pr(value).into())),
             Err(e) => out.errors.push(format!("Bitbucket Data Center: {e}")),
         }
     }
@@ -1348,7 +1504,7 @@ fn launchpad_service(only: &str) -> Launchpad {
                 Ok(v) => out.pull_requests.extend(list(&v["value"]).iter().map(|p| {
                     let mut pr = azure_pr(p, "");
                     pr.url = format!("https://dev.azure.com/{org}/{}/_git/{}/pullrequest/{}", s(&p["repository"]["project"]["name"]), s(&p["repository"]["name"]), pr.number);
-                    pr
+                    pr.into()
                 })),
                 Err(e) => out.errors.push(format!("Azure DevOps: {e}")),
             }
@@ -1367,8 +1523,8 @@ fn launchpad_service(only: &str) -> Launchpad {
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
         }
     }
-    out.pull_requests.sort_by(|a, b| b.updated.cmp(&a.updated));
-    out.pull_requests.dedup_by(|a, b| a.url == b.url);
+    out.pull_requests.sort_by(|a, b| b.pull_request.updated.cmp(&a.pull_request.updated));
+    out.pull_requests.dedup_by(|a, b| a.pull_request.url == b.pull_request.url);
     out.issues.sort_by(|a, b| b.updated.cmp(&a.updated));
     out
 }

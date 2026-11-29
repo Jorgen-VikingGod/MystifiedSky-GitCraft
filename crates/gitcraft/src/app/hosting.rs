@@ -10,7 +10,7 @@ use super::icons::{self, Icon};
 use super::repo::{Loaded, RepoTab};
 use super::theme::{BAD, GOOD, p};
 use super::widgets::{self, Kind, REMOVED};
-use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
 use gitcraft_core::git::{self, GitRef, RefKind};
 use gitcraft_core::hosting::{self, RemoteRepo};
@@ -171,8 +171,45 @@ pub enum Sent {
 pub struct Launchpad {
     pub statuses: Option<Loaded<Vec<gitcraft_core::hosting::ServiceStatus>>>,
     pub pages: HashMap<String, List>,
+    checking_connections: bool,
     search: String,
     scope: LaunchpadScope,
+    provider: String,
+    role: String,
+    workspace: String,
+    workspace_remotes: Option<Loaded<Vec<RemoteRepo>>>,
+    opening_pr: Option<u64>,
+}
+
+enum LaunchpadOpen {
+    Accounts,
+    Browser(String),
+    PullRequest { url: String, number: u64 },
+}
+
+fn launchpad_pr_matches(remote: &RemoteRepo, pr: &url::Url, number: u64) -> bool {
+    use hosting::Provider;
+    let Ok(repo) = url::Url::parse(&remote.web) else { return false };
+    if pr.scheme() != "https" || !pr.username().is_empty() || pr.password().is_some() || repo.origin() != pr.origin() {
+        return false;
+    }
+    let (section, case_sensitive) = match remote.provider {
+        Provider::Github => ("pull", false),
+        Provider::Gitlab => ("-/merge_requests", true),
+        Provider::Bitbucket => ("pull-requests", false),
+        Provider::Azure => ("pullrequest", false),
+        _ => return false,
+    };
+    let repo_path = repo.path().trim_end_matches('/');
+    let target = pr.path().trim_end_matches('/');
+    let target = match remote.provider {
+        Provider::Bitbucket => target.strip_suffix("/overview").unwrap_or(target),
+        _ => target,
+    };
+    let suffix = format!("/{section}/{number}");
+    target.strip_suffix(&suffix).is_some_and(|path| {
+        if case_sensitive { path == repo_path } else { path.eq_ignore_ascii_case(repo_path) }
+    })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -184,9 +221,42 @@ enum LaunchpadScope {
 }
 
 fn launchpad_matches(row: &Value, search: &str) -> bool {
-    search.is_empty() || ["title", "repo", "author", "source", "target", "key", "tracker", "number"]
+    search.is_empty() || ["title", "repo", "author", "source", "target", "key", "provider", "role", "number"]
         .iter().any(|key| s(row, key).to_lowercase().contains(search))
+        || row["labels"].as_array().into_iter().flatten().any(|label| label.as_str().is_some_and(|label| label.to_lowercase().contains(search)))
         || format!("#{}", s(row, "number")) == search
+}
+
+const PR_ATTENTION: [(&str, &str); 7] = [
+    ("changes_requested", "Changes requested"),
+    ("review_needed", "Review needed"),
+    ("checks_blocked", "Checks blocked"),
+    ("merge_blocked", "Merge blocked"),
+    ("ready", "Ready"),
+    ("draft", "Drafts"),
+    ("unknown", "Status unavailable"),
+];
+
+fn launchpad_attention(row: &Value) -> &str {
+    row["attention"].as_str().filter(|status| PR_ATTENTION.iter().any(|(id, _)| id == status))
+        .unwrap_or_else(|| if row["draft"] == true { "draft" } else { "unknown" })
+}
+
+fn launchpad_workspace_matches(remotes: &[RemoteRepo], row: &Value, issue: bool) -> bool {
+    let Ok(url) = url::Url::parse(&s(row, "url")) else { return false };
+    remotes.iter().any(|remote| {
+        if s(row, "provider") != remote.service {
+            return false;
+        }
+        if !issue {
+            return launchpad_pr_matches(remote, &url, row["number"].as_u64().unwrap_or(0));
+        }
+        let Ok(repo) = url::Url::parse(&remote.web) else { return false };
+        let path = url.path().trim_end_matches('/');
+        let folder = repo.path().trim_end_matches('/');
+        repo.origin() == url.origin() && path.get(..folder.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(folder))
+            && path.get(folder.len()..).is_some_and(|suffix| suffix.starts_with('/'))
+    })
 }
 
 const LAUNCHPAD_SERVICES: [&str; 10] = ["github", "github-enterprise", "gitlab", "gitlab-self", "bitbucket", "bitbucket-server", "azure", "jira", "jira-server", "trello"];
@@ -1575,23 +1645,34 @@ impl App {
 
     fn launchpad_load(&mut self) {
         if self.launchpad.statuses.is_none() {
-            self.launchpad.statuses = Some(Loaded::Loading);
-            let generation = self.launchpad_generation;
-            self.spawn(move || {
-                let handles: Vec<_> = super::prefs_ui::SERVICES.iter().map(|s| std::thread::spawn(move || gitcraft_core::hosting::status(s.id))).collect();
-                let list: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
-                super::Msg::Apply(Box::new(move |app: &mut App| {
-                    if app.launchpad_generation == generation {
-                        app.launchpad.statuses = Some(Loaded::Ready(list));
-                    }
-                }))
-            });
+            self.launchpad_connections(false);
         }
         for svc in LAUNCHPAD_SERVICES {
             if self.launchpad_connected().iter().any(|c| c == svc) && !self.launchpad.pages.contains_key(svc) {
-                self.want_launchpad(svc, false);
+                self.want_launchpad(svc, false, false);
             }
         }
+    }
+
+    fn launchpad_connections(&mut self, refresh: bool) {
+        if self.launchpad.checking_connections { return }
+        self.launchpad.checking_connections = true;
+        let generation = self.launchpad_generation;
+        self.spawn(move || {
+            let handles: Vec<_> = super::prefs_ui::SERVICES.iter().map(|s| std::thread::spawn(move || hosting::status(s.id))).collect();
+            let list: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                if app.launchpad_generation != generation { return }
+                app.launchpad.statuses = Some(Loaded::Ready(list));
+                app.launchpad.checking_connections = false;
+                if refresh {
+                    let connected = app.launchpad_connected();
+                    for service in LAUNCHPAD_SERVICES.iter().copied().filter(|service| connected.iter().any(|id| id == *service)) {
+                        app.want_launchpad(service, false, true);
+                    }
+                }
+            }))
+        });
     }
 
     fn launchpad_connected(&self) -> Vec<String> {
@@ -1612,13 +1693,16 @@ impl App {
                 continue;
             }
             for page in &l.items {
-                for pr in page["pull_requests"].as_array().cloned().unwrap_or_default() {
+                for mut pr in page["pull_requests"].as_array().cloned().unwrap_or_default() {
                     if !prs.iter().any(|x| x["url"] == pr["url"] && x["number"] == pr["number"] && x["repo"] == pr["repo"]) {
+                        pr["provider"] = k.as_str().into();
                         prs.push(pr);
                     }
                 }
-                for i in page["issues"].as_array().cloned().unwrap_or_default() {
+                for mut i in page["issues"].as_array().cloned().unwrap_or_default() {
                     if !issues.iter().any(|x| issue_identity(x) == issue_identity(&i)) {
+                        i["provider"] = k.as_str().into();
+                        i["role"] = "assignee".into();
                         issues.push(i);
                     }
                 }
@@ -1634,6 +1718,66 @@ impl App {
         (prs, issues, errors)
     }
 
+    fn open_launchpad_pr(&mut self, url: String, number: u64) {
+        let Ok(parsed) = url::Url::parse(&url) else { return };
+        if number == 0 {
+            self.open_url(&url);
+            return;
+        }
+        let dashboard = self.active;
+        let request = super::unique_id();
+        self.launchpad.opening_pr = Some(request);
+        let gitlab = self.gitlab();
+        let paths: Vec<_> = self.tabs.iter().filter_map(|tab| {
+            let repo = self.repo(tab.id)?;
+            repo.view.as_ref().filter(|view| !view.data.remotes.is_empty())?;
+            Some((tab.id, repo.path.clone()))
+        }).collect();
+        self.spawn(move || {
+            let matched = paths.into_iter().find(|(_, path)| {
+                gitcraft_core::session::remote_of(path, &gitlab)
+                    .is_ok_and(|remote| launchpad_pr_matches(&remote, &parsed, number))
+            });
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                if app.launchpad.opening_pr != Some(request) { return }
+                app.launchpad.opening_pr = None;
+                if app.active != dashboard { return }
+                if let Some((id, path)) = matched
+                    && app.repo(id).is_some_and(|repo| repo.path == path)
+                {
+                    app.open_repo(&path);
+                    app.open_pr(id, number);
+                } else {
+                    app.open_url(&url);
+                }
+            }))
+        });
+    }
+
+    fn want_launchpad_workspace(&mut self, workspaces: &[Value]) {
+        let workspace = self.launchpad.workspace.clone();
+        if workspace.is_empty() || self.launchpad.workspace_remotes.is_some() {
+            return;
+        }
+        let Some(record) = workspaces.iter().find(|record| record["id"] == workspace) else {
+            self.launchpad.workspace.clear();
+            return;
+        };
+        let paths: Vec<_> = record["repos"].as_array().into_iter().flatten()
+            .filter_map(|path| path.as_str().map(str::to_owned)).collect();
+        self.launchpad.workspace_remotes = Some(Loaded::Loading);
+        let generation = self.launchpad_generation;
+        let gitlab = self.gitlab();
+        self.spawn(move || {
+            let remotes: Vec<_> = paths.iter().filter_map(|path| gitcraft_core::session::remote_of(path, &gitlab).ok()).collect();
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                if app.launchpad_generation == generation && app.launchpad.workspace == workspace {
+                    app.launchpad.workspace_remotes = Some(Loaded::Ready(remotes));
+                }
+            }))
+        });
+    }
+
     /// The Launchpad: pull requests and issues that involve you, across every connected service.
     pub(crate) fn launchpad(&mut self, ui: &mut Ui) {
         let c = p();
@@ -1643,19 +1787,21 @@ impl App {
             _ => None,
         };
         let connected = self.launchpad_connected();
+        let workspaces: Vec<Value> = self.settings.get("workspaces").unwrap_or_default();
+        self.want_launchpad_workspace(&workspaces);
         let (mut prs, mut issues, errors) = self.launchpad_items();
         let pages: Vec<&List> = self.launchpad.pages.iter().filter(|(k, _)| connected.contains(k)).map(|(_, v)| v).collect();
-        let loading = statuses.is_none() || pages.iter().any(|l| l.loading);
+        let loading = self.launchpad.checking_connections || pages.iter().any(|l| l.loading);
         let has_more = pages.iter().any(|l| l.cursor.is_some());
-        let mut open: Option<String> = None;
+        let mut open = None;
         let mut refresh = false;
         let mut more = false;
         egui::ScrollArea::vertical().id_salt("launchpad").auto_shrink([false, false]).show(ui, |ui| {
-            let w = ui.available_width().min(900.0);
+            let w = (ui.available_width() - 48.0).clamp(0.0, 860.0);
             ui.horizontal(|ui| {
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 ui.vertical(|ui| {
-                    ui.set_width(w - 64.0);
+                    ui.set_width(w);
                     ui.add_space(24.0);
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
@@ -1676,18 +1822,75 @@ impl App {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let search = egui::TextEdit::singleline(&mut self.launchpad.search)
-                            .hint_text("Search title, repository, author or issue number")
+                            .hint_text("Search title, repository, author, label or number")
                             .desired_width((ui.available_width() - 60.0).max(80.0));
                         ui.add(search);
                         if !self.launchpad.search.is_empty() && widgets::link(ui, "Clear", 12.5).clicked() {
                             self.launchpad.search.clear();
                         }
                     });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_id_salt("launchpad_provider")
+                            .selected_text(if self.launchpad.provider.is_empty() { "All providers" } else { hosting::label(&self.launchpad.provider) })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.launchpad.provider, String::new(), "All providers");
+                                for provider in LAUNCHPAD_SERVICES.iter().filter(|provider| connected.iter().any(|id| id == **provider)) {
+                                    ui.selectable_value(&mut self.launchpad.provider, (*provider).into(), hosting::label(provider));
+                                }
+                            });
+                        egui::ComboBox::from_id_salt("launchpad_role")
+                            .selected_text(match self.launchpad.role.as_str() {
+                                "author" => "Authored by me",
+                                "requested reviewer" => "Review requested from me",
+                                "assignee" => "Assigned to me",
+                                _ => "Any role",
+                            }).show_ui(ui, |ui| {
+                                for (value, label) in [("", "Any role"), ("author", "Authored by me"), ("requested reviewer", "Review requested from me"), ("assignee", "Assigned to me")] {
+                                    ui.selectable_value(&mut self.launchpad.role, value.into(), label);
+                                }
+                            });
+                        if !workspaces.is_empty() {
+                            let workspace = workspaces.iter().find(|row| row["id"] == self.launchpad.workspace);
+                            let label = workspace.and_then(|row| row["name"].as_str()).unwrap_or("All workspaces");
+                            let previous = self.launchpad.workspace.clone();
+                            egui::ComboBox::from_id_salt("launchpad_workspace").selected_text(label).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.launchpad.workspace, String::new(), "All workspaces");
+                                for record in &workspaces {
+                                    ui.selectable_value(&mut self.launchpad.workspace, s(record, "id"), s(record, "name"));
+                                }
+                            });
+                            if self.launchpad.workspace != previous {
+                                self.launchpad.workspace_remotes = None;
+                            }
+                        }
+                    });
                     let needle = self.launchpad.search.trim().to_lowercase();
-                    let filtered = !needle.is_empty();
+                    let provider = &self.launchpad.provider;
+                    let role = &self.launchpad.role;
+                    let workspace = match &self.launchpad.workspace_remotes {
+                        Some(Loaded::Ready(remotes)) if !self.launchpad.workspace.is_empty() => Some(remotes.as_slice()),
+                        _ => None,
+                    };
+                    let filtered = !needle.is_empty() || !provider.is_empty() || !role.is_empty() || workspace.is_some();
+                    let count = |prs: usize, issues: usize| match self.launchpad.scope {
+                        LaunchpadScope::All => prs + issues,
+                        LaunchpadScope::PullRequests => prs,
+                        LaunchpadScope::Issues => issues,
+                    };
+                    let loaded_total = count(prs.len(), issues.len());
                     if filtered {
-                        prs.retain(|row| launchpad_matches(row, &needle));
-                        issues.retain(|row| launchpad_matches(row, &needle));
+                        let matches = |row: &Value| launchpad_matches(row, &needle)
+                            && (provider.is_empty() || row["provider"] == provider.as_str())
+                            && (role.is_empty() || row["role"] == role.as_str());
+                        prs.retain(|row| matches(row) && workspace.is_none_or(|remotes| launchpad_workspace_matches(remotes, row, false)));
+                        issues.retain(|row| matches(row) && workspace.is_none_or(|remotes| launchpad_workspace_matches(remotes, row, true)));
+                    }
+                    if !self.launchpad.workspace.is_empty() && workspace.is_none() {
+                        ui.label(egui::RichText::new("Matching workspace repositories…").size(12.0).color(c.fg3));
+                    }
+                    if !connected.is_empty() {
+                        ui.label(egui::RichText::new(format!("{} of {loaded_total} loaded results", count(prs.len(), issues.len()))).size(12.0).color(c.fg3));
                     }
                     let disconnected = statuses.is_some() && connected.is_empty();
                     if disconnected {
@@ -1695,7 +1898,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(egui::RichText::new("Connect a hosting or issue tracking account to see your pull requests and issues here.").size(13.0).color(c.fg2));
                                 if widgets::link(ui, "Open Accounts", 13.0).clicked() {
-                                    open = Some(String::new());
+                                    open = Some(LaunchpadOpen::Accounts);
                                 }
                             });
                         });
@@ -1704,12 +1907,12 @@ impl App {
                     for e in &errors {
                         ui.label(egui::RichText::new(e).size(12.0).color(REMOVED));
                     }
-                    let list = |ui: &mut Ui, title: &str, rows: &[Value], issue: bool, open: &mut Option<String>| {
+                    let list = |ui: &mut Ui, title: &str, rows: &[&Value], issue: bool, open: &mut Option<LaunchpadOpen>| {
                         ui.add_space(12.0);
                         ui.label(egui::RichText::new(format!("{title} ({})", rows.len())).font(super::fonts::semibold(12.0)).color(c.fg2));
                         ui.add_space(4.0);
                         egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.08))).corner_radius(CornerRadius::same(4)).show(ui, |ui| {
-                            ui.set_width(w - 64.0);
+                            ui.set_width(w);
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
                             if rows.is_empty() {
                                 ui.add_space(10.0);
@@ -1721,46 +1924,90 @@ impl App {
                                 ui.add_space(10.0);
                             }
                             for row in rows {
-                                let (r, resp) = ui.allocate_exact_size(vec2(w - 64.0, 34.0), Sense::click());
+                                let compact = w < 592.0;
+                                let (r, resp) = ui.allocate_exact_size(vec2(w, if compact { 46.0 } else { 36.0 }), Sense::click());
                                 if resp.hovered() {
                                     ui.painter().rect_filled(r, CornerRadius::ZERO, c.hoverrow);
                                 }
                                 ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, c.white(0.05)));
-                                let draft = row["draft"].as_bool().unwrap_or(false);
-                                icons::paint(ui, Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 7.0), Vec2::splat(14.0)), if issue { Icon::CircleDot } else { Icon::GitPullRequest }, 14.0, if draft { c.fg3 } else { GOOD });
-                                let repo = widgets::fit(ui, &s(row, "repo"), FontId::proportional(12.0), c.fg3, 160.0);
-                                ui.painter().galley(pos2(r.left() + 34.0, r.center().y - repo.size().y / 2.0), repo, c.fg3);
+                                let tone = match launchpad_attention(row) {
+                                    "checks_blocked" | "changes_requested" | "merge_blocked" => BAD,
+                                    "ready" => GOOD,
+                                    "review_needed" => c.link,
+                                    _ => c.fg3,
+                                };
+                                icons::paint(ui, Rect::from_min_size(pos2(r.left() + 12.0, r.center().y - 7.0), Vec2::splat(14.0)), if issue { Icon::CircleDot } else { Icon::GitPullRequest }, 14.0, if issue { c.link } else { tone });
                                 let key = s(row, "key");
                                 let num = if issue && !key.is_empty() { key } else { format!("#{}", row["number"].as_u64().unwrap_or(0)) };
-                                let ng = ui.painter().layout_no_wrap(num, FontId::proportional(12.0), c.fg3);
-                                let nw = ng.size().x;
-                                ui.painter().galley(pos2(r.left() + 200.0, r.center().y - ng.size().y / 2.0), ng, c.fg3);
                                 let (age, color) = iso_age(&s(row, "updated"));
-                                ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, age, FontId::proportional(12.0), color);
-                                let mut right = r.right() - 52.0;
-                                if !issue {
-                                    let ag = ui.painter().layout_no_wrap(s(row, "author"), FontId::proportional(12.0), c.fg2);
-                                    right -= ag.size().x;
-                                    ui.painter().galley(pos2(right, r.center().y - ag.size().y / 2.0), ag, c.fg2);
-                                    right -= 8.0;
+                                let age = ui.painter().layout_no_wrap(age, FontId::proportional(11.5), color);
+                                let title = s(row, "title");
+                                let meta = format!("{}  {num}", s(row, "repo"));
+                                let left = r.left() + 34.0;
+                                let age_x = r.right() - 12.0 - age.size().x;
+                                let meta_width = if compact { age_x - left - 12.0 } else { 176.0 };
+                                let meta = widgets::fit(ui, &meta, FontId::proportional(11.5), c.fg3, meta_width.max(0.0));
+                                let text_y = if compact { r.top() + 13.0 } else { r.center().y };
+                                let meta_y = if compact { r.bottom() - 13.0 } else { r.center().y };
+                                let mut title_right = age_x - 12.0;
+                                if !compact && !issue {
+                                    let author = widgets::fit(ui, &s(row, "author"), FontId::proportional(11.5), c.fg2, 110.0);
+                                    title_right -= author.size().x;
+                                    ui.painter().galley(pos2(title_right, text_y - author.size().y / 2.0), author, c.fg2);
+                                    title_right -= 12.0;
                                 }
-                                let tg = widgets::fit(ui, &s(row, "title"), FontId::proportional(13.0), c.white(0.9), right - (r.left() + 208.0 + nw));
-                                ui.painter().galley(pos2(r.left() + 208.0 + nw, r.center().y - tg.size().y / 2.0), tg, c.white(0.9));
+                                let title_x = if compact { left } else { left + meta_width + 12.0 };
+                                let tg = widgets::fit(ui, &title, FontId::proportional(13.0), c.white(0.9), (title_right - title_x).max(0.0));
+                                ui.painter().galley(pos2(title_x, text_y - tg.size().y / 2.0), tg, c.white(0.9));
+                                ui.painter().galley(pos2(left, meta_y - meta.size().y / 2.0), meta, c.fg3);
+                                ui.painter().galley(pos2(age_x, meta_y - age.size().y / 2.0), age, color);
+                                let url = s(row, "url");
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
+                                let checks = match row["checks"].as_str() {
+                                    Some("passing") => "Checks passed",
+                                    Some("pending") => "Checks pending",
+                                    Some("failing") => "Checks failed",
+                                    _ => "Checks unavailable",
+                                };
+                                let resp = resp.tip(if issue { title } else { format!("{title}\n{checks}") });
                                 if resp.clicked() {
-                                    *open = Some(s(row, "url"));
+                                    *open = Some(if issue { LaunchpadOpen::Browser(url.clone()) } else {
+                                        LaunchpadOpen::PullRequest { url: url.clone(), number: row["number"].as_u64().unwrap_or(0) }
+                                    });
+                                }
+                                if !issue && !url.is_empty() {
+                                    resp.context_menu(|ui| {
+                                        if ui.button("Open in Browser").clicked() {
+                                            *open = Some(LaunchpadOpen::Browser(url));
+                                            ui.close();
+                                        }
+                                    });
                                 }
                             }
                         });
                     };
                     if !disconnected && self.launchpad.scope != LaunchpadScope::Issues {
-                        list(ui, "PULL REQUESTS", &prs, false, &mut open);
+                        if prs.is_empty() {
+                            list(ui, "Pull requests", &[], false, &mut open);
+                        } else {
+                            for (status, label) in PR_ATTENTION {
+                                let group: Vec<_> = prs.iter().filter(|row| launchpad_attention(row) == status).collect();
+                                if !group.is_empty() {
+                                    list(ui, label, &group, false, &mut open);
+                                }
+                            }
+                        }
                     }
                     if !disconnected && self.launchpad.scope != LaunchpadScope::PullRequests {
-                        list(ui, "ISSUES ASSIGNED TO YOU", &issues, true, &mut open);
+                        let issues: Vec<_> = issues.iter().collect();
+                        list(ui, "Issues assigned to you", &issues, true, &mut open);
                     }
                     if loading {
                         ui.add_space(12.0);
                         ui.label(egui::RichText::new("Loading connected services...").size(13.0).color(c.fg3));
+                    }
+                    if self.launchpad.opening_pr.is_some() {
+                        ui.label(egui::RichText::new("Looking for a matching repository…").size(12.0).color(c.fg3));
                     }
                     if has_more {
                         ui.add_space(12.0);
@@ -1773,17 +2020,22 @@ impl App {
             });
         });
         match open {
-            Some(u) if u.is_empty() => self.open_prefs(Some("integrations")),
-            Some(u) => self.open_url(&u),
+            Some(LaunchpadOpen::Accounts) => self.open_prefs(Some("integrations")),
+            Some(LaunchpadOpen::Browser(url)) => {
+                self.launchpad.opening_pr = None;
+                self.open_url(&url);
+            }
+            Some(LaunchpadOpen::PullRequest { url, number }) => self.open_launchpad_pr(url, number),
             None => {}
         }
+        self.want_launchpad_workspace(&workspaces);
         if refresh {
-            self.reset_launchpad();
+            self.launchpad_connections(true);
         }
         if more {
             for svc in LAUNCHPAD_SERVICES {
                 if self.launchpad.pages.get(svc).is_some_and(|l| l.cursor.is_some() && !l.loading) {
-                    self.want_launchpad(svc, true);
+                    self.want_launchpad(svc, true, false);
                 }
             }
         }
@@ -1792,14 +2044,19 @@ impl App {
     /// Start the Launchpad over. The generation counts these resets (it is not part of the state replaced), so a page
     /// still on its way from before a reset never lands in the new lists.
     fn reset_launchpad(&mut self) {
-        self.launchpad = Launchpad { search: std::mem::take(&mut self.launchpad.search), scope: self.launchpad.scope, ..Default::default() };
+        self.launchpad = Launchpad {
+            search: std::mem::take(&mut self.launchpad.search), scope: self.launchpad.scope,
+            provider: std::mem::take(&mut self.launchpad.provider),
+            role: std::mem::take(&mut self.launchpad.role),
+            workspace: std::mem::take(&mut self.launchpad.workspace), ..Default::default()
+        };
         self.launchpad_generation += 1;
     }
 
-    fn want_launchpad(&mut self, service: &'static str, more: bool) {
+    fn want_launchpad(&mut self, service: &'static str, more: bool, refresh: bool) {
         let generation = self.launchpad_generation;
         let list = self.launchpad.pages.entry(service.to_owned()).or_default();
-        if list.loading || (list.started && !more) {
+        if list.loading || (list.started && !more && !refresh) {
             return;
         }
         list.loading = true;
@@ -1814,7 +2071,13 @@ impl App {
                 let list = app.launchpad.pages.entry(service.to_owned()).or_default();
                 list.loading = false;
                 match r {
+                    Ok(page) if refresh && !page.items.errors.is_empty() => {
+                        list.error = Some(page.items.errors.join("\n"));
+                    }
                     Ok(page) => {
+                        if refresh {
+                            list.items.clear();
+                        }
                         list.items.push(serde_json::to_value(page.items).unwrap_or_default());
                         list.cursor = page.cursor;
                         list.error = None;
@@ -1862,12 +2125,26 @@ mod review_tests {
 
     #[test]
     fn launchpad_search_matches_loaded_metadata() {
-        let row = serde_json::json!({"title": "Fix desktop layout", "repo": "owner/GitCraft", "author": "Contributor", "number": 117, "source": "graph/columns"});
-        for query in ["layout", "owner/gitcraft", "contrib", "#117", "graph/"] {
+        let row = serde_json::json!({"title": "Fix desktop layout", "repo": "owner/GitCraft", "author": "Contributor", "number": 117, "source": "graph/columns", "labels": ["UI polish"]});
+        for query in ["layout", "owner/gitcraft", "contrib", "#117", "graph/", "ui polish"] {
             assert!(launchpad_matches(&row, query));
         }
         assert!(!launchpad_matches(&row, "#11"));
         assert!(!launchpad_matches(&row, "unrelated"));
+    }
+
+    #[test]
+    fn launchpad_routes_only_a_matching_native_repository() {
+        let repo = hosting::parse_remote("git@github.com:Example/Main.git", "").unwrap();
+        let matches = |address| launchpad_pr_matches(&repo, &url::Url::parse(address).unwrap(), 31);
+        assert!(matches("https://github.com/example/main/pull/31"));
+        assert!(!matches("https://other.example/example/main/pull/31"));
+        assert!(!matches("https://github.com/fork/main/pull/31"));
+        assert!(!matches("https://github.com/example/main/pull/30"));
+        let row = serde_json::json!({"url":"https://github.com/example/main/issues/12", "provider":"github"});
+        assert!(launchpad_workspace_matches(&[repo.clone()], &row, true));
+        let external = serde_json::json!({"url":"https://github.com/example/main-next/issues/12", "provider":"github"});
+        assert!(!launchpad_workspace_matches(&[repo], &external, true));
     }
 
     #[test]
@@ -1899,6 +2176,36 @@ mod review_tests {
         app.reset_launchpad();
         assert_eq!(app.launchpad.search, "graph");
         assert!(app.launchpad.scope == LaunchpadScope::Issues);
+    }
+
+    #[test]
+    fn headless_launchpad_separates_ready_and_unknown_checks() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        app.launchpad.statuses = Some(Loaded::Ready(vec![hosting::ServiceStatus {
+            id: "github".into(), label: "GitHub".into(), host: "github.com".into(),
+            connected: true, account: None, error: None,
+        }]));
+        app.launchpad.pages.insert("github".into(), List {
+            items: vec![serde_json::json!({
+                "pull_requests": [
+                    {"title":"Needs a review","repo":"demo/app","number":4,"attention":"review_needed"},
+                    {"title":"Verified","repo":"demo/app","number":5,"attention":"ready","checks":"passing"},
+                    {"title":"Status not provided","repo":"demo/app","number":6,"attention":"unknown"},
+                ]
+            })],
+            started: true, ..Default::default()
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.launchpad(ui));
+        output.textures_delta.clear();
+        let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect();
+        for label in ["Review needed (1)", "Ready (1)", "Status unavailable (1)"] {
+            assert!(labels.contains(&label), "missing {label}");
+        }
     }
 
     #[test]
