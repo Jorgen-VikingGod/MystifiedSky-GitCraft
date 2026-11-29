@@ -36,6 +36,11 @@ fn node_center(x: f32, left: f32, right: f32) -> f32 {
     x.clamp(low, high)
 }
 
+/// Only the center of this row's commit lane moves. Through-lanes keep their positions.
+fn lane_junction(lane: u16, commit_lane: u16, x: f32, left: f32, right: f32) -> f32 {
+    if lane == commit_lane { node_center(x, left, right) } else { x }
+}
+
 fn commit_row_target(ui: &Ui, rect: Rect, id: egui::Id, summary: &str, selected: bool) -> egui::Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, summary));
@@ -447,7 +452,7 @@ impl App {
 
         // ---- Header row (and the bars under it) ----
         let pane_w = ui.available_width();
-        let lay = layout(&cols, &widths, v.graph.width + lanes.extra(), pane_w - 12.0);
+        let lay = layout(&cols, &widths, v.graph.width.saturating_add(lanes.extra()), pane_w - 12.0);
         let scroll_id = ui.scope_id().with(("graph_scroll", tab));
         let scroll_x = ui.data(|d| d.get_temp::<f32>(scroll_id.with("x"))).unwrap_or(0.0);
         let (head_rect, _) = ui.allocate_exact_size(vec2(pane_w, HEADER), Sense::hover());
@@ -1095,9 +1100,16 @@ impl App {
                         let (y, stroke) = (rect.center().y, Stroke::new(2.0, color.gamma_multiply(fade)));
                         // A gap where the connector crosses the working changes' dashed line.
                         if lanes.crosses_wip(gr.col as usize, i) {
-                            let wip_x = rect.left() + lanes_x(lanes.wip_lane, lay.refs);
-                            clip.line_segment([pos2(end_x, y), pos2(wip_x - LANE / 4.0, y)], stroke);
-                            clip.line_segment([pos2(wip_x + LANE / 4.0, y), pos2(node_x - NODE / 2.0, y)], stroke);
+                            let wip_x = node_center(rect.left() + lanes_x(lanes.wip_lane, lay.refs), graph_left, graph_left + lay.graph);
+                            let end = node_x - NODE / 2.0;
+                            let gap_left = (wip_x - LANE / 4.0).min(end);
+                            let gap_right = wip_x + LANE / 4.0;
+                            if end_x < gap_left {
+                                clip.line_segment([pos2(end_x, y), pos2(gap_left, y)], stroke);
+                            }
+                            if end_x.max(gap_right) < end {
+                                clip.line_segment([pos2(end_x.max(gap_right), y), pos2(end, y)], stroke);
+                            }
                         } else {
                             clip.line_segment([pos2(end_x, y), pos2(node_x - NODE / 2.0, y)], stroke);
                         }
@@ -1218,7 +1230,9 @@ impl App {
                     };
                     // Lanes enter the row where the row above drew them and leave where this
                     // row does (they differ at the end of the working changes' lane).
-                    let (top, here) = (|l: u16| lx(lanes.top(l as usize, i)), |l: u16| lx(lanes.row(l as usize, i)));
+                    let top = |l: u16| lx(lanes.top(l as usize, i));
+                    let bottom = |l: u16| lx(lanes.row(l as usize, i));
+                    let here = |l: u16| lane_junction(l, row.col, bottom(l), graph_left, graph_right);
                     for [a, b] in &row.up_runs {
                         for lane in *a..=*b {
                             let stroke = Stroke::new(2.0, lane_color(lane as usize));
@@ -1232,7 +1246,13 @@ impl App {
                     }
                     for [a, b] in &row.down_runs {
                         for lane in *a..=*b {
-                            line(&[pos2(here(lane), yc), pos2(here(lane), y1)], Stroke::new(2.0, lane_color(lane as usize)), dashed_at(i, lane, false));
+                            let stroke = Stroke::new(2.0, lane_color(lane as usize));
+                            if here(lane) == bottom(lane) {
+                                line(&[pos2(here(lane), yc), pos2(bottom(lane), y1)], stroke, dashed_at(i, lane, false));
+                            } else {
+                                curve(&mut pts, pos2(here(lane), yc), pos2(bottom(lane), y1), true);
+                                line(&pts, stroke, dashed_at(i, lane, false));
+                            }
                         }
                     }
                     for s in &row.up {
@@ -1240,7 +1260,7 @@ impl App {
                         line(&pts, Stroke::new(2.0, lane_color(s.color as usize)), dashed_at(i, s.from, true));
                     }
                     for s in &row.down {
-                        curve(&mut pts, pos2(here(s.from), yc), pos2(here(s.to), y1), true);
+                        curve(&mut pts, pos2(here(s.from), yc), pos2(bottom(s.to), y1), true);
                         line(&pts, Stroke::new(2.0, lane_color(s.color as usize)), dashed_at(i, s.from, false));
                     }
                 }
@@ -1800,7 +1820,7 @@ mod tests {
     fn a_wide_graph_still_leaves_room_for_messages() {
         let lay = layout(&Columns::default(), &HashMap::new(), 187, 900.0);
         assert!(lay.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
-        assert!(lay.graph <= 360.0);
+        assert_eq!(lay.graph, 360.0);
     }
 
     #[test]
@@ -1808,6 +1828,14 @@ mod tests {
         assert_eq!(node_center(500.0, 100.0, 134.0), 121.0);
         assert_eq!(node_center(110.0, 100.0, 134.0), 113.0);
         assert_eq!(node_center(120.0, 100.0, 200.0), 120.0);
+    }
+
+    #[test]
+    fn clamped_nodes_keep_their_lane_junction_without_moving_through_lanes() {
+        let pinned = lane_junction(12, 12, 500.0, 100.0, 134.0);
+        assert_eq!(pinned, node_center(500.0, 100.0, 134.0));
+        assert_eq!(lane_junction(12, 11, 500.0, 100.0, 134.0), 500.0);
+        assert_eq!(lane_junction(1, 1, 128.0, 100.0, 200.0), 128.0);
     }
 
     #[test]
