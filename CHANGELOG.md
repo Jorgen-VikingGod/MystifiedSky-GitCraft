@@ -21,6 +21,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Repository Management can scan a folder, group linked worktrees, and show the repositories it found before adding your selection to Favorites.
 - Import a local editor workspace into GitCraft. The preview resolves relative folders and identifies missing, non-Git, and duplicate entries before saving your chosen repositories.
 - Choose which files to stash from the working changes panel, and see what will be included before making a commit.
+- Hide and reorder sections in the repository sidebar. Restore the default layout or let active conflicts and hosting errors bring back their sections.
+
 - Focus the Local, Remote, or Worktrees sidebar section in its own scrolling list and restore the previous layout when finished.
 
 - See the target and time of a conflict prediction in the sidebar, and open a read-only comparison of each affected file at the two checked revisions.

@@ -863,7 +863,7 @@ impl App {
         });
     }
 
-    pub(crate) fn hosted_sections(&self, ui: &mut Ui, tab: u64, r: &RepoTab, open: &mut HashMap<String, bool>, filter: &str, later: &mut Vec<Later>) {
+    pub(crate) fn hosted_section(&self, show_issues: bool, ui: &mut Ui, tab: u64, r: &RepoTab, open: &mut HashMap<String, bool>, filter: &str, later: &mut Vec<Later>) {
         let c = p();
         let h = self.hosted.get(&tab);
         if h.and_then(|h| h.remote.as_ref()).is_none() {
@@ -902,115 +902,118 @@ impl App {
                 super::left::section_note(ui, e);
             }
         };
-        let title = if provider == "gitlab" { "MERGE REQUESTS" } else { "PULL REQUESTS" };
-        let mut action = |ui: &mut Ui| {
-            if let Some(b) = head.clone() {
-                later.push(Box::new(move |app| app.start_pull_request(tab, &b)));
+        if !show_issues {
+            let title = if provider == "gitlab" { "MERGE REQUESTS" } else { "PULL REQUESTS" };
+            let mut action = |ui: &mut Ui| {
+                if let Some(b) = head.clone() {
+                    later.push(Box::new(move |app| app.start_pull_request(tab, &b)));
+                }
+                let _ = ui;
+            };
+            let pr_action = (on && head.is_some()).then_some((Icon::Plus, "Start a pull request"));
+            let (clicked, _) = super::left::section_head(ui, title, Icon::GitPullRequest, Some(prs.items.len()), is_open("prs", open), pr_action, &mut action);
+            if clicked {
+                let now = is_open("prs", open);
+                open.insert("prs".into(), !now);
             }
-            let _ = ui;
-        };
-        let pr_action = (on && head.is_some()).then_some((Icon::Plus, "Start a pull request"));
-        let (clicked, _) = super::left::section_head(ui, title, Icon::GitPullRequest, Some(prs.items.len()), is_open("prs", open), pr_action, &mut action);
-        if clicked {
-            let now = is_open("prs", open);
-            open.insert("prs".into(), !now);
-        }
-        if is_open("prs", open) {
-            if on && !prs.started {
-                later.push(Box::new(move |app| app.want_prs(tab, false)));
-            }
-            if on {
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    let current = h.map(|h| h.filter.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "open".into());
-                    let options = [("open", "Open"), ("closed", "Closed"), ("merged", "Merged"), ("mine", "Created by me"), ("reviewRequested", "Review requested")];
-                    let shown = options.iter().find(|(v, _)| *v == current).map_or("Open", |(_, l)| *l);
-                    let mut chosen = None;
-                    egui::ComboBox::from_id_salt(("pr_filter", tab)).selected_text(shown).width(ui.available_width() - 24.0).show_ui(ui, |ui| {
-                        for (v, l) in options {
-                            if ui.selectable_label(v == current, l).clicked() {
-                                chosen = Some(v.to_owned());
+            if is_open("prs", open) {
+                if on && !prs.started {
+                    later.push(Box::new(move |app| app.want_prs(tab, false)));
+                }
+                if on {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let current = h.map(|h| h.filter.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "open".into());
+                        let options = [("open", "Open"), ("closed", "Closed"), ("merged", "Merged"), ("mine", "Created by me"), ("reviewRequested", "Review requested")];
+                        let shown = options.iter().find(|(v, _)| *v == current).map_or("Open", |(_, l)| *l);
+                        let mut chosen = None;
+                        egui::ComboBox::from_id_salt(("pr_filter", tab)).selected_text(shown).width(ui.available_width() - 24.0).show_ui(ui, |ui| {
+                            for (v, l) in options {
+                                if ui.selectable_label(v == current, l).clicked() {
+                                    chosen = Some(v.to_owned());
+                                }
                             }
+                        });
+                        if let Some(f) = chosen {
+                            later.push(Box::new(move |app| {
+                                let h = app.hosted_mut(tab);
+                                h.filter = f;
+                                h.prs = List::default();
+                                app.want_prs(tab, false);
+                            }));
                         }
                     });
-                    if let Some(f) = chosen {
-                        later.push(Box::new(move |app| {
-                            let h = app.hosted_mut(tab);
-                            h.filter = f;
-                            h.prs = List::default();
-                            app.want_prs(tab, false);
-                        }));
-                    }
-                });
-                ui.add_space(4.0);
-            }
-            note(ui, prs);
-            for pr in prs.items.iter().filter(|pr| matches(format!("{} #{} {} {} {}", s(pr, "title"), pr["number"].as_u64().unwrap_or(0), s(pr, "author"), s(pr, "source"), s(pr, "target")))) {
-                let number = pr["number"].as_u64().unwrap_or(0);
-                let draft = pr["draft"].as_bool().unwrap_or(false);
-                let label = s(pr, "title");
-                let resp = super::left::section_row(ui, 1, Icon::GitPullRequest, &label, Some(&format!("#{number}")), Some(if draft { c.fg3 } else { GOOD })).tip(format!("{} → {}\nby {}", s(pr, "source"), s(pr, "target"), s(pr, "author")));
-                if resp.clicked() {
-                    later.push(Box::new(move |app| app.open_pr(tab, number)));
+                    ui.add_space(4.0);
                 }
-                let url = s(pr, "url");
-                let sl = service_label;
-                ctxmenu::attach(&resp, later, || vec![item("View pull request", move |app| app.open_pr(tab, number)), item(format!("View on {sl}"), move |app| app.open_url(&url))]);
-            }
-            if prs.cursor.is_some() {
-                ui.horizontal(|ui| {
-                    ui.add_space(30.0);
-                    if widgets::link(ui, if prs.loading { "Loading more…" } else { "Load more pull requests" }, 12.0).clicked() {
-                        later.push(Box::new(move |app| app.want_prs(tab, true)));
+                note(ui, prs);
+                for pr in prs.items.iter().filter(|pr| matches(format!("{} #{} {} {} {}", s(pr, "title"), pr["number"].as_u64().unwrap_or(0), s(pr, "author"), s(pr, "source"), s(pr, "target")))) {
+                    let number = pr["number"].as_u64().unwrap_or(0);
+                    let draft = pr["draft"].as_bool().unwrap_or(false);
+                    let label = s(pr, "title");
+                    let resp = super::left::section_row(ui, 1, Icon::GitPullRequest, &label, Some(&format!("#{number}")), Some(if draft { c.fg3 } else { GOOD })).tip(format!("{} → {}\nby {}", s(pr, "source"), s(pr, "target"), s(pr, "author")));
+                    if resp.clicked() {
+                        later.push(Box::new(move |app| app.open_pr(tab, number)));
                     }
-                });
-            }
-            if on && prs.started && !prs.loading && prs.error.is_none() && prs.items.is_empty() {
-                super::left::section_note(ui, if prs.cursor.is_some() { "No matching pull requests on the loaded pages." } else { "No matching pull requests." });
-            }
-        }
-        let (clicked, _) = super::left::section_head(ui, "ISSUES", Icon::CircleDot, Some(issues.items.len()), is_open("issues", open), None, &mut |_| {});
-        if clicked {
-            let now = is_open("issues", open);
-            open.insert("issues".into(), !now);
-        }
-        if is_open("issues", open) {
-            if on && !issues.started {
-                later.push(Box::new(move |app| app.want_issues(tab, false)));
-            }
-            note(ui, issues);
-            for i in issues.items.iter().filter(|i| matches(format!("{} #{} {} {}", s(i, "title"), i["number"].as_u64().unwrap_or(0), s(i, "key"), i["labels"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default()))) {
-                let key = s(i, "key");
-                let label = if key.is_empty() { format!("#{}", i["number"].as_u64().unwrap_or(0)) } else { key };
-                let resp = super::left::section_row(ui, 1, Icon::CircleDot, &s(i, "title"), Some(&label), Some(GOOD)).tip(i["labels"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default());
-                let id = issue_identity(i);
-                if resp.clicked() {
-                    let id = id.clone();
-                    later.push(Box::new(move |app| app.open_issue(tab, &id)));
+                    let url = s(pr, "url");
+                    let sl = service_label;
+                    ctxmenu::attach(&resp, later, || vec![item("View pull request", move |app| app.open_pr(tab, number)), item(format!("View on {sl}"), move |app| app.open_url(&url))]);
                 }
-                let (url, issue) = (s(i, "url"), i.clone());
-                let sl = service_label;
-                ctxmenu::attach(&resp, later, || {
-                    let id2 = id.clone();
-                    let (number, title) = (if s(&issue, "key").is_empty() { issue["number"].as_u64().unwrap_or(0).to_string() } else { s(&issue, "key") }, s(&issue, "title"));
-                    vec![
-                        item("View issue", move |app| app.open_issue(tab, &id2)),
-                        item("Start an Agent Session", move |app| app.start_agent_for_issue(tab, &number, &title)),
-                        item("Create branch for this issue", move |app| app.branch_from_issue(tab, &issue)),
-                        item(format!("View issue in {sl}"), move |app| app.open_url(&url)),
-                    ]
-                });
+                if prs.cursor.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        if widgets::link(ui, if prs.loading { "Loading more…" } else { "Load more pull requests" }, 12.0).clicked() {
+                            later.push(Box::new(move |app| app.want_prs(tab, true)));
+                        }
+                    });
+                }
+                if on && prs.started && !prs.loading && prs.error.is_none() && prs.items.is_empty() {
+                    super::left::section_note(ui, if prs.cursor.is_some() { "No matching pull requests on the loaded pages." } else { "No matching pull requests." });
+                }
             }
-            if issues.cursor.is_some() {
-                ui.horizontal(|ui| {
-                    ui.add_space(30.0);
-                    if widgets::link(ui, if issues.loading { "Loading more…" } else { "Load more issues" }, 12.0).clicked() {
-                        later.push(Box::new(move |app| app.want_issues(tab, true)));
+        } else {
+            let (clicked, _) = super::left::section_head(ui, "ISSUES", Icon::CircleDot, Some(issues.items.len()), is_open("issues", open), None, &mut |_| {});
+            if clicked {
+                let now = is_open("issues", open);
+                open.insert("issues".into(), !now);
+            }
+            if is_open("issues", open) {
+                if on && !issues.started {
+                    later.push(Box::new(move |app| app.want_issues(tab, false)));
+                }
+                note(ui, issues);
+                for i in issues.items.iter().filter(|i| matches(format!("{} #{} {} {}", s(i, "title"), i["number"].as_u64().unwrap_or(0), s(i, "key"), i["labels"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default()))) {
+                    let key = s(i, "key");
+                    let label = if key.is_empty() { format!("#{}", i["number"].as_u64().unwrap_or(0)) } else { key };
+                    let resp = super::left::section_row(ui, 1, Icon::CircleDot, &s(i, "title"), Some(&label), Some(GOOD)).tip(i["labels"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+                    let id = issue_identity(i);
+                    if resp.clicked() {
+                        let id = id.clone();
+                        later.push(Box::new(move |app| app.open_issue(tab, &id)));
                     }
-                });
-            }
-            if on && issues.started && !issues.loading && issues.error.is_none() && issues.items.is_empty() {
-                super::left::section_note(ui, "No open issues.");
+                    let (url, issue) = (s(i, "url"), i.clone());
+                    let sl = service_label;
+                    ctxmenu::attach(&resp, later, || {
+                        let id2 = id.clone();
+                        let (number, title) = (if s(&issue, "key").is_empty() { issue["number"].as_u64().unwrap_or(0).to_string() } else { s(&issue, "key") }, s(&issue, "title"));
+                        vec![
+                            item("View issue", move |app| app.open_issue(tab, &id2)),
+                            item("Start an Agent Session", move |app| app.start_agent_for_issue(tab, &number, &title)),
+                            item("Create branch for this issue", move |app| app.branch_from_issue(tab, &issue)),
+                            item(format!("View issue in {sl}"), move |app| app.open_url(&url)),
+                        ]
+                    });
+                }
+                if issues.cursor.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        if widgets::link(ui, if issues.loading { "Loading more…" } else { "Load more issues" }, 12.0).clicked() {
+                            later.push(Box::new(move |app| app.want_issues(tab, true)));
+                        }
+                    });
+                }
+                if on && issues.started && !issues.loading && issues.error.is_none() && issues.items.is_empty() {
+                    super::left::section_note(ui, "No open issues.");
+                }
             }
         }
     }
