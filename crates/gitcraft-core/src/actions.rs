@@ -1626,19 +1626,25 @@ impl Engine {
                     }
                     name = new_name.trim().to_string();
                 }
-                let o = self.git(dir, &["remote", "set-url", &name, url.trim()]);
-                if !o.ok {
-                    return done(o, "");
+                let url = url.trim();
+                let push_url = push_url.trim();
+                if crate::manage::configured_remote_url(dir, &name, false) != url {
+                    let o = self.git(dir, &["remote", "set-url", "--", &name, url]);
+                    if !o.ok {
+                        return done(o, "");
+                    }
                 }
-                if push_url.trim().is_empty() || push_url.trim() == url.trim() {
+                if crate::manage::configured_remote_url(dir, &name, true) == push_url {
+                    return ActionResult { ok: true, message: "Remote updated".into() };
+                }
+                if push_url.is_empty() {
                     let clear = self.git(dir, &["config", "--local", "--unset-all", &format!("remote.{name}.pushurl")]);
                     // git config exits 5 when the optional key does not exist.
                     if !clear.ok && git::run(dir, &["config", "--get-all", &format!("remote.{name}.pushurl")]).ok {
                         return done(clear, "");
                     }
-                }
-                if !push_url.trim().is_empty() && push_url.trim() != url.trim() {
-                    return done(self.git(dir, &["remote", "set-url", "--push", &name, push_url.trim()]), "Remote updated");
+                } else {
+                    return done(self.git(dir, &["remote", "set-url", "--push", "--", &name, push_url]), "Remote updated");
                 }
                 ActionResult { ok: true, message: "Remote updated".into() }
             }
@@ -3461,6 +3467,33 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+
+    #[test]
+    fn editing_a_remote_preserves_url_rewrites_and_secondary_push_destinations() {
+        let example = tempfile::tempdir().unwrap();
+        let dir = example.path();
+        let repo = dir.to_str().unwrap();
+        let run = |args: &[&str]| assert!(git::run(dir, args).ok, "{args:?}");
+        run(&["init", "-b", "main"]);
+        run(&["config", "url.https://fetch.example/.insteadOf", "team:"]);
+        run(&["config", "url.ssh://push.example/.pushInsteadOf", "team:"]);
+        run(&["remote", "add", "origin", "team:project"]);
+        let destination = crate::manage::remote_destinations(dir, "origin");
+        assert_eq!(destination.fetch.unwrap(), "https://fetch.example/project");
+        assert_eq!(destination.push.unwrap(), ["ssh://push.example/project"]);
+        let edit = |push: &str| Engine::default().perform(repo, Action::RemoteEdit {
+            name: "origin".into(), new_name: "origin".into(), url: "team:project".into(), push_url: push.into(),
+        });
+        assert!(edit("").ok);
+        assert_eq!(crate::manage::configured_remote_url(dir, "origin", false), "team:project");
+        assert_eq!(crate::manage::remote_destinations(dir, "origin").push.unwrap(), ["ssh://push.example/project"]);
+        assert!(edit("ssh://mirror-one.example/project").ok);
+        run(&["config", "--add", "remote.origin.pushurl", "ssh://mirror-two.example/project"]);
+        assert!(edit("ssh://mirror-one.example/project").ok);
+        assert_eq!(crate::manage::remote_destinations(dir, "origin").push.unwrap(), [
+            "ssh://mirror-one.example/project", "ssh://mirror-two.example/project",
+        ]);
+    }
 
     #[test]
     fn remotes_worktrees_submodules_cleanup_and_gitflow() {

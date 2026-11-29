@@ -12,6 +12,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Search Preferences by task, such as auto-fetch, signing, or checkout. Results link to the relevant application, profile, Git, or repository section and preserve pending edits.
 - Merge commit details let you compare with any parent. Switching parents updates the changed-file list and keeps the current file open.
 - Applying a patch now previews affected files, patch hunks, and any direct apply errors. GitCraft checks that the patch still matches the preview before applying.
+- Remote details show the effective fetch and push destinations and the local branches that track the remote. Editing the remote keeps unchanged URL aliases and additional push destinations.
 
 - Search stacked branch and tag labels on a commit, choose a ref with the keyboard, and confirm it before checking out. ([#121](https://github.com/MystifiedSky/GitCraft/pull/121))
 
