@@ -69,14 +69,14 @@ impl Stash {
     pub fn source_branch(&self) -> Option<&str> { self.origin_and_message().0 }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
     pub original_path: Option<String>,
     pub status: char, // M, A, D, R, ?, U
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkStatus {
     pub unstaged: Vec<FileChange>,
     pub staged: Vec<FileChange>,

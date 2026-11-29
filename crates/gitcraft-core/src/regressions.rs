@@ -285,6 +285,33 @@ fn normalized_worktree_diff_keeps_raw_bytes_and_stages_selected_lines() {
     std::fs::write(dir.join(".gitattributes"), "file.txt text eol=lf\n").unwrap();
     assert!(crate::files::versions(dir, &git::DiffSource::Unstaged, "file.txt", None, false).normalize_worktree_crlf);
 }
+
+#[test]
+fn reviewed_discard_refuses_an_unreviewed_path_and_still_supports_undo() {
+    let folder = fixture("gitcraft-reviewed-discard-");
+    let dir = folder.path();
+    let repo = dir.to_str().unwrap();
+    let tracked = dir.join("file.txt");
+    let untracked = dir.join("new.txt");
+    std::fs::write(&tracked, "edited\n").unwrap();
+    let reviewed = || Action::DiscardReviewed {
+        head: head(dir), branch: "refs/heads/main".into(), status: git::try_status(dir).unwrap(),
+    };
+    let stale = reviewed();
+    std::fs::write(&untracked, "new\n").unwrap();
+    let engine = Engine::default();
+    let result = engine.perform(repo, stale);
+    assert!(!result.ok);
+    assert!(result.message.contains("no longer match"));
+    assert_eq!(std::fs::read_to_string(&tracked).unwrap(), "edited\n");
+    assert_eq!(std::fs::read_to_string(&untracked).unwrap(), "new\n");
+    let result = engine.perform(repo, reviewed());
+    assert!(result.ok, "{}", result.message);
+    assert!(!untracked.exists());
+    assert!(engine.perform(repo, Action::Undo).ok);
+    assert_eq!(std::fs::read_to_string(&tracked).unwrap(), "edited\n");
+    assert_eq!(std::fs::read_to_string(&untracked).unwrap(), "new\n");
+}
 fn head(path: &Path) -> String { git::run(path, &["rev-parse", "HEAD"]).stdout.trim().to_owned() }
 
 #[test]

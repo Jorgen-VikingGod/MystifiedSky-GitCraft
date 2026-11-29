@@ -167,6 +167,7 @@ pub enum Action {
     Discard { paths: Vec<String> },
     DeleteWorkingFile { file: String },
     DiscardAll,
+    DiscardReviewed { head: String, branch: String, status: git::WorkStatus },
     RestoreDiscard { reference: String },
     Commit {
         summary: String,
@@ -1021,6 +1022,16 @@ impl Engine {
                 }
             }
             Action::DiscardAll => self.discard(repo, dir, None),
+            Action::DiscardReviewed { head, branch, status } => {
+                let current = match git::try_status(dir) {
+                    Ok(current) => current,
+                    Err(error) => return done(git::GitOut::failed(&error), ""),
+                };
+                if current != status || current.conflicted || self.rev(dir, "HEAD") != head || self.branch_ref(dir) != branch {
+                    return done(git::GitOut::failed("The working changes no longer match this preview. Review them again before discarding."), "");
+                }
+                self.discard(repo, dir, None)
+            }
             Action::RestoreDiscard { reference } => done(crate::discard_backups::restore(dir, &reference), "Restored discarded changes"),
             Action::Commit { summary, description, amend, stage_all, skip_hooks, strip_comments, sign_off } => {
                 let unmerged=self.git(dir, &["ls-files", "--unmerged", "-z"]);

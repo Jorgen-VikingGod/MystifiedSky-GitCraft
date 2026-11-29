@@ -416,11 +416,14 @@ impl App {
     }
 
     pub(super) fn confirm_discard_all(&mut self, tab: u64) {
-        let Some(status) = self.repo(tab).and_then(|r| r.view.as_ref()).map(|v| &v.data.status) else { return };
+        let Some(view) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
+        let status = &view.data.status;
         if status.conflicted {
             self.toast(false, "Resolve the conflicts or abort the operation before discarding changes.");
         } else if !status.staged.is_empty() || !status.unstaged.is_empty() {
-            self.confirm_act(tab, "Discard all changes?", &discard_summary(status), "Discard All", Action::DiscardAll);
+            let head = if matches!(view.data.head_sha.len(), 40 | 64) { view.data.head_sha.clone() } else { String::new() };
+            let branch = view.data.head_branch.as_ref().map_or_else(String::new, |name| format!("refs/heads/{name}"));
+            self.confirm_act(tab, "Discard all changes?", &discard_summary(status), "Discard All", Action::DiscardReviewed { head, branch, status: status.clone() });
         }
     }
 

@@ -1576,10 +1576,15 @@ impl App {
     fn launchpad_load(&mut self) {
         if self.launchpad.statuses.is_none() {
             self.launchpad.statuses = Some(Loaded::Loading);
-            self.spawn(|| {
+            let generation = self.launchpad_generation;
+            self.spawn(move || {
                 let handles: Vec<_> = super::prefs_ui::SERVICES.iter().map(|s| std::thread::spawn(move || gitcraft_core::hosting::status(s.id))).collect();
                 let list: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
-                super::Msg::Apply(Box::new(move |app: &mut App| app.launchpad.statuses = Some(Loaded::Ready(list))))
+                super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if app.launchpad_generation == generation {
+                        app.launchpad.statuses = Some(Loaded::Ready(list));
+                    }
+                }))
             });
         }
         for svc in LAUNCHPAD_SERVICES {
