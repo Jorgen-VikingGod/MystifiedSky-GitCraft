@@ -6,6 +6,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Group Launchpad pull requests by requested reviewer or team. Combine that view with a repository or workspace filter.
+
 - Launchpad links parent and dependent pull requests that share a verified branch in the same repository. Review the current and proposed base commits before changing a supported pull request's base.
 
 - Pin Launchpad items or snooze them for a set time or until the provider reports a newer update. Pin and snooze choices stay in your profile.
