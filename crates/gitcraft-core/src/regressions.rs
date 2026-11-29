@@ -595,6 +595,10 @@ fn discard_with_a_locked_file_preserves_changes_and_retries() {
     let status = || git::run(dir, &["status", "--porcelain=v1"]).stdout;
     let before = status();
     let engine = Engine::default();
+    let preview = engine.review_discard_locks(dir).unwrap_err();
+    assert!(preview.contains("running.exe") && preview.contains("in use"), "{preview}");
+    assert!(git::run(dir, &["stash", "list"]).stdout.is_empty());
+    assert_eq!(status(), before);
     let result = engine.perform(&repo, Action::DiscardAll);
     assert!(!result.ok);
     assert!(git::run(dir, &["stash", "list"]).stdout.is_empty(), "a rejected discard must leave no stash");
@@ -603,6 +607,7 @@ fn discard_with_a_locked_file_preserves_changes_and_retries() {
     assert!(engine.undo_info(&repo).undo.is_none());
 
     drop(lock);
+    assert!(engine.review_discard_locks(dir).is_ok());
     let result = engine.perform(&repo, Action::DiscardAll);
     assert!(result.ok, "{}", result.message);
     assert!(status().is_empty());
