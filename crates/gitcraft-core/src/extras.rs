@@ -643,10 +643,13 @@ mod tests {
         assert!(failed.direct_error.as_deref().unwrap().contains("notes.txt"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "after\n");
         fs::write(&file, "before\n").unwrap();
+        // Establish the clean index stat entry before checking that the preview leaves it alone.
+        let refreshed = run(&["update-index", "--refresh"]);
+        assert!(refreshed.ok, "{}", refreshed.message());
         let index_path = repo.join(".git/index");
         let index = fs::read(&index_path).unwrap();
         let preview = preview_patch_file(&repo, &patch).unwrap();
-        assert!(!preview.mailbox && preview.direct_error.is_none());
+        assert!(!preview.mailbox && preview.direct_error.is_none(), "{:?}", preview.direct_error);
         assert_eq!(fs::read(index_path).unwrap(), index);
         assert!(preview.summary.contains("notes.txt"));
         assert!(preview.excerpt.contains("@@ -1 +1 @@"));
