@@ -2051,6 +2051,30 @@ mod tests {
     }
 
     #[test]
+    fn desktop_graph_reserves_visible_columns_at_4k_and_scaled_narrow_widths() {
+        let columns = Columns { author: true, date: true, sha: true, changes: true, ..Columns::default() };
+        let metadata = HashMap::from([("author".into(), 750.0), ("date".into(), 800.0)]);
+        let mut wide_graph = metadata.clone();
+        wide_graph.insert("graph".into(), 1600.0);
+        let message_min = m::MESSAGE_ZONE_MIN_WIDTH as f32;
+        let ref_min = m::REF_ZONE_MIN_WIDTH as f32;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            // 4K physical width with the repository and details panels taking 560 logical points.
+            let desktop = 3840.0 / scale - 560.0;
+            for width in [desktop, 680.0 / scale] {
+                for saved in [&metadata, &wide_graph] {
+                    let geometry = layout(&columns, saved, 187, width);
+                    let visible_message = (width - geometry.refs - geometry.graph).min(geometry.msg);
+                    assert!(geometry.refs >= ref_min, "{scale}× at {width} pt");
+                    assert!(visible_message >= message_min, "{scale}× at {width} pt: visible message {visible_message}");
+                    assert_eq!(geometry.extras[0].1, 750.0);
+                    assert_eq!(geometry.extras[1].1, 800.0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn branch_tracking_text_distinguishes_missing_upstreams_and_divergence() {
         let mut branch = GitRef {
             name: "main".into(), full: "refs/heads/main".into(), sha: "fixture".into(),
