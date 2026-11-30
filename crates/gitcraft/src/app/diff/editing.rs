@@ -497,14 +497,18 @@ fn line_edit(
 }
 
 fn comment_marker(file: &str) -> Option<&'static str> {
-    let ext = file.rsplit('.').next()?.to_ascii_lowercase();
-    match ext.as_str() {
+    let name = file.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map_or(name.as_str(), |(_, ext)| ext);
+    match ext {
         "rs" | "c" | "h" | "cpp" | "cc" | "cs" | "dart" | "go" | "java" | "js" | "jsx" | "kt"
-        | "swift" | "ts" | "tsx" => Some("//"),
+        | "kts" | "mjs" | "cjs" | "mts" | "cts" | "scss" | "sass" | "less" | "styl" | "swift"
+        | "ts" | "tsx" | "zig" | "proto" => Some("//"),
         "py" | "rb" | "sh" | "bash" | "zsh" | "yaml" | "yml" | "toml" | "ps1" | "dockerfile"
-        | "makefile" => Some("#"),
+        | "makefile" | "cmake" | "nix" | "ex" | "exs" | "tf" | "tfvars" | "hcl" | "graphql"
+        | "gql" => Some("#"),
         "lua" | "sql" | "hs" => Some("--"),
         "ini" => Some(";"),
+        _ if name == "cmakelists.txt" || name.starts_with("dockerfile.") || name.starts_with(".env") => Some("#"),
         _ => None,
     }
 }
@@ -1181,4 +1185,31 @@ fn headless_editor_moves_duplicates_and_deletes_lines_with_crlf() {
             .0,
         moved
     );
+}
+
+#[cfg(test)]
+#[test]
+fn comment_markers_cover_common_formats() {
+    for (file, marker) in [
+        ("a.rs", Some("//")),
+        ("a.tsx", Some("//")),
+        ("a.jsx", Some("//")),
+        ("a.mjs", Some("//")),
+        ("a.scss", Some("//")),
+        ("a.zig", Some("//")),
+        ("a.toml", Some("#")),
+        ("a.nix", Some("#")),
+        ("a.tf", Some("#")),
+        ("a.graphql", Some("#")),
+        ("Dockerfile", Some("#")),
+        ("DOCKERFILE", Some("#")),
+        ("Dockerfile.dev", Some("#")),
+        ("CMakeLists.txt", Some("#")),
+        (".env.local", Some("#")),
+        ("a.sql", Some("--")),
+        ("a.ini", Some(";")),
+        ("a.txt", None),
+    ] {
+        assert_eq!(comment_marker(file), marker, "{file}");
+    }
 }

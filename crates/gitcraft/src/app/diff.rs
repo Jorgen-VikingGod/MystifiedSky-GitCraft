@@ -1016,13 +1016,16 @@ impl App {
         let actions = (can_stage || can_unstage || matches!(target.source, DiffSource::Commit(_))) && !ignore_ws;
         let hunk_hl = cache.and_then(|c| c.hunk_hl.as_ref()).filter(|h| h.0 == dark).map(|h| &h.1);
         if hunk_hl.is_none() && cache.is_some_and(|c| c.highlighting != Some(dark)) && highlight::syntax_for(&target.file).is_some() {
+            // Seed multiline state from the text before each hunk, within the preview limit.
+            let seed = |text: Option<&str>| text.filter(|t| t.len() <= VIRTUAL_PREVIEW_THRESHOLD).unwrap_or("").to_owned();
+            let (old_seed, new_seed) = (seed(v.old.as_deref()), seed(v.new.as_deref()));
             let (l, f, k) = (lines.clone(), target.file.clone(), key.clone());
             later.push(Box::new(move |app| {
                 let Some(e) = app.diffs.get_mut(&(tab, k.clone())) else { return };
                 e.highlighting = Some(dark);
                 let generation = e.generation;
                 app.spawn(move || {
-                    let hl = hunk_highlights(&f, &l, dark);
+                    let hl = hunk_highlights(&f, &l, &old_seed, &new_seed, dark);
                     super::Msg::Apply(Box::new(move |app: &mut App| {
                         if let Some(e) = app.diffs.get_mut(&(tab, k)).filter(|e| e.generation == generation && e.highlighting == Some(dark)) {
                             e.hunk_hl = Some((dark, hl));
@@ -1298,17 +1301,47 @@ fn partial_patch_uses_the_side_whose_lines_did_not_move() {
     assert_eq!(nearest_patch_hunk(&remaining, &DiffSource::Unstaged, unstaged), Some(1));
 }
 
-/// Colours for the hunk view: old and new lines each carry their own state through a hunk.
-fn hunk_highlights(file: &str, lines: &[DiffLine], dark: bool) -> HashMap<(usize, usize), Runs> {
+#[cfg(test)]
+#[test]
+fn hunk_highlights_seed_multiline_comments() {
+    let line = |kind: DiffLineKind, old_no: Option<usize>, new_no: Option<usize>, text: &str| DiffLine { kind, old_no, new_no, text: text.into() };
+    let old = "/* start\nstill open\ncloses here */\nlet a = 1;\n";
+    let new = "/* start\nstill open\ncloses here */\nlet a = 2;\n";
+    let lines = vec![
+        line(DiffLineKind::Hunk, None, None, "@@ -3,2 +3,2 @@"),
+        line(DiffLineKind::Context, Some(3), Some(3), "closes here */"),
+        line(DiffLineKind::Removed, Some(4), None, "let a = 1;"),
+        line(DiffLineKind::Added, None, Some(4), "let a = 2;"),
+    ];
+    let hl = hunk_highlights("a.rs", &lines, old, new, true);
+    let comment = Color32::from_rgb(0x6a, 0x99, 0x55);
+    assert_eq!(hl[&(0, 0)].first().map(|(color, _)| *color), Some(comment), "the hunk starts inside a block comment");
+    assert_ne!(hl[&(0, 1)].first().map(|(color, _)| *color), Some(comment), "the comment closes before the change");
+}
+
+/// Colours for the hunk view: old and new lines each carry their own state through a hunk, seeded
+/// from the full texts so multiline constructs that start before a hunk keep their scope.
+fn hunk_highlights(file: &str, lines: &[DiffLine], old_text: &str, new_text: &str, dark: bool) -> HashMap<(usize, usize), Runs> {
     let mut out = HashMap::new();
     let Some(syntax) = highlight::syntax_for(file) else { return out };
     if lines.len() > highlight::LINE_LIMIT {
         return out;
     }
     let (_, hunks) = textdiff::split_hunks(lines);
+    let (mut old, mut new) = (highlight::Lines::new(syntax, dark), highlight::Lines::new(syntax, dark));
+    let (mut old_cursor, mut new_cursor) = (0usize, 0usize);
     for (hi, h) in hunks.iter().enumerate() {
-        let mut old = highlight::Lines::new(syntax, dark);
-        let mut new = highlight::Lines::new(syntax, dark);
+        let start = |side: fn(&DiffLine) -> Option<usize>| h.lines.iter().filter_map(side).min();
+        if let Some(start) = start(|l| l.old_no) {
+            let to = start.saturating_sub(1);
+            old.advance(old_text, old_cursor, to);
+            old_cursor = old_cursor.max(to);
+        }
+        if let Some(start) = start(|l| l.new_no) {
+            let to = start.saturating_sub(1);
+            new.advance(new_text, new_cursor, to);
+            new_cursor = new_cursor.max(to);
+        }
         for (li, l) in h.lines.iter().enumerate() {
             let runs = match l.kind {
                 DiffLineKind::Added => new.line(&l.text),
@@ -1321,6 +1354,8 @@ fn hunk_highlights(file: &str, lines: &[DiffLine], dark: bool) -> HashMap<(usize
             };
             out.insert((hi, li), runs);
         }
+        old_cursor = h.lines.iter().filter_map(|l| l.old_no).max().map_or(old_cursor, |last| old_cursor.max(last));
+        new_cursor = h.lines.iter().filter_map(|l| l.new_no).max().map_or(new_cursor, |last| new_cursor.max(last));
     }
     out
 }
