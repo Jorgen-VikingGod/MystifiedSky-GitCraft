@@ -6,7 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
-- Syntax colours cover more common formats, including TypeScript, TSX, JSX, module scripts, TOML, INI, SCSS, Kotlin, Swift, Dockerfile, CMake and Terraform, in File, Inline and Split views and the Hunk view.
+- Syntax colours cover more common formats, including TypeScript, TSX, JSX, module scripts, TOML, INI, SCSS, Kotlin, Swift, Dockerfile, CMake and Terraform, in File, Inline and Split views and the Hunk view. ([#136](https://github.com/MystifiedSky/GitCraft/pull/136))
 
 - Drag a branch in the left panel onto another branch, there or in the graph, for the same actions as dragging branch labels in the graph: merge, rebase, fast-forward, push, or start a pull request. ([#133](https://github.com/MystifiedSky/GitCraft/pull/133))
 
