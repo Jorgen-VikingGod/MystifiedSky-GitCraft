@@ -13,7 +13,7 @@ pub const LINE_LIMIT: usize = 20_000;
 /// Longer lines are left uncoloured: they are usually minified or generated.
 const LENGTH_LIMIT: usize = 2000;
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static DARK: LazyLock<Theme> = LazyLock::new(|| theme(true));
 static LIGHT: LazyLock<Theme> = LazyLock::new(|| theme(false));
 
@@ -62,12 +62,32 @@ fn theme(dark: bool) -> Theme {
     }
 }
 
-/// The language of a file, by extension or name; None for plain text.
+/// Extensions that use another syntax (React and module variants of JavaScript).
+const ALIASES: &[(&str, &str)] = &[
+    // two-face has no separate JavaScript React grammar; TypeScript React parses JSX.
+    ("jsx", "tsx"),
+    ("mjs", "js"),
+    ("cjs", "js"),
+    ("mts", "ts"),
+    ("cts", "ts"),
+    ("jsonc", "json"),
+    ("json5", "json"),
+];
+
+/// The language of a file, by name or extension; None for plain text.
 pub fn syntax_for(path: &str) -> Option<&'static SyntaxReference> {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let ext = name.rsplit_once('.').map_or(name, |(_, e)| e);
-    let s = SYNTAXES.find_syntax_by_extension(ext).or_else(|| SYNTAXES.find_syntax_by_extension(name)).or_else(|| SYNTAXES.find_syntax_by_extension(&ext.to_lowercase()))?;
-    (s.name != "Plain Text").then_some(s)
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    // The whole name first: some syntaxes list files such as CMakeLists.txt or Cargo.lock.
+    let syntax = SYNTAXES.find_syntax_by_extension(name)
+        .or_else(|| SYNTAXES.find_syntax_by_extension(&name.to_lowercase()))
+        .or_else(|| {
+            let (stem, ext) = name.rsplit_once('.')?;
+            let ext = ext.to_lowercase();
+            let ext = ALIASES.iter().find(|(alias, _)| *alias == ext).map_or(ext.as_str(), |(_, target)| *target);
+            // Variants such as Dockerfile.dev or .env.local keep the syntax of the name before the dot.
+            SYNTAXES.find_syntax_by_extension(ext).or_else(|| SYNTAXES.find_syntax_by_extension(stem))
+        })?;
+    (syntax.name != "Plain Text").then_some(syntax)
 }
 
 /// A highlighter that carries its state from line to line.
@@ -103,6 +123,13 @@ impl Lines {
             at += piece.len();
         }
         runs
+    }
+
+    /// Parse lines `from..to` of `text` before a hunk, so multiline constructs keep their state.
+    pub fn advance(&mut self, text: &str, from: usize, to: usize) {
+        for line in text.lines().skip(from).take(to.saturating_sub(from)) {
+            let _ = self.line(line);
+        }
     }
 }
 
@@ -264,6 +291,54 @@ mod tests {
         assert!(runs[1].is_empty() && runs[2].is_empty());
         // Normal files are coloured as before.
         assert!(whole("a.rs", "let a = 1;\nlet b = 2;", true).iter().all(|r| !r.is_empty()));
+    }
+
+    #[test]
+    fn common_formats_are_recognised() {
+        for (path, language) in [
+            ("src/main.rs", "Rust"),
+            ("app.py", "Python"),
+            ("Main.java", "Java"),
+            ("engine.cpp", "C++"),
+            ("main.c", "C"),
+            ("main.go", "Go"),
+            ("index.php", "PHP"),
+            ("App.cs", "C#"),
+            ("app.rb", "Ruby"),
+            ("script.sh", "Bourne Again Shell (bash)"),
+            ("query.sql", "SQL"),
+            ("web/index.ts", "TypeScript"),
+            ("web/view.tsx", "TypeScriptReact"),
+            ("web/view.jsx", "TypeScriptReact"),
+            ("web/esm.mjs", "JavaScript"),
+            ("config.toml", "TOML"),
+            ("config.ini", "INI"),
+            ("style.scss", "SCSS"),
+            ("Android.kt", "Kotlin"),
+            ("App.swift", "Swift"),
+            ("Dockerfile", "Dockerfile"),
+            ("DOCKERFILE", "Dockerfile"),
+            ("Makefile", "Makefile"),
+            ("MAKEFILE", "Makefile"),
+            ("Dockerfile.dev", "Dockerfile"),
+            (".env.local", "DotENV"),
+            ("CMakeLists.txt", "CMake"),
+            ("main.tf", "Terraform"),
+            ("data.jsonc", "JSON"),
+            ("Notes.TXT", "Plain Text"),
+        ] {
+            let found = syntax_for(path).map(|syntax| syntax.name.as_str());
+            assert_eq!(found, (language != "Plain Text").then_some(language), "{path}");
+        }
+    }
+
+    #[test]
+    fn advancing_keeps_multiline_state() {
+        let syntax = syntax_for("a.rs").expect("Rust");
+        let mut lines = Lines::new(syntax, true);
+        lines.advance("/* start\nstill open\n", 0, 2);
+        let runs = lines.line(" still open */ let a = 1;");
+        assert_eq!(runs.first().map(|(color, _)| *color), Some(super::rgb(0x6a9955)));
     }
 
     #[test]
