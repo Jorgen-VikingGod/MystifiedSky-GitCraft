@@ -64,7 +64,8 @@ fn theme(dark: bool) -> Theme {
 
 /// Extensions that use another syntax (React and module variants of JavaScript).
 const ALIASES: &[(&str, &str)] = &[
-    ("jsx", "js"),
+    // two-face has no separate JavaScript React grammar; TypeScript React parses JSX.
+    ("jsx", "tsx"),
     ("mjs", "js"),
     ("cjs", "js"),
     ("mts", "ts"),
@@ -77,13 +78,15 @@ const ALIASES: &[(&str, &str)] = &[
 pub fn syntax_for(path: &str) -> Option<&'static SyntaxReference> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     // The whole name first: some syntaxes list files such as CMakeLists.txt or Cargo.lock.
-    let syntax = SYNTAXES.find_syntax_by_extension(name).or_else(|| {
-        let (stem, ext) = name.rsplit_once('.')?;
-        let ext = ext.to_lowercase();
-        let ext = ALIASES.iter().find(|(alias, _)| *alias == ext).map_or(ext.as_str(), |(_, target)| *target);
-        // Variants such as Dockerfile.dev or .env.local keep the syntax of the name before the dot.
-        SYNTAXES.find_syntax_by_extension(ext).or_else(|| SYNTAXES.find_syntax_by_extension(stem))
-    })?;
+    let syntax = SYNTAXES.find_syntax_by_extension(name)
+        .or_else(|| SYNTAXES.find_syntax_by_extension(&name.to_lowercase()))
+        .or_else(|| {
+            let (stem, ext) = name.rsplit_once('.')?;
+            let ext = ext.to_lowercase();
+            let ext = ALIASES.iter().find(|(alias, _)| *alias == ext).map_or(ext.as_str(), |(_, target)| *target);
+            // Variants such as Dockerfile.dev or .env.local keep the syntax of the name before the dot.
+            SYNTAXES.find_syntax_by_extension(ext).or_else(|| SYNTAXES.find_syntax_by_extension(stem))
+        })?;
     (syntax.name != "Plain Text").then_some(syntax)
 }
 
@@ -120,6 +123,13 @@ impl Lines {
             at += piece.len();
         }
         runs
+    }
+
+    /// Parse lines `from..to` of `text` before a hunk, so multiline constructs keep their state.
+    pub fn advance(&mut self, text: &str, from: usize, to: usize) {
+        for line in text.lines().skip(from).take(to.saturating_sub(from)) {
+            let _ = self.line(line);
+        }
     }
 }
 
@@ -299,7 +309,7 @@ mod tests {
             ("query.sql", "SQL"),
             ("web/index.ts", "TypeScript"),
             ("web/view.tsx", "TypeScriptReact"),
-            ("web/view.jsx", "JavaScript"),
+            ("web/view.jsx", "TypeScriptReact"),
             ("web/esm.mjs", "JavaScript"),
             ("config.toml", "TOML"),
             ("config.ini", "INI"),
@@ -307,6 +317,9 @@ mod tests {
             ("Android.kt", "Kotlin"),
             ("App.swift", "Swift"),
             ("Dockerfile", "Dockerfile"),
+            ("DOCKERFILE", "Dockerfile"),
+            ("Makefile", "Makefile"),
+            ("MAKEFILE", "Makefile"),
             ("Dockerfile.dev", "Dockerfile"),
             (".env.local", "DotENV"),
             ("CMakeLists.txt", "CMake"),
@@ -317,6 +330,15 @@ mod tests {
             let found = syntax_for(path).map(|syntax| syntax.name.as_str());
             assert_eq!(found, (language != "Plain Text").then_some(language), "{path}");
         }
+    }
+
+    #[test]
+    fn advancing_keeps_multiline_state() {
+        let syntax = syntax_for("a.rs").expect("Rust");
+        let mut lines = Lines::new(syntax, true);
+        lines.advance("/* start\nstill open\n", 0, 2);
+        let runs = lines.line(" still open */ let a = 1;");
+        assert_eq!(runs.first().map(|(color, _)| *color), Some(super::rgb(0x6a9955)));
     }
 
     #[test]
