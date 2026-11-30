@@ -214,6 +214,7 @@ Use a disposable repository with a local bare remote. Record the app version, OS
 - Turn on Word Wrap in Hunk View for a long changed line. Verify its continuation is visible and clicking it selects the same logical line for staging. For a patch beyond the hunk limit, confirm that the full comparison opens and file-level actions are available.
 - In a read-only split diff, drag across several original lines and copy them. Use Ctrl+A and Ctrl+C in the modified pane and verify that each copy preserves its side's line endings and Unicode characters.
 - Open a UTF-8 file in File, Inline, and Split views with a Cyrillic lookalike (U+0430 in a Latin identifier), a zero-width space (U+200B), and a bidirectional control (U+202E). Check the markers and hover labels. Verify that café, decomposed accents, and emoji such as 👩🏽‍💻 and 1️⃣ have no markers. Repeat with syntax colors off and a file over 512 KiB.
+- Open files named `index.ts`, `view.tsx`, `App.swift`, `config.toml`, `style.scss`, `CMakeLists.txt` and `Dockerfile` in File, Inline and Split views and the Hunk view. Verify their keywords, strings, comments and numbers are coloured. Verify an unknown extension such as `.txt` remains plain.
 - Type a misspelling in the commit summary and description. Check the underlines, apply a suggestion, and undo it. Toggle spellcheck off in Preferences and verify that the fields continue to accept edits.
 
 - Install, launch, close, and reopen the packaged app. Launch it again with a folder while it runs: the folder opens as a tab.
