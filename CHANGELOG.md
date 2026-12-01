@@ -131,6 +131,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Selecting a branch, tag or stash in the sidebar, jumping from the command palette, or Go to HEAD centres the target commit in the graph when it was off screen, instead of leaving it at the bottom edge. Moving with the arrow keys still scrolls just enough to keep the row in view.
 - Activity Log shows when Git stashed local changes, updated the branch, and restored those changes during Pull. A pull that leaves conflicts can link to the conflict or the retained stash. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 
 - Explain what aborting a merge or rebase will do before running it, and report what remains in Working Changes afterward. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))

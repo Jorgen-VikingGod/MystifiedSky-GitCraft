@@ -766,6 +766,7 @@ impl App {
         });
         if let Some(sha) = select_sha {
             r.ui.select(Selection::Commit(sha.clone()));
+            r.ui.reveal_center = true;
             r.ui.reveal_more = r.ui.history_filter.is_none() && solo.is_empty()
                 && (v.data.refs.iter().any(|reference| reference.sha == sha && !hidden.contains(&reference.full))
                     || v.data.stashes.iter().any(|stash| stash.sha == sha));
