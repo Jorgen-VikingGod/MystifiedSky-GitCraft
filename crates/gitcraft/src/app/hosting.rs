@@ -243,6 +243,12 @@ fn open_pr_query_key(remote: &RemoteRepo) -> String {
     format!("{}\0{}\0{}", remote.service, remote.host, remote.path)
 }
 
+/// Whether a pull request's source commit is `tip`. Bitbucket Cloud lists it abbreviated to 12 characters, the
+/// shortest prefix accepted.
+fn same_tip(pr_sha: &str, tip: &str) -> bool {
+    !pr_sha.is_empty() && (pr_sha == tip || pr_sha.len() >= 12 && tip.len() > pr_sha.len() && tip.is_char_boundary(pr_sha.len()) && tip[..pr_sha.len()].eq_ignore_ascii_case(pr_sha))
+}
+
 impl OpenPrList {
     pub(super) fn for_ref(&self, view: &gitcraft_core::session::RepoView, reference: &GitRef) -> Option<u64> {
         let tracking = match reference.kind {
@@ -256,17 +262,19 @@ impl OpenPrList {
             (self.remotes.get(name), branch.as_str())
         });
         let same_branch = |pr: &&OpenPr| pr.branch == branch;
+        // A branch can have open pull requests into several destinations (a hotfix into its environment branch
+        // and into the main branch): use the newest, so the mark and the menu link always name the same one.
         if let Some(remote) = remote
-            && let Some(pr) = self.items.iter().filter(same_branch).find(|pr| {
+            && let Some(pr) = self.items.iter().filter(same_branch).filter(|pr| {
                 pr.remote.as_ref().is_some_and(|source| source == remote)
-            })
+            }).max_by_key(|pr| pr.number)
         {
             return Some(pr.number);
         }
         // Some hosting APIs omit the source clone URL. Use the exact tip when the
         // source repository is unknown and omit ambiguous matches.
         let mut candidates = self.items.iter().filter(same_branch).filter(|pr| {
-            !pr.sha.is_empty() && pr.sha == reference.sha && (remote.is_none() || pr.remote.is_none())
+            same_tip(&pr.sha, &reference.sha) && (remote.is_none() || pr.remote.is_none())
         });
         let first = candidates.next()?;
         candidates.next().is_none().then_some(first.number)
@@ -3485,6 +3493,19 @@ mod review_tests {
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "local-topic", "ahead", "team/fork/topic")), Some(3));
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "topic", "shared", "")), None);
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "merge-request", "exact", "")), Some(4));
+        // Bitbucket Cloud lists the source commit abbreviated to 12 characters.
+        let abbreviated = OpenPrList { items: vec![OpenPr { number: 959, branch: "hotfix/fix".into(), sha: "ab277b5ffa2c".into(), remote: None, url: String::new() }].into(), ..Default::default() };
+        let full = "ab277b5ffa2c0123456789abcdef0123456789ab";
+        assert_eq!(abbreviated.for_ref(&view, &reference(RefKind::Local, "hotfix/fix", full, "")), Some(959));
+        assert_eq!(abbreviated.for_ref(&view, &reference(RefKind::Local, "hotfix/fix", "0000000000000000000000000000000000000000", "")), None);
+        assert!(same_tip("ab277b5ffa2c", full) && !same_tip("ab277b5", full) && !same_tip("", full));
+        // Pull requests from one branch into several destinations: the newest is the branch's.
+        let two = OpenPrList { items: vec![
+            OpenPr { number: 7, branch: "topic".into(), sha: "a".into(), remote: Some(fork("mine")), url: String::new() },
+            OpenPr { number: 9, branch: "topic".into(), sha: "a".into(), remote: Some(fork("mine")), url: String::new() },
+            OpenPr { number: 8, branch: "topic".into(), sha: "a".into(), remote: Some(fork("mine")), url: String::new() },
+        ].into(), remotes: HashMap::from([("team/fork".into(), fork("mine"))]), ..Default::default() };
+        assert_eq!(two.for_ref(&view, &reference(RefKind::Remote, "team/fork/topic", "a", "")), Some(9));
         assert_eq!(list.for_ref(&view, &reference(RefKind::Tag, "merge-request", "exact", "")), None);
         // The branch menu's "View pull request" and "Copy link" use the same match, with its web address.
         assert_eq!(list.link_for_ref(&view, &reference(RefKind::Local, "local-topic", "ahead", "team/fork/topic")), Some((3, "https://github.com/other/app/pull/3".into())));

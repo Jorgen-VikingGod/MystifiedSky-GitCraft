@@ -205,13 +205,23 @@ pub(crate) fn gitlab_mr(v: &Value) -> PullRequest {
     }
 }
 
+/// A Bitbucket Cloud pull request's source repository address. Pull request lists leave out the repository's
+/// clone links, so the address is built from its full name when they are missing.
+fn bitbucket_source_url(repository: &Value) -> String {
+    let clone = clone_link(&repository["links"]["clone"], "https");
+    if !clone.is_empty() {
+        return clone;
+    }
+    repository["full_name"].as_str().filter(|name| !name.is_empty()).map(|name| format!("https://bitbucket.org/{name}.git")).unwrap_or_default()
+}
+
 pub(crate) fn bitbucket_pr(v: &Value) -> PullRequest {
     PullRequest {
         number: v["id"].as_u64().unwrap_or(0),
         title: s(&v["title"]),
         author: s(&v["author"]["display_name"]),
         source: s(&v["source"]["branch"]["name"]),
-        source_url: clone_link(&v["source"]["repository"]["links"]["clone"], "https"), source_sha: s(&v["source"]["commit"]["hash"]),
+        source_url: bitbucket_source_url(&v["source"]["repository"]), source_sha: s(&v["source"]["commit"]["hash"]),
         target: s(&v["destination"]["branch"]["name"]),
         draft: v["draft"].as_bool().unwrap_or(false),
         state: s(&v["state"]).to_lowercase(),
@@ -2034,6 +2044,11 @@ mod tests {
         assert_eq!((issue.repo.as_str(), issue.labels.clone()), ("o/r", vec!["bug".to_string()]));
         let bb = bitbucket_pr(&json!({ "id": 5, "title": "T", "author": { "display_name": "Ann" }, "source": { "branch": { "name": "f" } }, "destination": { "branch": { "name": "main" }, "repository": { "full_name": "t/a" } }, "state": "OPEN", "links": { "html": { "href": "h" } } }));
         assert_eq!((bb.number, bb.source.as_str(), bb.state.as_str(), bb.repo.as_str()), (5, "f", "open", "t/a"));
+        // A pull request list names the source repository without clone links.
+        let listed = bitbucket_pr(&json!({ "id": 6, "source": { "branch": { "name": "f" }, "commit": { "hash": "ab277b5ffa2c" }, "repository": { "full_name": "t/a", "links": { "html": { "href": "h" } } } } }));
+        assert_eq!((listed.source_url.as_str(), listed.source_sha.as_str()), ("https://bitbucket.org/t/a.git", "ab277b5ffa2c"));
+        let cloned = bitbucket_pr(&json!({ "source": { "repository": { "full_name": "t/a", "links": { "clone": [{ "name": "https", "href": "https://bitbucket.org/t/fork.git" }] } } } }));
+        assert_eq!(cloned.source_url, "https://bitbucket.org/t/fork.git");
         let az = azure_pr(&json!({ "pullRequestId": 12, "title": "T", "sourceRefName": "refs/heads/feat", "targetRefName": "refs/heads/main", "isDraft": false, "status": "active" }), "https://dev.azure.com/o/p/_git/r");
         assert_eq!((az.source.as_str(), az.target.as_str(), az.url.as_str()), ("feat", "main", "https://dev.azure.com/o/p/_git/r/pullrequest/12"));
         let j = jira_issue(&json!({ "key": "ABC-42", "fields": { "summary": "Do it", "status": { "name": "To Do" }, "description": { "type": "doc", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Hello" }] }] } } }), "jira");
