@@ -788,7 +788,7 @@ impl App {
                 app.open_repo_checked(&p);
             }
             if let Some((paths, pull)) = run {
-                app.run_all(paths, pull, reads.clone());
+                app.run_all(paths, pull, reads.clone(), HashMap::new());
             }
             close
         };
@@ -820,7 +820,7 @@ impl App {
     }
 
     /// Fetch or pull several repositories, three at a time, with progress in the status bar.
-    pub(super) fn run_all(&mut self, paths: Vec<String>, pull: bool, refresh: Arc<Mutex<RepositoryReads>>) {
+    pub(super) fn run_all(&mut self, paths: Vec<String>, pull: bool, refresh: Arc<Mutex<RepositoryReads>>, expected_remotes: HashMap<String, String>) {
         if paths.is_empty() {
             return self.toast(false, if pull { "No repositories to pull" } else { "No repositories to fetch" });
         }
@@ -851,14 +851,19 @@ impl App {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let queue: Arc<Mutex<Vec<(String, PullMode)>>> = Arc::new(Mutex::new(paths.into_iter().zip(modes).collect()));
+            let expected_remotes = Arc::new(expected_remotes);
             let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let workers: Vec<_> = (0..3.min(total)).map(|_| {
                 let (q, done, failed, engine, inbox, ctx) = (queue.clone(), done.clone(), failed.clone(), engine.clone(), inbox.clone(), ctx.clone());
+                let expected_remotes = expected_remotes.clone();
                 std::thread::spawn(move || loop {
                     let Some((path, (mode, autostash))) = q.lock().unwrap_or_else(|e| e.into_inner()).pop() else { break };
                     let action = if pull { Action::Pull { mode, autostash } } else { Action::Fetch };
-                    let ok = engine.perform(&path, action).ok;
+                    let matches = expected_remotes.get(&path).is_none_or(|remote| {
+                        gitcraft_core::workspace::checkout_matches(&path, remote)
+                    });
+                    let ok = matches && engine.perform(&path, action).ok;
                     if !ok {
                         failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -866,6 +871,9 @@ impl App {
                     // Counts arrive from several workers: only a higher count of this batch shows.
                     inbox.post(super::Msg::Apply(Box::new(move |app: &mut App| {
                         app.finish_busy_repo(&path);
+                        if !matches {
+                            app.toast(false, format!("Skipped {path}. The folder no longer contains the workspace repository."));
+                        }
                         if ok && let Some(tab) = app.tab_of(&path) {
                             app.invalidate_open_prs(tab);
                         }

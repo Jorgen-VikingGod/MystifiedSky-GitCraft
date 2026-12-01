@@ -197,6 +197,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Verify workspace repository remotes before bulk Fetch or Pull, and leave HTTP credentials out of workspace exports. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - The hosted repository picker keeps its Add button visible with long repository lists, shows the last list at once while refreshing it, and checks saved accounts without an extra sign-in request. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - Branches with an open Bitbucket Cloud pull request show the graph's pull request mark and their menu's pull request items. Bitbucket lists the source repository without clone links and abbreviates the source commit. ([#139](https://github.com/MystifiedSky/GitCraft/pull/139))
 - Protect working files and saved stashes when recovering conflicts or restoring Git LFS content. Abort confirmations verify that the same Git operation is still active. Recovery controls stay clear of the status text when the graph is narrow. Keep open dialogs and drafts intact when a review completes in the background. Working-file previews avoid Git index refreshes that could repeatedly restart loading. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))

@@ -72,13 +72,11 @@ pub fn name_from_remote(remote: &str) -> String {
 /// Compare remotes without a trailing slash, a `.git` suffix or letter case.
 /// HTTPS, SSH and scp-style addresses for the same host and repository count as equal.
 pub fn same_remote(left: &str, right: &str) -> bool {
-    fn normalize(value: &str) -> String {
-        let value = value.trim().trim_end_matches('/');
-        value.strip_suffix(".git").unwrap_or(value).to_lowercase()
-    }
     match (remote_identity(left), remote_identity(right)) {
         (Some(left), Some(right)) => left == right,
-        _ => normalize(left) == normalize(right),
+        (None, None) if cfg!(windows) => left.trim().eq_ignore_ascii_case(right.trim()),
+        (None, None) => left.trim() == right.trim(),
+        _ => false,
     }
 }
 
@@ -91,11 +89,14 @@ fn remote_identity(value: &str) -> Option<(String, String)> {
     let value = value.trim();
     if !value.contains("://") {
         let (user_host, repository) = value.split_once(':')?;
-        let (_, host) = user_host.rsplit_once('@')?;
-        if repository.starts_with('/') {
+        if user_host.contains(['/', '\\']) || user_host.is_empty()
+            || (cfg!(windows) && user_host.len() == 1 && user_host.as_bytes()[0].is_ascii_alphabetic())
+            || repository.starts_with('/') || repository.is_empty()
+        {
             return None;
         }
-        return Some((host.to_ascii_lowercase(), path(repository)));
+        let host = user_host.rsplit_once('@').map_or(user_host, |(_, host)| host);
+        return (!host.is_empty()).then(|| (host.to_ascii_lowercase(), path(repository)));
     }
     let url = url::Url::parse(value).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
@@ -111,6 +112,13 @@ fn remote_identity(value: &str) -> Option<(String, String)> {
         None => host,
     };
     Some((endpoint, path(url.path())))
+}
+
+/// Verify that the workspace's folder is still a checkout of the expected repository.
+pub fn checkout_matches(path: &str, remote: &str) -> bool {
+    let Ok(folder) = Path::new(path).canonicalize() else { return false };
+    let root = crate::git::repo_root(&folder).and_then(|root| root.canonicalize().ok());
+    root.as_ref() == Some(&folder) && (remote.is_empty() || same_remote(remote, &remote_of(&folder)))
 }
 
 fn remote_of(dir: &Path) -> String {
@@ -154,28 +162,48 @@ pub fn record(id: &str, name: &str, repos: &[WorkspaceRepo]) -> Value {
 
 /// A workspace file another GitCraft can import. Local paths travel with the remotes so the
 /// same machine keeps its clones, while another machine can clone or locate each repository.
+const FILE_LIMIT: usize = 1024 * 1024;
+
 pub fn export_text(workspace: &Value) -> Result<String, String> {
     let name = workspace["name"].as_str().unwrap_or("Workspace");
-    let repos: Vec<Value> = repos(workspace).iter().map(repo_value).collect();
-    serde_json::to_string_pretty(&serde_json::json!({
+    let mut entries = repos(workspace);
+    for repo in &mut entries {
+        let Ok(mut url) = url::Url::parse(&repo.remote) else { continue };
+        if matches!(url.scheme(), "http" | "https")
+            && (!url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some())
+        {
+            let _ = url.set_password(None);
+            let _ = url.set_username("");
+            url.set_query(None);
+            url.set_fragment(None);
+            repo.remote = url.to_string();
+        }
+    }
+    let repos: Vec<Value> = entries.iter().map(repo_value).collect();
+    let text = serde_json::to_string_pretty(&serde_json::json!({
         "format": "gitcraft-workspace",
         "version": 1,
         "name": name,
         "repos": repos,
-    })).map_err(|error| format!("Could not write the workspace: {error}"))
+    })).map_err(|error| format!("Could not write the workspace: {error}"))?;
+    if text.len() > FILE_LIMIT {
+        return Err("The workspace file is larger than 1 MiB.".into());
+    }
+    Ok(text)
 }
 
 pub fn read_file(file: &Path) -> Result<(String, Vec<WorkspaceRepo>), String> {
-    const LIMIT: u64 = 1024 * 1024;
     let mut bytes = Vec::new();
-    std::fs::File::open(file).and_then(|source| source.take(LIMIT + 1).read_to_end(&mut bytes))
+    std::fs::File::open(file).and_then(|source| source.take(FILE_LIMIT as u64 + 1).read_to_end(&mut bytes))
         .map_err(|error| format!("Could not read the workspace: {error}"))?;
-    if bytes.len() as u64 > LIMIT {
+    if bytes.len() > FILE_LIMIT {
         return Err("The workspace file is larger than 1 MiB.".into());
     }
     let value: Value = serde_json::from_slice(&bytes).map_err(|error| format!("Could not read the workspace: {error}"))?;
-    if let Some(format) = value["format"].as_str().filter(|format| *format != "gitcraft-workspace") {
-        return Err(format!("This is not a GitCraft workspace file ({format})."));
+    if !value["repos"].is_array()
+        || value.get("format").is_some_and(|format| format.as_str() != Some("gitcraft-workspace"))
+    {
+        return Err("This is not a GitCraft workspace file.".into());
     }
     let repos = repos(&value);
     let name = value["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned)
@@ -193,9 +221,30 @@ mod tests {
         let legacy = serde_json::json!({"id": "a", "name": "A", "repos": ["/first", "/second"]});
         assert_eq!(paths(&legacy), ["/first", "/second"]);
         assert_eq!(repos(&legacy)[0].name, "first");
-        let saved = record("b", "B", &[entry("/first")]);
+        let saved = record("b", "B", &repos(&legacy)[..1]);
         assert_eq!(paths(&saved), ["/first"]);
         assert_eq!(repos(&saved)[0].remote, "");
+    }
+
+    #[test]
+    fn workspace_exports_strip_http_credentials_and_reject_non_workspace_json() {
+        let backup = serde_json::json!({"repos": [{"remote": "https://token:secret@example.test/team/api.git?access_token=secret#secret"}]});
+        let text = export_text(&backup).unwrap();
+        assert_eq!(repos(&serde_json::from_str(&text).unwrap())[0].remote, "https://example.test/team/api.git");
+        let fixture = tempfile::tempdir().unwrap();
+        let file = fixture.path().join("workspace.json");
+        std::fs::write(&file, r#"{"name":"editor","folders":[]}"#).unwrap();
+        assert!(read_file(&file).is_err());
+        std::fs::write(&file, r#"{"repos":[]}"#).unwrap();
+        assert!(read_file(&file).unwrap().1.is_empty());
+        assert!(export_text(&serde_json::json!({"name": "x".repeat(FILE_LIMIT), "repos": []})).is_err());
+    }
+
+    #[test]
+    fn workspace_remotes_distinguish_local_paths_and_accept_scp_hosts() {
+        assert!(same_remote("git.example:team/api.git", "ssh://git.example/team/api.git"));
+        assert!(!same_remote("./project:folder", "ssh://project/folder"));
+        assert_eq!(same_remote("/srv/git/API.git", "/srv/git/api.git"), cfg!(windows));
     }
 
     #[test]
@@ -209,6 +258,8 @@ mod tests {
         assert_eq!(repo.remote, "https://example.test/team/project.git");
         assert_eq!(repo.name, "project");
         assert!(repo.is_local());
+        assert!(checkout_matches(&repo.path, "git@example.test:team/project.git"));
+        assert!(!checkout_matches(&repo.path, "git@example.test:team/other.git"));
     }
 
     #[test]

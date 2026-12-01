@@ -1098,6 +1098,7 @@ impl App {
     pub(crate) fn hosting_changed(&mut self) {
         self.hosted.clear();
         self.hosted_cache.clear();
+        self.hosted_request = super::unique_id();
         self.open_pr_queries.invalidate(None);
         self.reset_launchpad();
     }
@@ -2540,8 +2541,8 @@ impl App {
             return;
         };
         let repos = gitcraft_core::workspace::repos(record);
-        let paths: Vec<String> = repos.iter().filter(|repo| !repo.path.is_empty()).map(|repo| repo.path.clone()).collect();
-        let remotes: Vec<String> = repos.iter().filter(|repo| repo.path.is_empty() && !repo.remote.is_empty()).map(|repo| repo.remote.clone()).collect();
+        let paths: Vec<String> = repos.iter().filter(|repo| !repo.path.is_empty() && repo.remote.is_empty()).map(|repo| repo.path.clone()).collect();
+        let remotes: Vec<String> = repos.iter().filter(|repo| !repo.remote.is_empty()).map(|repo| repo.remote.clone()).collect();
         let total = paths.len() + remotes.len();
         self.launchpad.workspace_remotes = Some(Loaded::Loading);
         let request = super::unique_id();

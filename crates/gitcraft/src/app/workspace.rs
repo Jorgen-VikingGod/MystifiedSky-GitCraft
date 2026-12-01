@@ -93,7 +93,7 @@ fn remote_for(picker: &HostedPicker, service: &str, repo: &HostedRepo) -> String
 
 fn selected_remote_repos(picker: &HostedPicker) -> Vec<WorkspaceRepo> {
     let mut selected = Vec::new();
-    for service in &picker.services {
+    for service in picker.services.iter().filter(|service| service.connected && !service.loading && service.error.is_none()) {
         for repo in &service.repos {
             if !picker.selected.contains(&repo_key(&service.id, repo)) {
                 continue;
@@ -173,7 +173,13 @@ impl App {
     }
 
     fn workspace_remove(&mut self, id: &str, identity: &str) {
-        self.update_workspace(id, |repos| repos.retain(|repo| !repo_matches(repo, identity)));
+        self.update_workspace(id, |repos| {
+            let index = repos.iter().position(|repo| !repo.path.is_empty() && super::same_folder(&repo.path, identity))
+                .or_else(|| repos.iter().position(|repo| repo.path.is_empty() && repo_matches(repo, identity)));
+            if let Some(index) = index {
+                repos.remove(index);
+            }
+        });
     }
 
     pub(super) fn workspace_add(&mut self, id: &str, added: Vec<WorkspaceRepo>) {
@@ -185,7 +191,7 @@ impl App {
                 });
                 match known {
                     Some(known) => {
-                        if known.path.is_empty() {
+                        if !known.is_local() && !repo.path.is_empty() {
                             known.path = repo.path;
                         }
                         if known.remote.is_empty() {
@@ -247,7 +253,7 @@ impl App {
             let inbox = self.inbox.clone();
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {
-                let (connected, result) = match gitcraft_core::hosting::connected(&id) {
+                let (connected, result) = match gitcraft_core::hosting::has_connection(&id) {
                     Ok(true) => (true, gitcraft_core::hosting_api::repositories(&id)),
                     Ok(false) => (false, Ok(Vec::new())),
                     Err(error) => (false, Err(error)),
@@ -397,7 +403,7 @@ impl App {
         ui.add_space(8.0);
         let mut add = false;
         let mut connect = false;
-        let count = services.iter().flat_map(|service| service.repos.iter().map(move |repo| (service, repo)))
+        let count = services.iter().filter(|service| service.connected && !service.loading && service.error.is_none()).flat_map(|service| service.repos.iter().map(move |repo| (service, repo)))
             .filter(|(service, repo)| selected.contains(&repo_key(&service.id, repo)))
             .count();
         ui.horizontal(|ui| {
@@ -635,7 +641,8 @@ impl App {
             None => {}
         }
         if let Some((paths, pull)) = run {
-            self.run_all(paths, pull, state.reads.clone());
+            let remotes = repos.iter().map(|repo| (repo.path.clone(), repo.remote.clone())).collect();
+            self.run_all(paths, pull, state.reads.clone(), remotes);
         }
     }
 
@@ -680,7 +687,7 @@ impl App {
                 return repo;
             }
             let Some(root) = gitcraft_core::git::repo_root(Path::new(&repo.path)) else {
-                return WorkspaceRepo { path: String::new(), ..repo };
+                return if repo.remote.is_empty() { repo } else { WorkspaceRepo { path: String::new(), ..repo } };
             };
             let root = root.to_string_lossy().into_owned();
             let found = workspace::entry(&root);
@@ -707,6 +714,8 @@ impl App {
         list.push(record);
         self.settings.set("workspaces", list);
         self.toast(true, format!("Imported {count} {} into {name}", if count == 1 { "repository" } else { "repositories" }));
+        self.workspaces_page.creating = None;
+        self.workspaces_page.delete = None;
         self.select_workspace(&id);
     }
 
@@ -801,8 +810,11 @@ impl App {
         self.spawn(move || {
             let mut cloned = Vec::new();
             let mut errors = Vec::new();
-            for repo in targets {
+            for mut repo in targets {
                 let identity = if repo.remote.is_empty() { repo.path.clone() } else { repo.remote.clone() };
+                if let Some(remote) = identities.as_ref().and_then(|sources| sources.iter().find(|source| workspace::same_remote(source, &repo.remote))) {
+                    repo.remote.clone_from(remote);
+                }
                 let folder = if gitcraft_core::session::valid_clone_folder(&repo.name) {
                     repo.name.clone()
                 } else {
@@ -851,6 +863,9 @@ impl App {
     pub(super) fn locate_workspace_repo(&mut self, id: &str, identity: &str, folder: &str) {
         let folder = folder.to_owned();
         let identity = identity.to_owned();
+        let revision = self.workspace_revision.entry(id.to_owned()).or_default();
+        *revision += 1;
+        let revision = *revision;
         let id = id.to_owned();
         self.spawn(move || {
             let Some(root) = gitcraft_core::git::repo_root(Path::new(&folder)) else {
@@ -859,9 +874,12 @@ impl App {
             let root = root.to_string_lossy().into_owned();
             let found = workspace::entry(&root);
             super::Msg::Apply(Box::new(move |app: &mut App| {
+                if app.workspace_revision.get(&id).copied() != Some(revision) {
+                    return;
+                }
                 let saved = app.workspace_record(&id).map(|record| workspace::repos(&record)).unwrap_or_default();
                 let Some(saved) = saved.into_iter().find(|repo| repo_matches(repo, &identity)) else { return };
-                if !saved.remote.is_empty() && !found.remote.is_empty() && !workspace::same_remote(&saved.remote, &found.remote) {
+                if !saved.remote.is_empty() && !workspace::same_remote(&saved.remote, &found.remote) {
                     return app.toast(false, format!("{} has a different origin ({})", root, found.remote));
                 }
                 app.workspace_link(&id, &identity, &root, true);
@@ -946,7 +964,7 @@ fn workspace_row(ui: &mut Ui, repo: &WorkspaceRepo, status: Option<&Status>) -> 
                     1 => RowAction::Fetch(repo.path.clone()),
                     2 => RowAction::Pull(repo.path.clone()),
                     3 => RowAction::Folder(repo.path.clone()),
-                    _ => RowAction::Remove(if repo.remote.is_empty() { repo.path.clone() } else { repo.remote.clone() }),
+                    _ => RowAction::Remove(repo.path.clone()),
                 });
             }
             right -= 26.0;
@@ -957,7 +975,7 @@ fn workspace_row(ui: &mut Ui, repo: &WorkspaceRepo, status: Option<&Status>) -> 
         let hit = ui.interact(remove, ui.scope_id().with(("workspace_remove", &identity)), Sense::click()).tip("Remove from workspace");
         icons::paint(ui, remove, Icon::Trash2, 14.0, if hit.hovered() { c.white(1.0) } else { c.fg2 });
         if hit.clicked() {
-            action = Some(RowAction::Remove(identity.clone()));
+            action = Some(RowAction::Remove(if repo.path.is_empty() { identity.clone() } else { repo.path.clone() }));
         }
         right -= 28.0;
         if !repo.remote.is_empty() {
@@ -1342,11 +1360,8 @@ mod tests {
 
     #[test]
     fn a_slow_clone_does_not_replace_a_newer_location() {
-        let base = std::env::temp_dir().join(format!(
-            "gitcraft-workspace-clone-race-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
-        ));
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path();
         let source = base.join("source");
         std::fs::create_dir_all(&source).unwrap();
         assert!(gitcraft_core::git::run(&source, &["init", "-b", "main"]).ok);
@@ -1364,15 +1379,19 @@ mod tests {
         app.clone_workspace_repos("a", None, &base.join("clones").to_string_lossy());
         // A newer Locate choice must survive the clone reply.
         app.workspace_link("a", &remote, "/chosen/later", true);
-        for _ in 0..100 {
+        for _ in 0..500 {
             for message in app.inbox.take() {
                 app.handle(message);
             }
+            if app.toasts.iter().any(|toast| toast.text.starts_with("Cloned 1 of 1 repositories, but")) {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(app.toasts.iter().any(|toast| toast.text.starts_with("Cloned 1 of 1 repositories, but")),
+            "a successful stale clone should be rejected: {:?}", app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
         let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
         assert_eq!(workspace::repos(&workspaces[0])[0].path, "/chosen/later");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

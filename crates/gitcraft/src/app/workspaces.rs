@@ -14,8 +14,8 @@ use std::collections::HashSet;
 pub(super) struct PageUi {
     query: String,
     pub(super) selected: Option<String>,
-    creating: Option<Creating>,
-    delete: Option<String>,
+    pub(super) creating: Option<Creating>,
+    pub(super) delete: Option<String>,
 }
 
 pub(super) struct Creating {
@@ -51,8 +51,8 @@ pub(super) fn color_of(record: &serde_json::Value) -> egui::Color32 {
 
 /// The first palette colour no workspace uses yet.
 pub(super) fn next_color_index(list: &[serde_json::Value]) -> usize {
-    let used: Vec<usize> = list.iter().filter_map(|record| record["color"].as_u64().map(|index| index as usize)).collect();
-    (0..super::widgets::LANE_COLORS.len()).find(|index| !used.contains(index)).unwrap_or(list.len())
+    let used: Vec<_> = list.iter().map(color_of).collect();
+    (0..super::widgets::LANE_COLORS.len()).find(|index| !used.contains(&super::widgets::lane_color(*index))).unwrap_or(list.len())
 }
 
 /// A new workspace id that no record in `list` uses.
@@ -441,12 +441,8 @@ mod tests {
 
     #[test]
     fn creating_a_workspace_stores_each_repository_remote() {
-        let base = std::env::temp_dir().join(format!(
-            "gitcraft-workspace-create-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
-        ));
-        let dir = base.join("project");
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("project");
         std::fs::create_dir_all(&dir).unwrap();
         assert!(gitcraft_core::git::run(&dir, &["init", "-b", "main"]).ok);
         assert!(gitcraft_core::git::run(&dir, &["remote", "add", "origin", "https://example.test/team/project.git"]).ok);
@@ -460,7 +456,6 @@ mod tests {
         let repos = workspace::repos(record);
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].remote, "https://example.test/team/project.git");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -514,12 +509,8 @@ mod tests {
 
     #[test]
     fn double_clicking_a_repository_opens_it() {
-        let base = std::env::temp_dir().join(format!(
-            "gitcraft-workspace-open-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
-        ));
-        let dir = base.join("project");
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("project");
         std::fs::create_dir_all(&dir).unwrap();
         assert!(gitcraft_core::git::run(&dir, &["init", "-b", "main"]).ok);
         // macOS /var and Windows extended paths are the same folder under another spelling.
@@ -570,7 +561,6 @@ mod tests {
             waited += 1;
         }
         assert!(opened, "double-clicking the repository should open its tab");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
