@@ -1510,7 +1510,8 @@ fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upst
     let r=both("moved","origin/moved");assert!(!r.ok&&r.message.contains("upstream changed"),"{}",r.message);assert!(local_has("moved")&&remote_has("moved"));
     // Overlapping remote names: origin's fork/x is deleted, not x on a remote named origin/fork.
     let other=folder.path().join("other.git");assert!(git::run(d,&["init","--bare","-q",&other.to_string_lossy()]).ok);
-    assert!(git::run(d,&["remote","add","origin/fork",&other.to_string_lossy()]).ok);assert!(git::run(d,&["push","-q",&other.to_string_lossy(),"main:refs/heads/x"]).ok);
+    // Newer Git refuses `remote add` for a name overlapping origin's tracking refs, so configure it directly, as an older Git or a hand edit leaves it.
+    assert!(git::run(d,&["config","remote.origin/fork.url",&other.to_string_lossy()]).ok);assert!(git::run(d,&["push","-q",&other.to_string_lossy(),"main:refs/heads/x"]).ok);
     let r=both("fork/x","origin/fork/x");assert!(r.ok,"{}",r.message);assert!(!local_has("fork/x")&&!remote_has("fork/x"));
     assert!(git::run(d,&["--git-dir",&other.to_string_lossy(),"rev-parse","--verify","refs/heads/x"]).ok);
 }
