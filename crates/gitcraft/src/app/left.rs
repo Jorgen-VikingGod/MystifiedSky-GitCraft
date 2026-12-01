@@ -1136,7 +1136,7 @@ fn row(ui: &mut Ui, indent: usize, icon: Icon, label: &str, note: Option<&str>, 
     x += 20.0;
     // Keep the right end free for the row's actions button.
     let right = rect.right() - 12.0 - ctxmenu::ROW_ACTIONS_W;
-    let note_w = note.map_or(0.0, |_| (rect.right() - x - 12.0) * 0.4);
+    let note_w = note.map_or(0.0, |_| (rect.right() - x) * 0.4);
     let font = if bold { super::fonts::semibold(13.0) } else { FontId::proportional(13.0) };
     let g = widgets::fit(ui, label, font, if bold { c.white(1.0) } else { c.fg }, right - x - note_w - if note.is_some() { 7.0 } else { 0.0 });
     ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), c.fg);
