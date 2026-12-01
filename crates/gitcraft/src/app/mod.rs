@@ -298,6 +298,8 @@ pub struct App {
     pub(crate) launchpad_generation: u64,
     /// What each open workspace tab is showing: search, filter and cached status reads.
     workspace_ui: HashMap<String, workspace::WorkspaceUi>,
+    /// Counts each workspace's edits, so a slow clone cannot apply after a newer change.
+    workspace_revision: HashMap<String, u64>,
     /// The Workspaces tab's search, new-workspace form and pending deletion.
     workspaces_page: workspaces::PageUi,
     /// The hosting repositories being chosen for a workspace, while that dialog is open.
@@ -400,6 +402,7 @@ impl App {
             launchpad: Default::default(),
             launchpad_generation: 0,
             workspace_ui: HashMap::new(),
+            workspace_revision: HashMap::new(),
             workspaces_page: Default::default(),
             hosted_picker: None,
             hosted_cache: HashMap::new(),

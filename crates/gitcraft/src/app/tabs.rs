@@ -149,7 +149,7 @@ fn paint_tab(ui: &Ui, rect: Rect, tab: &Tab, fill: Color32, ink: Color32, marker
     painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
     if count > 0 {
         let mut cx = tab_close_rect(rect).left() - 10.0 - 14.0 * (count as f32 - 1.0);
-        for (_, color) in markers.iter().take(2) {
+        for (_, color) in markers.iter().take(count) {
             let center = pos2(cx, rect.center().y);
             painter.circle_filled(center, 6.5, color.gamma_multiply(0.2));
             icons::paint(ui, Rect::from_center_size(center, Vec2::splat(10.0)), Icon::Layers, 10.0, *color);

@@ -98,7 +98,19 @@ fn remote_identity(value: &str) -> Option<(String, String)> {
         return Some((host.to_ascii_lowercase(), path(repository)));
     }
     let url = url::Url::parse(value).ok()?;
-    Some((url.host_str()?.to_ascii_lowercase(), path(url.path())))
+    let host = url.host_str()?.to_ascii_lowercase();
+    // Default ports stay implicit, so HTTPS and SSH clones still match. A custom port is part
+    // of the endpoint and keeps unrelated servers apart.
+    let port = match (url.scheme(), url.port()) {
+        ("ssh", Some(22)) => None,
+        (_, Some(port)) => Some(port),
+        _ => None,
+    };
+    let endpoint = match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    Some((endpoint, path(url.path())))
 }
 
 fn remote_of(dir: &Path) -> String {
@@ -235,5 +247,7 @@ mod tests {
         assert!(same_remote("https://example.test/team/project.git", "ssh://git@example.test/team/project.git"));
         assert!(!same_remote("https://example.test/team/project.git", "https://example.test/team/other.git"));
         assert!(!same_remote("https://example.test/team/project.git", "git@other.test:team/project.git"));
+        assert!(!same_remote("https://example.test:8443/team/project.git", "https://example.test:9443/team/project.git"));
+        assert!(same_remote("https://example.test:8443/team/project.git", "ssh://git@example.test:8443/team/project.git"));
     }
 }

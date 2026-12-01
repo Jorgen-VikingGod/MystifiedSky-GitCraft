@@ -1098,6 +1098,8 @@ impl App {
     pub(super) fn workspace_members_changed(&mut self, id: &str) {
         if self.launchpad.workspace == id {
             self.launchpad.workspace_remotes = None;
+            // Reject replies for the previous membership before the next draw requests a reload.
+            self.launchpad.workspace_request = 0;
         }
     }
 

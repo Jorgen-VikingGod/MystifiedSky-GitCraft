@@ -157,6 +157,7 @@ impl App {
             record["color"] = color;
         }
         self.settings.set("workspaces", list);
+        *self.workspace_revision.entry(id.to_owned()).or_default() += 1;
         self.workspace_members_changed(id);
     }
 
@@ -164,7 +165,7 @@ impl App {
     fn workspace_link(&mut self, id: &str, identity: &str, path: &str, overwrite: bool) {
         self.update_workspace(id, |repos| {
             if let Some(repo) = repos.iter_mut().find(|repo| repo_matches(repo, identity))
-                && (overwrite || repo.path.is_empty())
+                && (overwrite || repo.path.is_empty() || !repo.is_local())
             {
                 repo.path = path.to_owned();
             }
@@ -267,11 +268,7 @@ impl App {
                     service.connected = connected;
                     match result {
                         Ok(repos) => service.repos = repos,
-                        Err(error) => {
-                            if service.repos.is_empty() {
-                                service.error = Some(error);
-                            }
-                        }
+                        Err(error) => service.error = Some(error),
                     }
                     if let Some(keys) = keys {
                         let prefix = format!("{id}:");
@@ -787,8 +784,15 @@ impl App {
             })
             .collect();
         if targets.is_empty() {
-            return self.toast(false, "Every repository in this workspace is already on this machine");
+            let missing = workspace::repos(&record).iter().filter(|repo| !repo.is_local()).count();
+            let message = if missing > 0 {
+                "No missing repository has a saved remote. Use Locate… to link an existing folder."
+            } else {
+                "Every repository in this workspace is already on this machine"
+            };
+            return self.toast(false, message);
         }
+        let revision = self.workspace_revision.get(id).copied().unwrap_or(0);
         let total = targets.len();
         let id = id.to_owned();
         let root = root.to_owned();
@@ -824,6 +828,12 @@ impl App {
                 }
             }
             super::Msg::Apply(Box::new(move |app: &mut App| {
+                if app.workspace_revision.get(&id).copied().unwrap_or(0) != revision {
+                    let locations = cloned.iter().map(|(_, path)| path.as_str()).collect::<Vec<_>>().join(", ");
+                    let count = cloned.len();
+                    app.toast(false, format!("Cloned {count} of {total} repositories, but the workspace changed meanwhile. Clones: {locations}"));
+                    return;
+                }
                 for (identity, path) in &cloned {
                     app.workspace_link(&id, identity, path, false);
                 }
@@ -1069,10 +1079,16 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
             waited += 1;
         }
-        assert!(linked, "the clone did not link within the timeout");
+        let expected = clones.join("project");
+        if !linked {
+            let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+            let path = workspace::repos(&workspaces[0])[0].path.clone();
+            let toasts: Vec<String> = app.toasts.iter().map(|toast| toast.text.clone()).collect();
+            panic!("the clone did not link within the timeout: expected {}, got {path:?}; toasts: {toasts:?}", expected.display());
+        }
         let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
         let repo = &workspace::repos(&workspaces[0])[0];
-        assert!(crate::app::same_folder(&repo.path, &clones.join("project").to_string_lossy()));
+        assert!(crate::app::same_folder(&repo.path, &expected.to_string_lossy()));
         assert!(Path::new(&repo.path).join("README").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1312,6 +1328,41 @@ mod tests {
         assert_eq!(app.tabs.iter().filter(|tab| tab.kind == TabKind::Workspaces).count(), 1);
         assert_eq!(app.workspaces_page.selected.as_deref(), Some("b"));
         assert_eq!(app.active_tab().map(|tab| tab.title.as_str()), Some("Workspaces"));
+    }
+
+    #[test]
+    fn a_slow_clone_does_not_replace_a_newer_location() {
+        let base = std::env::temp_dir().join(format!(
+            "gitcraft-workspace-clone-race-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let source = base.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        assert!(gitcraft_core::git::run(&source, &["init", "-b", "main"]).ok);
+        assert!(gitcraft_core::git::run(&source, &["config", "user.name", "Test"]).ok);
+        assert!(gitcraft_core::git::run(&source, &["config", "user.email", "test@example.test"]).ok);
+        std::fs::write(source.join("README"), "hello\n").unwrap();
+        assert!(gitcraft_core::git::run(&source, &["add", "README"]).ok);
+        assert!(gitcraft_core::git::run(&source, &["commit", "-qm", "first"]).ok);
+        let remote = source.to_string_lossy().into_owned();
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": [
+            {"remote": remote, "name": "project"},
+        ]}]));
+        app.clone_workspace_repos("a", None, &base.join("clones").to_string_lossy());
+        // A newer Locate choice must survive the clone reply.
+        app.workspace_link("a", &remote, "/chosen/later", true);
+        for _ in 0..100 {
+            for message in app.inbox.take() {
+                app.handle(message);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+        assert_eq!(workspace::repos(&workspaces[0])[0].path, "/chosen/later");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
