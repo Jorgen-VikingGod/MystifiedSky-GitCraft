@@ -1279,19 +1279,30 @@ impl Engine {
                 if !upstream.ok || upstream.stdout.trim() != format!("refs/remotes/{remote_branch}") {
                     return done(git::GitOut::failed("The branch's upstream changed. Refresh and try again."), "");
                 }
-                // Never the remote's default branch, which the hosting service protects and others build on.
-                let remote = git::run(dir, &["config", "--get", &format!("branch.{name}.remote")]).stdout.trim().to_string();
-                let default = git::run(dir, &["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")]);
-                if !remote.is_empty() && default.stdout.trim() == format!("refs/remotes/{remote_branch}") {
+                // The upstream's own remote and branch from the branch's configuration: the short name can be
+                // ambiguous when remote names overlap (`origin` and `origin/fork`).
+                let config = |key: &str| git::run(dir, &["config", "--get", &format!("branch.{name}.{key}")]).stdout.trim().to_string();
+                let (remote, reference) = (config("remote"), config("merge"));
+                if remote.is_empty() || remote == "." || !reference.starts_with("refs/heads/") || !git::run(dir, &["check-ref-format", &reference]).ok {
+                    return done(git::GitOut::failed("The branch's upstream isn't a remote branch."), "");
+                }
+                // Never the remote's default branch. The remote itself is asked, as the clone's
+                // refs/remotes/<remote>/HEAD can be missing or stale; if it can't be asked, nothing is deleted.
+                let head = self.job(repo, "ls-remote", dir, &["ls-remote", "--symref", "--", &remote, "HEAD"]);
+                if !head.ok {
+                    return done(git::GitOut::failed(&format!("Could not check {remote}'s default branch, so nothing was deleted: {}", head.message())), "");
+                }
+                let default = head.stdout.lines().find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD").map(str::to_owned));
+                if default.as_deref() == Some(reference.as_str()) {
                     return done(git::GitOut::failed(&format!("{remote_branch} is the remote's default branch. Delete {name} only, or change the default branch on the hosting service first.")), "");
                 }
                 let local = self.perform_locked(repo, Action::DeleteBranch { name: name.clone() });
                 if !local.ok {
                     return local;
                 }
-                let deleted = self.perform_locked(repo, Action::DeleteRemoteBranch { remote_branch: remote_branch.clone() });
+                let deleted = self.job(repo, "push", dir, &["push", "--delete", "--", &remote, &reference]);
                 if !deleted.ok {
-                    return ActionResult { ok: false, message: format!("Deleted {name} locally. Could not delete {remote_branch}: {}", deleted.message) };
+                    return ActionResult { ok: false, message: format!("Deleted {name} locally. Could not delete {remote_branch}: {}", deleted.message()) };
                 }
                 ActionResult { ok: true, message: format!("Deleted {name} and {remote_branch}") }
             }

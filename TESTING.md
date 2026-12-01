@@ -126,6 +126,12 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 2. Repeat on a disposable desktop environment with no FileManager1 handler and a working default directory opener. Check that GitCraft opens the file’s containing folder.
 3. Record the distribution, desktop environment, file manager, whether FileManager1 was available, and what appeared in each case.
 
+### Deleting a branch and its remote branch
+
+1. In a disposable repository with a disposable remote (a local bare repository works), push a branch with an upstream. Right-click it in the graph or the left panel and choose **Delete <branch> and <remote>/<branch>…**, then **Delete Both**. Check that the local and remote branches are gone and that **Undo** restores the local branch.
+2. Make that remote's `HEAD` point at a second pushed branch (`git --git-dir <remote> symbolic-ref HEAD refs/heads/<branch>`) while the clone's `refs/remotes/<remote>/HEAD` still names another branch. Choosing the combined deletion for the second branch must refuse and leave both branches.
+3. Open the menu, change the branch's upstream from a terminal, then confirm. Nothing must be deleted. Repeat with the remote unreachable: nothing must be deleted either.
+
 ### Repository, history, and diff workflows
 
 - In Launchpad, verify the signed-out state. Load results from two test providers and make one return a permission error. Confirm the successful rows remain visible, the error names the affected provider, and **Retry** reloads that provider. Apply a search for an absent title to verify the filtered empty state.

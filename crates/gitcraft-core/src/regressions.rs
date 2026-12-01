@@ -1495,18 +1495,24 @@ fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upst
     let folder=fixture("gitcraft-delete-both-");let d=folder.path();let bare=folder.path().join("remote.git");
     assert!(git::run(d,&["init","--bare","-q",&bare.to_string_lossy()]).ok);assert!(git::run(d,&["remote","add","origin",&bare.to_string_lossy()]).ok);
     assert!(git::run(d,&["push","-qu","origin","main"]).ok);
-    for b in ["topic","trunk","moved"] {assert!(git::run(d,&["branch",b]).ok);assert!(git::run(d,&["push","-qu","origin",b]).ok);}
+    for b in ["topic","trunk","moved","fork/x"] {assert!(git::run(d,&["branch",b]).ok);assert!(git::run(d,&["push","-qu","origin",b]).ok);}
     let remote_has=|b:&str| git::run(d,&["--git-dir",&bare.to_string_lossy(),"rev-parse","--verify",&format!("refs/heads/{b}")]).ok;
     let local_has=|b:&str| git::run(d,&["rev-parse","--verify",&format!("refs/heads/{b}")]).ok;
     let engine=Engine::default();let repo=d.to_string_lossy();
     let both=|name:&str,remote:&str| engine.perform(&repo,Action::DeleteBranchAndRemote {name:name.into(),remote_branch:remote.into()});
     let r=both("topic","origin/topic");assert!(r.ok,"{}",r.message);assert!(!local_has("topic")&&!remote_has("topic"));
-    // The remote's default branch is never deleted on the remote, nor the local branch with it.
-    assert!(git::run(d,&["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/trunk"]).ok);
+    // The remote's own default branch is never deleted, even when the clone's origin/HEAD is stale.
+    assert!(git::run(d,&["--git-dir",&bare.to_string_lossy(),"symbolic-ref","HEAD","refs/heads/trunk"]).ok);
+    assert!(git::run(d,&["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"]).ok);
     let r=both("trunk","origin/trunk");assert!(!r.ok&&r.message.contains("default branch"),"{}",r.message);assert!(local_has("trunk")&&remote_has("trunk"));
     // An upstream that changed after the menu was shown deletes nothing.
     assert!(git::run(d,&["branch","--set-upstream-to=origin/main","moved"]).ok);
     let r=both("moved","origin/moved");assert!(!r.ok&&r.message.contains("upstream changed"),"{}",r.message);assert!(local_has("moved")&&remote_has("moved"));
+    // Overlapping remote names: origin's fork/x is deleted, not x on a remote named origin/fork.
+    let other=folder.path().join("other.git");assert!(git::run(d,&["init","--bare","-q",&other.to_string_lossy()]).ok);
+    assert!(git::run(d,&["remote","add","origin/fork",&other.to_string_lossy()]).ok);assert!(git::run(d,&["push","-q",&other.to_string_lossy(),"main:refs/heads/x"]).ok);
+    let r=both("fork/x","origin/fork/x");assert!(r.ok,"{}",r.message);assert!(!local_has("fork/x")&&!remote_has("fork/x"));
+    assert!(git::run(d,&["--git-dir",&other.to_string_lossy(),"rev-parse","--verify","refs/heads/x"]).ok);
 }
 
 /// A fixture with `topic` tracking `origin/topic`, where the remote branch moved on by `remote_commits` commits that edit `file.txt`.
