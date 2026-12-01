@@ -477,6 +477,11 @@ pub fn whoami_id(id: &str) -> Result<String, String> {
     Ok(name.unwrap_or_else(|| "connected".into()))
 }
 
+/// Whether a token is saved for this service, without asking the service who it belongs to.
+pub fn connected(id: &str) -> bool {
+    matches!(secret_lookup(&secret_name(id)), Ok(Some(_)))
+}
+
 pub fn status(id: &str) -> ServiceStatus {
     let mut st = ServiceStatus { id: id.into(), label: label(id).into(), host: host_of(id), ..Default::default() };
     match secret_lookup(&secret_name(id)) {

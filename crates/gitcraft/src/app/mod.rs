@@ -61,6 +61,8 @@ pub enum TabKind {
     Repo(String),
     /// Pull requests and issues across services, opened from the rocket in the tabs bar.
     Launchpad,
+    /// One workspace's dashboard, kept open while its repositories are worked on.
+    Workspace(String),
 }
 
 #[derive(Clone, Debug)]
@@ -293,6 +295,12 @@ pub struct App {
     pub(crate) launchpad: hosting::Launchpad,
     /// Counts the Launchpad resets, so a page requested before one is dropped.
     pub(crate) launchpad_generation: u64,
+    /// What each open workspace tab is showing: search, filter and cached status reads.
+    workspace_ui: HashMap<String, workspace::WorkspaceUi>,
+    /// The hosting repositories being chosen for a workspace, while that dialog is open.
+    hosted_picker: Option<workspace::HostedPicker>,
+    /// Repositories last listed by each hosting account, shown at once the next time.
+    hosted_cache: HashMap<String, Vec<gitcraft_core::hosting_api::HostedRepo>>,
     /// A Start a Pull Request dialog waiting for AI text: tab, branch, target.
     /// The pull request form waiting for its AI text: the tab, branch, target, draft choice and the request's id.
     pub(crate) pr_waiting: Option<(u64, String, String, bool, u64)>,
@@ -386,6 +394,9 @@ impl App {
             open_pr_queries: hosting::OpenPrQueries::default(),
             launchpad: Default::default(),
             launchpad_generation: 0,
+            workspace_ui: HashMap::new(),
+            hosted_picker: None,
+            hosted_cache: HashMap::new(),
             pr_waiting: None,
             primary: None,
             pending_clones: Vec::new(),
@@ -735,6 +746,9 @@ impl App {
     fn close_tab_now(&mut self, id: u64) {
         let Some(at) = self.tabs.iter().position(|t| t.id == id) else { return };
         let tab = self.tabs.remove(at);
+        if let TabKind::Workspace(workspace) = &tab.kind {
+            self.workspace_ui.remove(workspace);
+        }
         if let Some(mut r) = self.repos.remove(&id) {
             r.cancel_reads();
         }

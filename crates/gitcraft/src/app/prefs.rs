@@ -268,7 +268,7 @@ impl App {
         let Some(w) = ws.get(index) else { return };
         let Some(id) = w["id"].as_str().map(str::to_owned) else { return };
         self.settings.set("activeWorkspace", id.clone());
-        self.workspace_dashboard(&id);
+        self.open_workspace_tab(&id);
     }
 
     pub(crate) fn workspaces_dialog(&mut self) {
@@ -856,10 +856,11 @@ mod tests {
             {"id": "beta", "name": "Beta", "repos": ["/beta"]},
         ]));
         app.open_workspace_dashboard(0);
+        assert!(matches!(app.active_tab().map(|tab| &tab.kind), Some(crate::app::TabKind::Workspace(id)) if id == "alpha"));
         let render = |app: &mut App| ctx.run_ui(egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(930.0, 669.0))),
             ..Default::default()
-        }, |_| app.draw_dialog(&ctx));
+        }, |ui| app.workspace_page(ui, "alpha"));
         render(&mut app).textures_delta.clear();
         let mut output = render(&mut app);
         let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -867,7 +868,6 @@ mod tests {
             _ => None,
         }).collect();
         output.textures_delta.clear();
-        assert_eq!(app.dialog.as_ref().map(|dialog| dialog.title.as_str()), Some("Workspace · Alpha"));
         assert!(texts.iter().any(|text| text == "alpha"));
         assert!(!texts.iter().any(|text| text == "beta" || text == "/beta"));
     }

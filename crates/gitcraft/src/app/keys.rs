@@ -866,7 +866,7 @@ impl App {
                 PaletteAction::History(file, blame) => self.open_history(tab, &file, if blame { super::repo::HistoryMode::Blame } else { super::repo::HistoryMode::History }),
                 PaletteAction::Theme(id) => self.set_theme(id),
                 PaletteAction::Profile(i) => self.switch_profile(i),
-                PaletteAction::Workspace(i) => self.open_workspace(i),
+                PaletteAction::Workspace(i) => self.open_workspace_dashboard(i),
                 PaletteAction::OpenIn(tool) => {
                     if let Some(path) = self.repo(tab).map(|r| r.path.clone())
                         && let Err(e) = gitcraft_core::external::open_editor(&path, None, tool, "", "", "")

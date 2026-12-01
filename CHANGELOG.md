@@ -8,9 +8,9 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - A branch with an open pull request offers “View pull request #N on <host>” and “Copy link for pull request #N” in its context menu, in the graph and the left panel. ([#135](https://github.com/MystifiedSky/GitCraft/pull/135))
 - Syntax colours cover more common formats, including TypeScript, TSX, JSX, module scripts, TOML, INI, SCSS, Kotlin, Swift, Dockerfile, CMake and Terraform, in File, Inline and Split views and the Hunk view. Comment shortcuts recognise the same formats. ([#136](https://github.com/MystifiedSky/GitCraft/pull/136))
-- Open a workspace dashboard to see each repository's branch, changes, and ahead/behind counts, filter by changes or missing clones, and fetch, pull, open, or remove repositories together.
+- Open a workspace dashboard in its own tab to see each repository's branch, changes, and ahead/behind counts, filter by changes or missing clones, and fetch, pull, open, or remove repositories together.
 
-- Add repositories to a workspace by folder or remote URL, clone the ones missing on this machine into a chosen folder, or point an entry at an existing clone. Export a workspace to a file and import it on another machine; each saved repository keeps its remote.
+- Add repositories to a workspace by folder, remote URL, or from a connected GitHub, GitLab, Bitbucket, Azure DevOps, Gitea or Forgejo account. Choose HTTPS or SSH for each hosted repository, and the last choice becomes the default. Clone the ones missing on this machine into a chosen folder, or point an entry at an existing clone. Export a workspace to a file and import it on another machine; each saved repository keeps its remote.
 
 - Drag a branch in the left panel onto another branch, there or in the graph, for the same actions as dragging branch labels in the graph: merge, rebase, fast-forward, push, or start a pull request. ([#133](https://github.com/MystifiedSky/GitCraft/pull/133))
 
@@ -194,6 +194,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Move the Rust backend into its own crate, `crates/gitcraft-core`, which no longer depends on Tauri. `cargo build` and `cargo test` cover the whole workspace.
 
 ### Fixed
+
+- The hosted repository picker keeps its Add button visible with long repository lists, shows the last list at once while refreshing it, and checks saved accounts without an extra sign-in request.
 
 - Protect working files and saved stashes when recovering conflicts or restoring Git LFS content. Abort confirmations verify that the same Git operation is still active. Recovery controls stay clear of the status text when the graph is narrow. Keep open dialogs and drafts intact when a review completes in the background. Working-file previews avoid Git index refreshes that could repeatedly restart loading. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 - Closing a commit comparison restores the previously selected commit or file. Press Escape from the graph or use Close comparison in the details pane. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))

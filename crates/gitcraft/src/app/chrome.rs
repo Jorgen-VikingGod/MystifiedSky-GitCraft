@@ -162,6 +162,7 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c.app)).show(ui, |ui| match kind {
             Some(TabKind::Repo(path)) => self.repo_screen(ui, id, &path),
             Some(TabKind::Launchpad) => self.launchpad(ui),
+            Some(TabKind::Workspace(workspace)) => self.workspace_page(ui, &workspace),
             _ => self.start_screen(ui),
         });
     }

@@ -63,10 +63,19 @@ fn manual_tab_width(saved: Option<f32>) -> Option<f32> {
     saved.filter(|w| w.is_finite()).map(|w| w.clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH))
 }
 
+/// The mark a tab shows before its title.
+fn tab_icon(tab: &Tab) -> Option<Icon> {
+    match &tab.kind {
+        TabKind::Repo(_) => Some(Icon::GitBranch),
+        TabKind::Workspace(_) => Some(Icon::Layers),
+        _ => None,
+    }
+}
+
 /// The width a tab needs to show its whole title.
 fn natural_tab_width(ui: &Ui, tab: &Tab) -> f32 {
     let galley = ui.painter().layout_no_wrap(tab.title.clone(), FontId::proportional(TAB_FONT_SIZE), Color32::WHITE);
-    let icon = if tab.path().is_some() { TAB_ICON } else { 0.0 };
+    let icon = if tab_icon(tab).is_some() { TAB_ICON } else { 0.0 };
     let padding = TAB_PADDING + icon + TAB_GAP + TAB_CLOSE + TAB_CLOSE_MARGIN;
     (padding + galley.size().x).max(MIN_TAB_WIDTH)
 }
@@ -113,9 +122,9 @@ fn paint_tab(ui: &Ui, rect: Rect, tab: &Tab, fill: Color32, ink: Color32) {
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::ZERO, fill);
     let mut x = rect.left() + TAB_PADDING;
-    if tab.path().is_some() {
+    if let Some(icon) = tab_icon(tab) {
         let center = pos2(x + TAB_ICON / 2.0, rect.center().y);
-        icons::paint(ui, Rect::from_center_size(center, Vec2::splat(TAB_ICON_GLYPH)), Icon::GitBranch, TAB_ICON_GLYPH, ink.gamma_multiply(0.7));
+        icons::paint(ui, Rect::from_center_size(center, Vec2::splat(TAB_ICON_GLYPH)), icon, TAB_ICON_GLYPH, ink.gamma_multiply(0.7));
         x += TAB_ICON;
     }
     let title_room = (tab_close_rect(rect).left() - TAB_GAP - x).max(0.0);
