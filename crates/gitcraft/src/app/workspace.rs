@@ -1218,6 +1218,16 @@ mod tests {
     }
 
     #[test]
+    fn the_add_repositories_form_keeps_add_as_the_enter_choice() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": []}]));
+        app.add_workspace_repos_dialog("a");
+        let dialog = app.dialog.as_ref().unwrap();
+        assert_eq!(dialog.choices.last().map(|choice| choice.label.as_str()), Some("Add"));
+    }
+
+    #[test]
     fn the_hosted_picker_lists_account_repositories() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
