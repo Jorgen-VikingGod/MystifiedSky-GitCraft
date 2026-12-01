@@ -38,6 +38,7 @@ pub mod terminal;
 pub mod updates;
 pub mod watch_plan;
 pub mod watch;
+pub mod workspace;
 pub mod workspace_import;
 pub mod worktrees;
 #[cfg(test)]

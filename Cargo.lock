@@ -1748,6 +1748,7 @@ dependencies = [
  "similar",
  "spellbook",
  "syntect",
+ "tempfile",
  "two-face",
  "unicode-properties",
  "unicode-segmentation",

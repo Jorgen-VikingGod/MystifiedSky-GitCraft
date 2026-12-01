@@ -1,9 +1,8 @@
 //! The status bar, the screen of the tab in front (start screen, repository, Launchpad) and
 //! the toasts.
 
-use super::widgets::Tip;
+use super::widgets::{Kind, Tip};
 use super::dialogs::{Body, Dialog};
-use super::widgets::Kind;
 use super::icons::{self, Icon};
 use super::menu::RELEASES_URL;
 use super::theme::{BAD, GOOD, p};
@@ -162,6 +161,7 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c.app)).show(ui, |ui| match kind {
             Some(TabKind::Repo(path)) => self.repo_screen(ui, id, &path),
             Some(TabKind::Launchpad) => self.launchpad(ui),
+            Some(TabKind::Workspaces) => self.workspaces_page(ui),
             _ => self.start_screen(ui),
         });
     }
@@ -293,19 +293,6 @@ impl App {
         }
         ui.add_space(20.0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new(locale.text("Workspaces")).size(12.0).color(c.fg));
-        ui.add_space(4.0);
-        let ws: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
-        for (i, w) in ws.iter().enumerate() {
-            let repos = w["repos"].as_array().map(|a| a.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-            if link(ui, &format!("{} ({})", w["name"].as_str().unwrap_or("Workspace"), w["repos"].as_array().map_or(0, Vec::len)), 12.0).tip(repos).clicked() {
-                self.open_workspace(i);
-            }
-        }
-        if link(ui, locale.text(if ws.is_empty() { "Create a workspace" } else { "Manage workspaces" }), 12.0).clicked() {
-            self.workspaces_dialog();
-        }
-        ui.add_space(20.0);
         ui.label(RichText::new(locale.text("Resources")).size(12.0).color(c.fg));
         ui.add_space(4.0);
         let sample = if self.sample_loading { "Preparing…" } else { "Try the sample project" };

@@ -63,11 +63,33 @@ fn manual_tab_width(saved: Option<f32>) -> Option<f32> {
     saved.filter(|w| w.is_finite()).map(|w| w.clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH))
 }
 
+/// The mark a tab shows before its title.
+fn tab_icon(tab: &Tab) -> Option<Icon> {
+    match &tab.kind {
+        TabKind::Repo(_) => Some(Icon::GitBranch),
+        TabKind::Workspaces => Some(Icon::Layers),
+        _ => None,
+    }
+}
+
+/// The workspaces whose repositories include this tab. One tab may belong to several.
+fn tab_markers<'a>(tab: &Tab, memberships: &'a [(String, String, Color32)]) -> Vec<(&'a str, Color32)> {
+    let Some(path) = tab.path() else { return Vec::new() };
+    let mut markers: Vec<(&str, Color32)> = Vec::new();
+    for (repo, name, color) in memberships {
+        if super::same_folder(repo, path) && !markers.iter().any(|(known, _)| *known == name.as_str()) {
+            markers.push((name, *color));
+        }
+    }
+    markers
+}
+
 /// The width a tab needs to show its whole title.
-fn natural_tab_width(ui: &Ui, tab: &Tab) -> f32 {
+fn natural_tab_width(ui: &Ui, tab: &Tab, markers: usize) -> f32 {
     let galley = ui.painter().layout_no_wrap(tab.title.clone(), FontId::proportional(TAB_FONT_SIZE), Color32::WHITE);
-    let icon = if tab.path().is_some() { TAB_ICON } else { 0.0 };
-    let padding = TAB_PADDING + icon + TAB_GAP + TAB_CLOSE + TAB_CLOSE_MARGIN;
+    let icon = if tab_icon(tab).is_some() { TAB_ICON } else { 0.0 };
+    let logos = if markers > 0 { 14.0 * markers.min(2) as f32 + 2.0 } else { 0.0 };
+    let padding = TAB_PADDING + icon + TAB_GAP + TAB_CLOSE + TAB_CLOSE_MARGIN + logos;
     (padding + galley.size().x).max(MIN_TAB_WIDTH)
 }
 
@@ -108,20 +130,37 @@ fn tab_close_rect(rect: Rect) -> Rect {
     Rect::from_center_size(center, Vec2::splat(TAB_CLOSE))
 }
 
-/// A tab's background, branch icon and title.
-fn paint_tab(ui: &Ui, rect: Rect, tab: &Tab, fill: Color32, ink: Color32) {
+/// How many workspace markers fit before the close button, keeping room for the title.
+fn visible_markers(title_area: f32, markers: usize) -> usize {
+    markers.min(2).min((((title_area - 24.0) / 14.0).floor().max(0.0)) as usize)
+}
+
+/// A tab's background, branch icon, title and workspace dots.
+fn paint_tab(ui: &Ui, rect: Rect, tab: &Tab, fill: Color32, ink: Color32, markers: &[(&str, Color32)]) {
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::ZERO, fill);
     let mut x = rect.left() + TAB_PADDING;
-    if tab.path().is_some() {
+    if let Some(icon) = tab_icon(tab) {
         let center = pos2(x + TAB_ICON / 2.0, rect.center().y);
-        icons::paint(ui, Rect::from_center_size(center, Vec2::splat(TAB_ICON_GLYPH)), Icon::GitBranch, TAB_ICON_GLYPH, ink.gamma_multiply(0.7));
+        icons::paint(ui, Rect::from_center_size(center, Vec2::splat(TAB_ICON_GLYPH)), icon, TAB_ICON_GLYPH, ink.gamma_multiply(0.7));
         x += TAB_ICON;
     }
-    let title_room = (tab_close_rect(rect).left() - TAB_GAP - x).max(0.0);
+    let title_area = (tab_close_rect(rect).left() - TAB_GAP - x).max(0.0);
+    let count = visible_markers(title_area, markers.len());
+    let logos = if count > 0 { 14.0 * count as f32 + 2.0 } else { 0.0 };
+    let title_room = (title_area - logos).max(0.0);
     let galley = painter.layout_no_wrap(tab.title.clone(), FontId::proportional(TAB_FONT_SIZE), ink);
     let galley = if galley.size().x > title_room { truncated(ui, &tab.title, title_room, ink) } else { galley };
     painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    if count > 0 {
+        let mut cx = tab_close_rect(rect).left() - 10.0 - 14.0 * (count as f32 - 1.0);
+        for (_, color) in markers.iter().take(count) {
+            let center = pos2(cx, rect.center().y);
+            painter.circle_filled(center, 6.5, color.gamma_multiply(0.2));
+            icons::paint(ui, Rect::from_center_size(center, Vec2::splat(10.0)), Icon::Layers, 10.0, *color);
+            cx += 14.0;
+        }
+    }
 }
 
 /// The thin dark line between tabs.
@@ -165,15 +204,7 @@ impl App {
             .show(ui, |ui| {
                 let bar = ui.max_rect();
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let workspace = self.active_workspace_name().map(str::to_owned);
-                let workspace_width = workspace.as_ref().map_or(0.0, |name| {
-                    if bar.width() < 720.0 {
-                        SLOT_WIDTH
-                    } else {
-                        let width = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(12.0), c.fg).size().x;
-                        (width + 38.0).clamp(64.0, 154.0)
-                    }
-                });
+                let memberships = self.workspace_memberships();
                 let rects = ui.horizontal(|ui| {
                     if icon_tab(ui, Icon::Folder, "Repositories (start screen)", false).clicked() {
                         self.new_tab();
@@ -182,7 +213,11 @@ impl App {
                     if icon_tab(ui, Icon::Rocket, "Launchpad", on_launchpad).clicked() {
                         self.open_launchpad();
                     }
-                    let rects = self.tab_strip(ui, workspace_width);
+                    let on_workspaces = self.active_tab().is_some_and(|t| t.kind == TabKind::Workspaces);
+                    if icon_tab(ui, Icon::Layers, "Workspaces", on_workspaces).clicked() {
+                        self.open_workspaces_tab();
+                    }
+                    let rects = self.tab_strip(ui, &memberships);
                     let new_tip = format!("New tab ({})", self.keys_of("nav:newTab").map(|k| super::keys::label(&k)).unwrap_or_default());
                     if icon_tab(ui, Icon::Plus, &new_tip, false).clicked() {
                         self.new_tab();
@@ -211,29 +246,10 @@ impl App {
                         list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &list_tip));
                         let list = list.tip(list_tip);
                         egui::Popup::menu(&list).id(tabs_list_id()).align(egui::RectAlign::BOTTOM_END).show(|ui| self.tabs_list(ui));
-                        if let Some(name) = &workspace {
-                            let (rect, response) = ui.allocate_exact_size(vec2(workspace_width, HEIGHT), Sense::click());
-                            let label = format!("Workspace {name}");
-                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-                            let label_visible = workspace_width > SLOT_WIDTH;
-                            let background = rect.shrink2(vec2(4.0, 4.0));
-                            ui.painter().rect_filled(background, CornerRadius::same(4), if response.hovered() { c.white(0.13) } else { c.white(0.06) });
-                            let x = if label_visible { rect.left() + 15.0 } else { rect.center().x };
-                            let glyph = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(14.0));
-                            icons::paint(ui, glyph, Icon::Layers, 14.0, c.link);
-                            if label_visible {
-                                let text = super::widgets::fit(ui, name, FontId::proportional(12.0), c.fg, rect.right() - glyph.right() - 10.0);
-                                let pos = pos2(glyph.right() + 5.0, rect.center().y - text.size().y / 2.0);
-                                ui.painter().galley(pos, text, c.fg);
-                            }
-                            if response.tip(label).clicked() {
-                                self.workspaces_dialog();
-                            }
-                        }
                     });
                     rects
                 }).inner;
-                self.drag_ghost(ui, &rects);
+                self.drag_ghost(ui, &rects, &memberships);
                 self.drop_dragged_tab(ui, &rects);
                 // The bar's lower edge.
                 ui.painter().line_segment([bar.left_bottom() - vec2(0.0, 0.5), bar.right_bottom() - vec2(0.0, 0.5)], Stroke::new(1.0, c.black(0.3)));
@@ -279,11 +295,11 @@ impl App {
         }
     }
 
-    fn tab_strip(&mut self, ui: &mut Ui, workspace_width: f32) -> Vec<(u64, Rect)> {
+    fn tab_strip(&mut self, ui: &mut Ui, memberships: &[(String, String, Color32)]) -> Vec<(u64, Rect)> {
         self.group_worktree_tabs();
         let (profile, _) = self.settings.active_profile();
         // New Tab and the two right slots sit beside the settings and profile buttons.
-        let reserved = 2.0 * ICON_TAB + 2.0 * SLOT_WIDTH + profile_width(ui, &profile) + workspace_width;
+        let reserved = 2.0 * ICON_TAB + 2.0 * SLOT_WIDTH + profile_width(ui, &profile);
         let room = (ui.available_width() - reserved).max(MIN_TAB_WIDTH);
         egui::ScrollArea::horizontal()
             .id_salt("tab_strip")
@@ -293,12 +309,12 @@ impl App {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.horizontal_centered(|ui| {
                     let shown: Vec<u64> = self.tabs.iter().filter(|t| t.kind != TabKind::Launchpad).map(|t| t.id).collect();
-                    let widths = self.tab_widths(ui, &shown, room);
+                    let widths = self.tab_widths(ui, &shown, room, memberships);
                     let mut rects = Vec::with_capacity(shown.len());
                     for (i, id) in shown.iter().enumerate() {
                         let first = i == 0;
                         let last = i + 1 == shown.len();
-                        rects.push((*id, self.tab(ui, *id, widths[i], first, last)));
+                        rects.push((*id, self.tab(ui, *id, widths[i], first, last, memberships)));
                     }
                     rects
                 }).inner
@@ -306,7 +322,7 @@ impl App {
     }
 
     /// Each tab's width, with dragged widths fixed and the others sharing `room`.
-    fn tab_widths(&self, ui: &Ui, ids: &[u64], room: f32) -> Vec<f32> {
+    fn tab_widths(&self, ui: &Ui, ids: &[u64], room: f32, memberships: &[(String, String, Color32)]) -> Vec<f32> {
         let mut manual = Vec::with_capacity(ids.len());
         let mut natural = Vec::with_capacity(ids.len());
         let mut fixed = 0.0;
@@ -315,7 +331,7 @@ impl App {
             let saved = tab.and_then(|t| t.path()).and_then(|path| manual_tab_width(self.settings.tab_width(path)));
             fixed += saved.unwrap_or(0.0);
             manual.push(saved);
-            natural.push(tab.map_or(MIN_TAB_WIDTH, |tab| natural_tab_width(ui, tab)));
+            natural.push(tab.map_or(MIN_TAB_WIDTH, |tab| natural_tab_width(ui, tab, tab_markers(tab, memberships).len())));
         }
         let auto: Vec<usize> = (0..ids.len()).filter(|&i| manual[i].is_none()).collect();
         let wanted: Vec<f32> = auto.iter().map(|&i| natural[i]).collect();
@@ -333,9 +349,10 @@ impl App {
     }
 
     /// One tab; returns where it was drawn.
-    fn tab(&mut self, ui: &mut Ui, id: u64, width: f32, first: bool, last: bool) -> Rect {
+    fn tab(&mut self, ui: &mut Ui, id: u64, width: f32, first: bool, last: bool, memberships: &[(String, String, Color32)]) -> Rect {
         let c = p();
         let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() else { return Rect::NOTHING };
+        let markers = tab_markers(&tab, memberships);
         let active = id == self.active;
         let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, &tab.title));
@@ -349,7 +366,7 @@ impl App {
         let hovered = response.hovered() || response.contains_pointer();
         let fill = if active { c.toolbar } else if hovered { c.white(0.05) } else { Color32::TRANSPARENT };
         let ink = if active { c.white(1.0) } else { c.white(0.75) };
-        paint_tab(ui, rect, &tab, fill, ink);
+        paint_tab(ui, rect, &tab, fill, ink, &markers);
 
         let close = tab_close_rect(rect);
         let close_response = ui.interact(close, Id::NULL.with(("tab_close", id)), Sense::click());
@@ -372,7 +389,12 @@ impl App {
             let underline = Rect::from_min_max(pos2(rect.left() + 1.0, rect.bottom() - 8.0), pos2(rect.right() - 1.0, rect.bottom() - 5.0));
             ui.painter().rect_filled(underline, CornerRadius::ZERO, color);
         }
-        let response = response.tip(tab.path().unwrap_or(&tab.title).to_owned());
+        let mut tip = tab.path().unwrap_or(&tab.title).to_owned();
+        if !markers.is_empty() {
+            tip.push_str("\nWorkspace: ");
+            tip.push_str(&markers.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "));
+        }
+        let response = response.tip(tip);
 
         if close_response.clicked() || response.middle_clicked() {
             self.close_tab(id);
@@ -426,7 +448,7 @@ impl App {
     }
 
     /// The tab that follows the pointer while it is dragged.
-    fn drag_ghost(&self, ui: &Ui, rects: &[(u64, Rect)]) {
+    fn drag_ghost(&self, ui: &Ui, rects: &[(u64, Rect)], memberships: &[(String, String, Color32)]) {
         let Some(drag) = &self.tab_drag else { return };
         let Some(tab) = self.tabs.iter().find(|t| t.id == drag.id) else { return };
         let Some((_, slot)) = rects.iter().find(|(id, _)| *id == drag.id) else { return };
@@ -434,7 +456,7 @@ impl App {
         let rect = Rect::from_min_size(pos2(pointer.x - drag.grab, slot.top()), vec2(slot.width(), HEIGHT));
         let c = p();
         ui.painter().rect_filled(rect.translate(vec2(1.0, 2.0)), CornerRadius::ZERO, c.black(0.25));
-        paint_tab(ui, rect, tab, c.toolbar, c.white(1.0));
+        paint_tab(ui, rect, tab, c.toolbar, c.white(1.0), &tab_markers(tab, memberships));
         icons::paint(ui, tab_close_rect(rect), Icon::X, 13.0, c.white(1.0));
         ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::ZERO, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
     }
@@ -650,17 +672,39 @@ mod tests {
     }
 
     #[test]
+    fn narrow_tabs_show_only_the_markers_that_fit() {
+        assert_eq!(visible_markers(19.0, 2), 0);
+        assert_eq!(visible_markers(43.0, 2), 1);
+        assert_eq!(visible_markers(53.0, 2), 2);
+        assert_eq!(visible_markers(53.0, 1), 1);
+    }
+
+    #[test]
+    fn a_tab_keeps_one_marker_per_workspace() {
+        let tab = Tab { id: 1, kind: TabKind::Repo("/repo".into()), title: "app".into() };
+        let memberships = vec![
+            ("/repo".to_owned(), "Alpha".to_owned(), Color32::from_rgb(1, 2, 3)),
+            ("/repo/".to_owned(), "Alpha".to_owned(), Color32::from_rgb(1, 2, 3)),
+            ("/other".to_owned(), "Beta".to_owned(), Color32::from_rgb(4, 5, 6)),
+        ];
+        let markers = tab_markers(&tab, &memberships);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].0, "Alpha");
+    }
+
+    #[test]
     fn longer_titles_ask_for_wider_tabs() {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let repo = |title: &str| Tab { id: 1, kind: TabKind::Repo("/repo".into()), title: title.into() };
-            let short = natural_tab_width(ui, &repo("app"));
-            let long = natural_tab_width(ui, &repo("a-much-longer-repository-name"));
+            let short = natural_tab_width(ui, &repo("app"), 0);
+            let long = natural_tab_width(ui, &repo("a-much-longer-repository-name"), 0);
             assert!(short >= MIN_TAB_WIDTH);
             assert!(long > short);
+            assert!(natural_tab_width(ui, &repo("app"), 1) > short);
             // The start tab has no branch icon, so the same title needs less room.
             let start = Tab { id: 2, kind: TabKind::Start, title: "New Tab".into() };
-            assert!(natural_tab_width(ui, &start) < natural_tab_width(ui, &repo("New Tab")));
+            assert!(natural_tab_width(ui, &start, 0) < natural_tab_width(ui, &repo("New Tab"), 0));
         });
         output.textures_delta.clear();
     }

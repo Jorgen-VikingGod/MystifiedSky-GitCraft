@@ -1097,8 +1097,19 @@ impl App {
     /// A service was connected or disconnected: read the hosted lists again.
     pub(crate) fn hosting_changed(&mut self) {
         self.hosted.clear();
+        self.hosted_cache.clear();
+        self.hosted_request = super::unique_id();
         self.open_pr_queries.invalidate(None);
         self.reset_launchpad();
+    }
+
+    /// A workspace's repositories changed: reload the Launchpad filter built from it.
+    pub(super) fn workspace_members_changed(&mut self, id: &str) {
+        if self.launchpad.workspace == id {
+            self.launchpad.workspace_remotes = None;
+            // Reject replies for the previous membership before the next draw requests a reload.
+            self.launchpad.workspace_request = 0;
+        }
     }
 
     fn want_remote(&mut self, tab: u64) {
@@ -2529,8 +2540,10 @@ impl App {
             self.launchpad.workspace.clear();
             return;
         };
-        let paths: Vec<_> = record["repos"].as_array().into_iter().flatten()
-            .filter_map(|path| path.as_str().map(str::to_owned)).collect();
+        let repos = gitcraft_core::workspace::repos(record);
+        let paths: Vec<String> = repos.iter().filter(|repo| !repo.path.is_empty() && repo.remote.is_empty()).map(|repo| repo.path.clone()).collect();
+        let remotes: Vec<String> = repos.iter().filter(|repo| !repo.remote.is_empty()).map(|repo| repo.remote.clone()).collect();
+        let total = paths.len() + remotes.len();
         self.launchpad.workspace_remotes = Some(Loaded::Loading);
         let request = super::unique_id();
         self.launchpad.workspace_request = request;
@@ -2538,6 +2551,11 @@ impl App {
         let gitlab = self.gitlab();
         self.spawn(move || {
             let mut result = WorkspaceRemotes { remotes: Vec::new(), errors: Vec::new() };
+            for url in &remotes {
+                if let Some(remote) = gitcraft_core::hosting::parse_remote(url, &gitlab) {
+                    result.remotes.push(remote);
+                }
+            }
             for path in &paths {
                 match gitcraft_core::session::try_remote_of(path, &gitlab) {
                     Ok(Some(remote)) => result.remotes.push(remote),
@@ -2545,7 +2563,9 @@ impl App {
                     Err(error) => result.errors.push(format!("{path}: {error}")),
                 }
             }
-            let state = if !paths.is_empty() && result.errors.len() == paths.len() {
+            let mut seen = std::collections::HashSet::new();
+            result.remotes.retain(|remote| seen.insert((remote.service.clone(), remote.host.clone(), remote.path.clone())));
+            let state = if total > 0 && result.errors.len() == total {
                 Loaded::Failed(result.errors.join("\n"))
             } else {
                 Loaded::Ready(result)
@@ -3199,6 +3219,21 @@ impl App {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn workspace_membership_change_invalidates_the_launchpad_request() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        app.launchpad.workspace = "a".into();
+        app.launchpad.workspace_request = 7;
+        app.launchpad.workspace_remotes = Some(Loaded::Loading);
+        app.workspace_members_changed("a");
+        assert!(app.launchpad.workspace_remotes.is_none());
+        assert_eq!(app.launchpad.workspace_request, 0);
+        app.launchpad.workspace_request = 7;
+        app.workspace_members_changed("b");
+        assert_eq!(app.launchpad.workspace_request, 7);
+    }
 
     #[test]
     fn partial_provider_reload_keeps_old_rows_and_takes_fresh_versions() {

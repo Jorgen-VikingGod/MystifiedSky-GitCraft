@@ -51,8 +51,6 @@ pub enum FieldKind {
     /// A folder path with a Browse button.
     Folder,
     Destination { suggest_from_url: bool },
-    /// Text shown as is.
-    Note,
 }
 
 #[derive(Clone)]
@@ -336,6 +334,14 @@ pub enum Pick {
     /// Save the given commits as a patch file.
     SavePatch(u64, Vec<String>),
     SaveFilePatch(u64, String, bool, bool),
+    /// Clone these workspace repositories (by remote or path), or every missing one.
+    WorkspaceClone(String, Option<Vec<String>>),
+    /// Point a workspace repository at the chosen folder.
+    WorkspaceLocate(String, String),
+    /// Save a workspace's file.
+    WorkspaceExport(String),
+    /// Open a workspace file another GitCraft exported.
+    WorkspaceImport,
     /// A preferences field.
     Pref(super::prefs_ui::Target),
 }
@@ -388,6 +394,10 @@ impl App {
             Pick::ApplyPatch(tab) => self.apply_patch_file(tab, path),
             Pick::SavePatch(tab, shas) => self.save_patch_to(tab, shas, path),
             Pick::SaveFilePatch(tab, file, staged, untracked) => self.save_file_patch_to(tab, file, staged, untracked, path),
+            Pick::WorkspaceClone(id, identity) => self.clone_workspace_repos(&id, identity, &path),
+            Pick::WorkspaceLocate(id, identity) => self.locate_workspace_repo(&id, &identity, &path),
+            Pick::WorkspaceExport(id) => self.export_workspace_file(&id, &path),
+            Pick::WorkspaceImport => self.import_workspace_file(&path),
             Pick::Pref(target) => {
                 if let Some(p) = self.prefs.as_mut() {
                     p.buffers.clear();
@@ -1379,7 +1389,6 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                             ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, c.fg2);
                             response.tip(display);
                         }
-                        FieldKind::Note => {}
                     }
                     if f.key == "depth" && !values.text("depth").trim().parse::<u32>().is_ok_and(|depth| depth > 0) {
                         ui.add_space(2.0);
