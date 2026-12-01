@@ -497,6 +497,65 @@ mod tests {
     }
 
     #[test]
+    fn double_clicking_a_repository_opens_it() {
+        let base = std::env::temp_dir().join(format!(
+            "gitcraft-workspace-open-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let dir = base.join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(gitcraft_core::git::run(&dir, &["init", "-b", "main"]).ok);
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": [
+            {"path": dir.to_string_lossy(), "name": "project"},
+        ]}]));
+        app.select_workspace("a");
+        let render = |app: &mut App, events, time| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        }, |ui| app.workspaces_page(ui));
+        render(&mut app, vec![], 1.0).textures_delta.clear();
+        let mut output = render(&mut app, vec![], 1.0);
+        let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "project" => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("the repository row is shown");
+        output.textures_delta.clear();
+        let click = |pos, time| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+            time: Some(time),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(click(pos, 1.0), |ui| app.workspaces_page(ui)).textures_delta.clear();
+        ctx.run_ui(click(pos, 1.1), |ui| app.workspaces_page(ui)).textures_delta.clear();
+        let mut waited = 0;
+        while waited < 100 {
+            let messages = app.inbox.take();
+            if messages.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                waited += 1;
+                continue;
+            }
+            for message in messages {
+                app.handle(message);
+            }
+            break;
+        }
+        assert!(app.tabs.iter().any(|tab| tab.path().is_some_and(|path| std::path::Path::new(path) == dir)));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn selecting_a_workspace_shows_its_repositories_in_the_page() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());

@@ -334,8 +334,8 @@ pub enum Pick {
     /// Save the given commits as a patch file.
     SavePatch(u64, Vec<String>),
     SaveFilePatch(u64, String, bool, bool),
-    /// Clone one workspace repository (its remote or path), or every missing one.
-    WorkspaceClone(String, Option<String>),
+    /// Clone these workspace repositories (by remote or path), or every missing one.
+    WorkspaceClone(String, Option<Vec<String>>),
     /// Point a workspace repository at the chosen folder.
     WorkspaceLocate(String, String),
     /// Save a workspace's file.

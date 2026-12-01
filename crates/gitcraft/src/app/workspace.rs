@@ -51,6 +51,8 @@ pub(super) struct HostedPicker {
     protocols: HashMap<String, bool>,
     /// Whether the next added repository uses SSH unless it has its own choice.
     default_ssh: bool,
+    /// Whether the added repositories are cloned right away.
+    clone_after: bool,
     /// Counts openings, so a reply for an earlier picker is dropped.
     request: u64,
 }
@@ -221,6 +223,7 @@ impl App {
             selected: HashSet::new(),
             protocols: HashMap::new(),
             default_ssh,
+            clone_after: true,
             request,
         });
         for service in super::prefs_ui::SERVICES.iter().filter(|service| service.hosting) {
@@ -298,7 +301,7 @@ impl App {
         });
         ui.add_space(8.0);
         let needle = picker.query.trim().to_lowercase();
-        let HostedPicker { services, selected, protocols, default_ssh, .. } = picker;
+        let HostedPicker { services, selected, protocols, default_ssh, clone_after, .. } = picker;
         let default_ssh = *default_ssh;
         // Keep the Add row inside the dialog, however many repositories are listed.
         let height = (ui.available_height() - 46.0).max(140.0);
@@ -385,12 +388,14 @@ impl App {
             if widgets::button(ui, Kind::Primary, Some(Icon::Plus), &label, 28.0, count > 0).clicked() {
                 add = true;
             }
+            widgets::checkbox(ui, clone_after, "Clone after adding", 12.0);
             if services.iter().all(|service| !service.loading && !service.connected)
                 && widgets::button(ui, Kind::Default, Some(Icon::Plug), "Open Integrations", 28.0, true).clicked()
             {
                 connect = true;
             }
         });
+        let clone_after = *clone_after;
         if connect {
             self.open_prefs(Some("integrations"));
             return true;
@@ -399,9 +404,14 @@ impl App {
             let workspace = picker.workspace.clone();
             let repos = selected_remote_repos(picker);
             let count = repos.len();
+            let remotes: Vec<String> = repos.iter().map(|repo| repo.remote.clone()).filter(|remote| !remote.is_empty()).collect();
+            let clone_now = clone_after && !remotes.is_empty();
             self.workspace_add(&workspace, repos);
             self.select_workspace(&workspace);
             self.toast(true, format!("Added {count} repositories to the workspace"));
+            if clone_now {
+                self.pick_folder("Choose where to clone the new repositories", Pick::WorkspaceClone(workspace, Some(remotes)));
+            }
             return true;
         }
         false
@@ -594,7 +604,7 @@ impl App {
                 self.workspace_remove(id, &identity);
                 self.toast(true, "Removed the repository from the workspace");
             }
-            Some(RowAction::Clone(identity)) => self.pick_folder("Choose where to clone the repository", Pick::WorkspaceClone(id.to_owned(), Some(identity))),
+            Some(RowAction::Clone(identity)) => self.pick_folder("Choose where to clone the repository", Pick::WorkspaceClone(id.to_owned(), Some(vec![identity]))),
             Some(RowAction::Locate(identity)) => self.pick_folder("Choose the repository folder", Pick::WorkspaceLocate(id.to_owned(), identity)),
             None => {}
         }
@@ -718,13 +728,13 @@ impl App {
         self.dialog = Some(dialog);
     }
 
-    /// Clone one repository or every missing one under `root`.
-    pub(super) fn clone_workspace_repos(&mut self, id: &str, identity: Option<String>, root: &str) {
+    /// Clone the given repositories, or every missing one, under `root`.
+    pub(super) fn clone_workspace_repos(&mut self, id: &str, identities: Option<Vec<String>>, root: &str) {
         let Some(record) = self.workspace_record(id) else { return };
         let targets: Vec<WorkspaceRepo> = workspace::repos(&record).into_iter()
             .filter(|repo| !repo.remote.is_empty())
-            .filter(|repo| match &identity {
-                Some(identity) => repo_matches(repo, identity),
+            .filter(|repo| match &identities {
+                Some(identities) => !repo.is_local() && identities.iter().any(|identity| repo_matches(repo, identity)),
                 None => !repo.is_local(),
             })
             .collect();
@@ -818,7 +828,7 @@ fn status_of(read: &CheckedRepository, generation: u64) -> Status {
 fn workspace_row(ui: &mut Ui, repo: &WorkspaceRepo, status: Option<&Status>) -> Option<RowAction> {
     let c = p();
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 56.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     if hovered {
         ui.painter().rect_filled(rect, CornerRadius::same(6), c.hoverrow);
@@ -849,7 +859,13 @@ fn workspace_row(ui: &mut Ui, repo: &WorkspaceRepo, status: Option<&Status>) -> 
     let subtitle_galley = widgets::fit_path(ui, &subtitle, FontId::proportional(11.0), c.fg3, text_width);
     ui.painter().galley(pos2(rect.left() + 32.0, rect.top() + 32.0), subtitle_galley, c.fg3);
     let name_rect = Rect::from_min_size(pos2(rect.left() + 32.0, rect.top() + 6.0), vec2(text_width, 42.0));
-    let full = if !repo.remote.is_empty() && !repo.path.is_empty() { format!("{}\n{}", repo.remote, repo.path) } else { subtitle.clone() };
+    let full = if !repo.remote.is_empty() && !repo.path.is_empty() {
+        format!("{}\n{}\nDouble-click to open", repo.remote, repo.path)
+    } else if local {
+        format!("{subtitle}\nDouble-click to open")
+    } else {
+        subtitle.clone()
+    };
     ui.interact(name_rect, ui.scope_id().with(("workspace_repo", &repo.remote, &repo.path)), Sense::hover()).tip(full);
 
     let mut action = None;
@@ -879,6 +895,13 @@ fn workspace_row(ui: &mut Ui, repo: &WorkspaceRepo, status: Option<&Status>) -> 
         }
     } else {
         let identity = if repo.remote.is_empty() { repo.path.clone() } else { repo.remote.clone() };
+        let remove = Rect::from_center_size(pos2(right - 11.0, rect.center().y), vec2(24.0, 24.0));
+        let hit = ui.interact(remove, ui.scope_id().with(("workspace_remove", &identity)), Sense::click()).tip("Remove from workspace");
+        icons::paint(ui, remove, Icon::Trash2, 14.0, if hit.hovered() { c.white(1.0) } else { c.fg2 });
+        if hit.clicked() {
+            action = Some(RowAction::Remove(identity.clone()));
+        }
+        right -= 28.0;
         if !repo.remote.is_empty() {
             let clone = Rect::from_min_size(pos2(right - 56.0, rect.center().y - 12.0), vec2(56.0, 24.0));
             let hit = ui.interact(clone, ui.scope_id().with(("workspace_clone", &identity)), Sense::click()).tip("Clone this repository");
@@ -899,6 +922,9 @@ fn workspace_row(ui: &mut Ui, repo: &WorkspaceRepo, status: Option<&Status>) -> 
         right -= 64.0;
     }
 
+    if local && response.double_clicked() {
+        action = Some(RowAction::Open(repo.path.clone()));
+    }
     let stats = Rect::from_min_max(pos2(rect.left() + 32.0 + text_width, rect.top()), pos2(right, rect.bottom()));
     let painter = ui.painter().with_clip_rect(stats);
     let mut x = right;
@@ -1079,6 +1105,7 @@ mod tests {
             selected: HashSet::from(["team/api".to_owned()]),
             protocols: HashMap::new(),
             default_ssh: false,
+            clone_after: true,
             request: 0,
         };
         let chosen = selected_remote_repos(&picker);
@@ -1089,6 +1116,7 @@ mod tests {
         let ssh = HostedPicker {
             protocols: HashMap::from([("team/api".to_owned(), true)]),
             default_ssh: false,
+            clone_after: true,
             ..picker
         };
         assert_eq!(selected_remote_repos(&ssh)[0].remote, "git@example.test:team/api.git");
@@ -1121,6 +1149,7 @@ mod tests {
             selected: HashSet::from(["team/api".to_owned()]),
             protocols: HashMap::new(),
             default_ssh: false,
+            clone_after: true,
             request: 0,
         });
         let render = |app: &mut App| ctx.run_ui(egui::RawInput {
@@ -1170,6 +1199,7 @@ mod tests {
             selected: HashSet::from(["team/repo0".to_owned()]),
             protocols: HashMap::new(),
             default_ssh: false,
+            clone_after: true,
             request: 0,
         });
         app.show_hosted_picker_dialog();
@@ -1203,6 +1233,21 @@ mod tests {
         assert_eq!(app.tabs.iter().filter(|tab| tab.kind == TabKind::Workspaces).count(), 1);
         assert_eq!(app.workspaces_page.selected.as_deref(), Some("b"));
         assert_eq!(app.active_tab().map(|tab| tab.title.as_str()), Some("Workspaces"));
+    }
+
+    #[test]
+    fn a_remote_only_repository_can_be_removed() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": [
+            {"remote": "https://example.test/team/api.git", "name": "api"},
+            {"remote": "https://example.test/team/web.git", "name": "web"},
+        ]}]));
+        app.workspace_remove("a", "https://example.test/team/api");
+        let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+        let repos = workspace::repos(&workspaces[0]);
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].remote, "https://example.test/team/web.git");
     }
 
     #[test]
