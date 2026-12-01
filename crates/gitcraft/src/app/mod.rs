@@ -304,6 +304,8 @@ pub struct App {
     hosted_picker: Option<workspace::HostedPicker>,
     /// Repositories last listed by each hosting account, shown at once the next time.
     hosted_cache: HashMap<String, Vec<gitcraft_core::hosting_api::HostedRepo>>,
+    /// The latest hosted-picker request, so an older reply cannot replace its cache.
+    hosted_request: u64,
     /// A Start a Pull Request dialog waiting for AI text: tab, branch, target.
     /// The pull request form waiting for its AI text: the tab, branch, target, draft choice and the request's id.
     pub(crate) pr_waiting: Option<(u64, String, String, bool, u64)>,
@@ -401,6 +403,7 @@ impl App {
             workspaces_page: Default::default(),
             hosted_picker: None,
             hosted_cache: HashMap::new(),
+            hosted_request: 0,
             pr_waiting: None,
             primary: None,
             pending_clones: Vec::new(),
@@ -790,6 +793,12 @@ impl App {
         // never has two tabs (file changes refresh only one of them).
         if let Some(path) = tab.path()
             && let Some(open) = self.tabs.iter().find(|t| t.path().is_some_and(|p| same_folder(p, path)))
+        {
+            self.activate(open.id);
+            return;
+        }
+        if tab.kind == TabKind::Workspaces
+            && let Some(open) = self.tabs.iter().find(|open| open.kind == TabKind::Workspaces)
         {
             self.activate(open.id);
             return;

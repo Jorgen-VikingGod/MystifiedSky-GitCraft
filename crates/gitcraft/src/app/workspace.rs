@@ -66,22 +66,23 @@ struct HostedService {
     error: Option<String>,
 }
 
-fn repo_key(repo: &HostedRepo) -> String {
-    if !repo.full_name.is_empty() {
+fn repo_key(service: &str, repo: &HostedRepo) -> String {
+    let identity = if !repo.full_name.is_empty() {
         repo.full_name.clone()
     } else if !repo.https_url.is_empty() {
         repo.https_url.clone()
     } else {
         repo.ssh_url.clone()
-    }
+    };
+    format!("{service}:{identity}")
 }
 
-fn uses_ssh(protocols: &HashMap<String, bool>, default_ssh: bool, repo: &HostedRepo) -> bool {
-    protocols.get(&repo_key(repo)).copied().unwrap_or(default_ssh)
+fn uses_ssh(protocols: &HashMap<String, bool>, default_ssh: bool, service: &str, repo: &HostedRepo) -> bool {
+    protocols.get(&repo_key(service, repo)).copied().unwrap_or(default_ssh)
 }
 
-fn remote_for(picker: &HostedPicker, repo: &HostedRepo) -> String {
-    if uses_ssh(&picker.protocols, picker.default_ssh, repo) && !repo.ssh_url.is_empty() {
+fn remote_for(picker: &HostedPicker, service: &str, repo: &HostedRepo) -> String {
+    if uses_ssh(&picker.protocols, picker.default_ssh, service, repo) && !repo.ssh_url.is_empty() {
         repo.ssh_url.clone()
     } else if !repo.https_url.is_empty() {
         repo.https_url.clone()
@@ -91,14 +92,18 @@ fn remote_for(picker: &HostedPicker, repo: &HostedRepo) -> String {
 }
 
 fn selected_remote_repos(picker: &HostedPicker) -> Vec<WorkspaceRepo> {
-    picker.services.iter().flat_map(|service| &service.repos)
-        .filter(|repo| picker.selected.contains(&repo_key(repo)))
-        .map(|repo| {
-            let remote = remote_for(picker, repo);
+    let mut selected = Vec::new();
+    for service in &picker.services {
+        for repo in &service.repos {
+            if !picker.selected.contains(&repo_key(&service.id, repo)) {
+                continue;
+            }
+            let remote = remote_for(picker, &service.id, repo);
             let name = if repo.name.is_empty() { workspace::name_from_remote(&remote) } else { repo.name.clone() };
-            WorkspaceRepo { path: String::new(), remote, name }
-        })
-        .collect()
+            selected.push(WorkspaceRepo { path: String::new(), remote, name });
+        }
+    }
+    selected
 }
 
 fn service_icon(id: &str) -> Icon {
@@ -144,15 +149,23 @@ impl App {
         let mut list: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         let Some(record) = list.iter_mut().find(|record| record["id"].as_str() == Some(id)) else { return };
         let name = record["name"].as_str().unwrap_or("Workspace").to_owned();
+        let color = record.get("color").cloned().filter(|value| !value.is_null());
         let mut repos = workspace::repos(record);
         then(&mut repos);
         *record = workspace::record(id, &name, &repos);
+        if let Some(color) = color {
+            record["color"] = color;
+        }
         self.settings.set("workspaces", list);
+        self.workspace_members_changed(id);
     }
 
-    fn workspace_link(&mut self, id: &str, identity: &str, path: &str) {
+    /// Link a workspace entry to a folder. A clone result does not replace a newer Locate choice.
+    fn workspace_link(&mut self, id: &str, identity: &str, path: &str, overwrite: bool) {
         self.update_workspace(id, |repos| {
-            if let Some(repo) = repos.iter_mut().find(|repo| repo_matches(repo, identity)) {
+            if let Some(repo) = repos.iter_mut().find(|repo| repo_matches(repo, identity))
+                && (overwrite || repo.path.is_empty())
+            {
                 repo.path = path.to_owned();
             }
         });
@@ -215,6 +228,7 @@ impl App {
             }
         }).collect();
         let request = super::unique_id();
+        self.hosted_request = request;
         let default_ssh = self.settings.string("workspaceCloneProtocol", "https") == "ssh";
         self.hosted_picker = Some(HostedPicker {
             workspace: workspace.to_owned(),
@@ -232,19 +246,23 @@ impl App {
             let inbox = self.inbox.clone();
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {
-                let connected = gitcraft_core::hosting::connected(&id);
-                let result = if connected {
-                    gitcraft_core::hosting_api::repositories(&id)
-                } else {
-                    Ok(Vec::new())
+                let (connected, result) = match gitcraft_core::hosting::connected(&id) {
+                    Ok(true) => (true, gitcraft_core::hosting_api::repositories(&id)),
+                    Ok(false) => (false, Ok(Vec::new())),
+                    Err(error) => (false, Err(error)),
                 };
                 inbox.post(super::Msg::Apply(Box::new(move |app: &mut App| {
-                    let cached = result.as_ref().ok().cloned();
-                    if let Some(repos) = cached {
-                        app.hosted_cache.insert(id.clone(), repos);
+                    if app.hosted_request == request
+                        && let Ok(repos) = &result
+                    {
+                        app.hosted_cache.insert(id.clone(), repos.clone());
                     }
                     let Some(picker) = app.hosted_picker.as_mut().filter(|picker| picker.workspace == workspace && picker.request == request) else { return };
-                    let Some(service) = picker.services.iter_mut().find(|service| service.id == id) else { return };
+                    let Some(index) = picker.services.iter().position(|service| service.id == id) else { return };
+                    let keys: Option<HashSet<String>> = result.as_ref().ok().map(|repos| {
+                        repos.iter().map(|repo| repo_key(&id, repo)).collect()
+                    });
+                    let service = &mut picker.services[index];
                     service.loading = false;
                     service.connected = connected;
                     match result {
@@ -254,6 +272,10 @@ impl App {
                                 service.error = Some(error);
                             }
                         }
+                    }
+                    if let Some(keys) = keys {
+                        let prefix = format!("{id}:");
+                        picker.selected.retain(|key| !key.starts_with(&prefix) || keys.contains(key));
                     }
                 })));
                 ctx.request_repaint();
@@ -306,12 +328,12 @@ impl App {
         // Keep the Add row inside the dialog, however many repositories are listed.
         let height = (ui.available_height() - 46.0).max(140.0);
         egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
-            if services.iter().all(|service| !service.loading && !service.connected) {
+            if services.iter().all(|service| !service.loading && !service.connected && service.error.is_none()) {
                 ui.add_space(16.0);
                 ui.label(RichText::new("No hosting account is connected. Connect GitHub, GitLab, Bitbucket or Azure DevOps in Preferences to list its repositories.").size(12.5).color(c.fg3));
                 return;
             }
-            for service in services.iter_mut().filter(|service| service.connected || service.loading) {
+            for service in services.iter_mut().filter(|service| service.connected || service.loading || service.error.is_some()) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -334,7 +356,7 @@ impl App {
                     ui.label(RichText::new("No repositories.").size(12.0).color(c.fg3));
                 }
                 for repo in repos {
-                    let key = repo_key(repo);
+                    let key = repo_key(&service.id, repo);
                     if key.is_empty() {
                         continue;
                     }
@@ -358,7 +380,7 @@ impl App {
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if both {
-                                    let ssh = uses_ssh(protocols, default_ssh, repo);
+                                    let ssh = uses_ssh(protocols, default_ssh, &service.id, repo);
                                     for (label, value) in [("SSH", true), ("HTTPS", false)] {
                                         if widgets::button(ui, if ssh == value { Kind::Primary } else { Kind::Default }, None, label, 22.0, true).clicked() {
                                             protocols.insert(key.clone(), value);
@@ -378,8 +400,10 @@ impl App {
         ui.add_space(8.0);
         let mut add = false;
         let mut connect = false;
+        let count = services.iter().flat_map(|service| service.repos.iter().map(move |repo| (service, repo)))
+            .filter(|(service, repo)| selected.contains(&repo_key(&service.id, repo)))
+            .count();
         ui.horizontal(|ui| {
-            let count = selected.len();
             let label = match count {
                 0 => "Add repositories".to_owned(),
                 1 => "Add 1 repository".to_owned(),
@@ -389,7 +413,7 @@ impl App {
                 add = true;
             }
             widgets::checkbox(ui, clone_after, "Clone after adding", 12.0);
-            if services.iter().all(|service| !service.loading && !service.connected)
+            if services.iter().all(|service| !service.loading && !service.connected && service.error.is_none())
                 && widgets::button(ui, Kind::Default, Some(Icon::Plug), "Open Integrations", 28.0, true).clicked()
             {
                 connect = true;
@@ -403,6 +427,10 @@ impl App {
         if add {
             let workspace = picker.workspace.clone();
             let repos = selected_remote_repos(picker);
+            if repos.is_empty() {
+                self.toast(false, "Select at least one repository");
+                return false;
+            }
             let count = repos.len();
             let remotes: Vec<String> = repos.iter().map(|repo| repo.remote.clone()).filter(|remote| !remote.is_empty()).collect();
             let clone_now = clone_after && !remotes.is_empty();
@@ -447,6 +475,7 @@ impl App {
                 behind += usize::from(status.behind > 0);
             }
         }
+        let cloneable = repos.iter().filter(|repo| !repo.is_local() && !repo.remote.is_empty()).count();
         let mut export = false;
         let mut add = false;
         let mut clone_missing = false;
@@ -534,7 +563,7 @@ impl App {
                 open_all = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if missing > 0 && widgets::button(ui, Kind::Primary, Some(Icon::Download), "Clone missing", 26.0, true).tip("Clone the repositories that are not on this machine").clicked() {
+                if cloneable > 0 && widgets::button(ui, Kind::Primary, Some(Icon::Download), "Clone missing", 26.0, true).tip("Clone the missing repositories that have a saved remote").clicked() {
                     clone_missing = true;
                 }
             });
@@ -548,8 +577,8 @@ impl App {
             }
             match state.filter {
                 Filter::All => true,
-                Filter::Changes => statuses.get(&repo.path).is_some_and(|status| status.fresh && (status.changes > 0 || status.conflicted)),
-                Filter::Behind => statuses.get(&repo.path).is_some_and(|status| status.fresh && status.behind > 0),
+                Filter::Changes => repo.is_local() && statuses.get(&repo.path).is_some_and(|status| status.fresh && (status.changes > 0 || status.conflicted)),
+                Filter::Behind => repo.is_local() && statuses.get(&repo.path).is_some_and(|status| status.fresh && status.behind > 0),
                 Filter::Missing => !repo.is_local(),
             }
         }).collect();
@@ -648,6 +677,24 @@ impl App {
             Ok(imported) => imported,
             Err(error) => return self.toast(false, error),
         };
+        // A file can name a folder that is another repository: keep only verified checkouts.
+        let repos: Vec<WorkspaceRepo> = repos.into_iter().map(|repo| {
+            if repo.path.is_empty() {
+                return repo;
+            }
+            let Some(root) = gitcraft_core::git::repo_root(Path::new(&repo.path)) else {
+                return WorkspaceRepo { path: String::new(), ..repo };
+            };
+            let root = root.to_string_lossy().into_owned();
+            let found = workspace::entry(&root);
+            let matches = repo.remote.is_empty()
+                || (!found.remote.is_empty() && workspace::same_remote(&found.remote, &repo.remote));
+            if matches {
+                WorkspaceRepo { path: root, remote: if repo.remote.is_empty() { found.remote } else { repo.remote }, name: repo.name }
+            } else {
+                WorkspaceRepo { path: String::new(), ..repo }
+            }
+        }).collect();
         let mut list: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         let base = name;
         let mut name = base.clone();
@@ -691,7 +738,9 @@ impl App {
             fields,
             grid: false,
         };
-        let dialog = Dialog::new("Add repositories", body).choice("Add", Kind::Primary, move |app, values| {
+        let dialog = Dialog::new("Add repositories", body)
+            .choice("Browse Hosted Repositories…", Kind::Default, move |app, _| app.open_hosted_picker(&browse))
+            .choice("Add", Kind::Primary, move |app, values| {
             let mut added = Vec::new();
             let url = values.text("url");
             let url = url.trim();
@@ -719,8 +768,7 @@ impl App {
             }
             app.workspace_add(&id, added);
             app.select_workspace(&id);
-        }).choice("Browse Hosted Repositories…", Kind::Default, move |app, _| app.open_hosted_picker(&browse))
-            .checked(move |values| {
+        }).checked(move |values| {
             let empty = values.text("url").trim().is_empty() && values.text("folder").trim().is_empty()
                 && !(0..checked).any(|index| values.flag(&format!("repo{index}")));
             empty.then(|| "Choose a repository to add".to_owned())
@@ -759,7 +807,7 @@ impl App {
                 let candidate = Path::new(&root).join(&folder);
                 let linked = gitcraft_core::git::repo_root(&candidate).filter(|candidate| {
                     let found = workspace::entry(&candidate.to_string_lossy()).remote;
-                    found.is_empty() || workspace::same_remote(&found, &repo.remote)
+                    !found.is_empty() && workspace::same_remote(&found, &repo.remote)
                 }).map(|candidate| candidate.to_string_lossy().into_owned());
                 // A free folder keeps the workspace's name; a busy one gets Git's numbered suggestion.
                 let options = (!candidate.exists()).then(|| gitcraft_core::session::CloneOptions {
@@ -777,7 +825,7 @@ impl App {
             }
             super::Msg::Apply(Box::new(move |app: &mut App| {
                 for (identity, path) in &cloned {
-                    app.workspace_link(&id, identity, path);
+                    app.workspace_link(&id, identity, path, false);
                 }
                 let count = cloned.len();
                 if errors.is_empty() {
@@ -806,7 +854,7 @@ impl App {
                 if !saved.remote.is_empty() && !found.remote.is_empty() && !workspace::same_remote(&saved.remote, &found.remote) {
                     return app.toast(false, format!("{} has a different origin ({})", root, found.remote));
                 }
-                app.workspace_link(&id, &identity, &root);
+                app.workspace_link(&id, &identity, &root, true);
                 app.toast(true, format!("Linked {}", found.name));
             }))
         });
@@ -1086,6 +1134,34 @@ mod tests {
     }
 
     #[test]
+    fn importing_a_mismatched_folder_keeps_the_remote_only() {
+        let base = std::env::temp_dir().join(format!(
+            "gitcraft-workspace-mismatch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let folder = base.join("other");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(gitcraft_core::git::run(&folder, &["init", "-b", "main"]).ok);
+        assert!(gitcraft_core::git::run(&folder, &["remote", "add", "origin", "https://example.test/team/other.git"]).ok);
+        let file = base.join("Alpha.gitcraft-workspace.json");
+        std::fs::write(&file, serde_json::json!({
+            "format": "gitcraft-workspace",
+            "version": 1,
+            "name": "Alpha",
+            "repos": [{"path": folder, "remote": "https://example.test/team/api.git", "name": "api"}],
+        }).to_string()).unwrap();
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.import_workspace_file(&file.to_string_lossy());
+        let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+        let repo = &workspace::repos(&workspaces[0])[0];
+        assert_eq!(repo.remote, "https://example.test/team/api.git");
+        assert!(repo.path.is_empty(), "an unrelated folder must not stay linked");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn a_hosted_selection_becomes_remote_only_workspace_repositories() {
         let repo = HostedRepo {
             name: "api".into(),
@@ -1105,7 +1181,7 @@ mod tests {
                 repos: vec![repo, HostedRepo { name: "other".into(), full_name: "team/other".into(), https_url: "https://example.test/team/other.git".into(), ..Default::default() }],
                 error: None,
             }],
-            selected: HashSet::from(["team/api".to_owned()]),
+            selected: HashSet::from(["github:team/api".to_owned()]),
             protocols: HashMap::new(),
             default_ssh: false,
             clone_after: true,
@@ -1117,7 +1193,7 @@ mod tests {
         assert_eq!(chosen[0].name, "api");
         assert!(chosen[0].path.is_empty());
         let ssh = HostedPicker {
-            protocols: HashMap::from([("team/api".to_owned(), true)]),
+            protocols: HashMap::from([("github:team/api".to_owned(), true)]),
             default_ssh: false,
             clone_after: true,
             ..picker
@@ -1149,7 +1225,7 @@ mod tests {
                 }],
                 error: None,
             }],
-            selected: HashSet::from(["team/api".to_owned()]),
+            selected: HashSet::from(["github:team/api".to_owned()]),
             protocols: HashMap::new(),
             default_ssh: false,
             clone_after: true,
@@ -1199,7 +1275,7 @@ mod tests {
                 repos,
                 error: None,
             }],
-            selected: HashSet::from(["team/repo0".to_owned()]),
+            selected: HashSet::from(["gitlab:team/repo0".to_owned()]),
             protocols: HashMap::new(),
             default_ssh: false,
             clone_after: true,
@@ -1254,13 +1330,54 @@ mod tests {
     }
 
     #[test]
+    fn editing_repositories_keeps_the_workspace_colour() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "color": 4, "repos": [
+            {"remote": "https://example.test/team/api.git", "name": "api"},
+        ]}]));
+        app.workspace_remove("a", "https://example.test/team/api");
+        let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+        assert_eq!(workspaces[0]["color"], 4);
+        assert!(workspace::repos(&workspaces[0]).is_empty());
+    }
+
+    #[test]
+    fn hosted_selection_keys_include_the_provider() {
+        let repo = |remote: &str| HostedRepo {
+            name: "api".into(),
+            full_name: "team/api".into(),
+            https_url: remote.into(),
+            ..Default::default()
+        };
+        let picker = HostedPicker {
+            workspace: "a".into(),
+            query: String::new(),
+            services: vec![
+                HostedService { id: "github".into(), label: "GitHub".into(), connected: true, loading: false,
+                    repos: vec![repo("https://github.test/team/api.git")], error: None },
+                HostedService { id: "gitlab".into(), label: "GitLab".into(), connected: true, loading: false,
+                    repos: vec![repo("https://gitlab.test/team/api.git")], error: None },
+            ],
+            selected: HashSet::from(["github:team/api".to_owned()]),
+            protocols: HashMap::new(),
+            default_ssh: false,
+            clone_after: true,
+            request: 0,
+        };
+        let chosen = selected_remote_repos(&picker);
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0].remote, "https://github.test/team/api.git");
+    }
+
+    #[test]
     fn linking_a_clone_fills_the_remote_only_entry() {
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
         app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": [
             {"remote": "https://example.test/team/api.git", "name": "api"},
         ]}]));
-        app.workspace_link("a", "https://example.test/team/api", "/dev/api");
+        app.workspace_link("a", "https://example.test/team/api", "/dev/api", true);
         let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
         assert_eq!(workspace::repos(&workspaces[0])[0].path, "/dev/api");
     }

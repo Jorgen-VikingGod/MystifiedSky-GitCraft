@@ -255,6 +255,7 @@ impl App {
                 let paths = form.candidates.iter().filter(|path| form.selected.contains(*path)).cloned().collect();
                 if let Some(id) = self.create_workspace(&name, paths) {
                     self.select_workspace(&id);
+                    state.selected = Some(id.clone());
                     self.toast(true, format!("Created the {name} workspace"));
                 }
             }
@@ -476,6 +477,21 @@ mod tests {
         app.set_workspace_color("a", 4);
         let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
         assert_eq!(color_of(&workspaces[0]), super::super::widgets::lane_color(4));
+    }
+
+    #[test]
+    fn reopening_a_closed_workspaces_tab_reuses_the_open_one() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.open_workspaces_tab();
+        let first = app.active;
+        app.close_tab(first);
+        app.open_workspaces_tab();
+        let second = app.active;
+        assert_ne!(first, second);
+        app.reopen_tab();
+        assert_eq!(app.active, second);
+        assert_eq!(app.tabs.iter().filter(|tab| tab.kind == TabKind::Workspaces).count(), 1);
     }
 
     #[test]

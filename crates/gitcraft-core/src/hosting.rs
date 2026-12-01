@@ -478,8 +478,11 @@ pub fn whoami_id(id: &str) -> Result<String, String> {
 }
 
 /// Whether a token is saved for this service, without asking the service who it belongs to.
-pub fn connected(id: &str) -> bool {
-    matches!(secret_lookup(&secret_name(id)), Ok(Some(_)))
+pub fn connected(id: &str) -> Result<bool, String> {
+    match secret_lookup(&secret_name(id)) {
+        Ok(token) => Ok(token.is_some()),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn status(id: &str) -> ServiceStatus {

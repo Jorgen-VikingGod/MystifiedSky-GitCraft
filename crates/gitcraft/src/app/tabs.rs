@@ -140,12 +140,13 @@ fn paint_tab(ui: &Ui, rect: Rect, tab: &Tab, fill: Color32, ink: Color32, marker
         icons::paint(ui, Rect::from_center_size(center, Vec2::splat(TAB_ICON_GLYPH)), icon, TAB_ICON_GLYPH, ink.gamma_multiply(0.7));
         x += TAB_ICON;
     }
-    let logos = if markers.is_empty() { 0.0 } else { 14.0 * markers.len().min(2) as f32 + 2.0 };
-    let title_room = (tab_close_rect(rect).left() - TAB_GAP - x - logos).max(0.0);
+    let title_area = (tab_close_rect(rect).left() - TAB_GAP - x).max(0.0);
+    let count = markers.len().min(2).min((((title_area - 24.0) / 14.0).floor().max(0.0)) as usize);
+    let logos = if count > 0 { 14.0 * count as f32 + 2.0 } else { 0.0 };
+    let title_room = (title_area - logos).max(0.0);
     let galley = painter.layout_no_wrap(tab.title.clone(), FontId::proportional(TAB_FONT_SIZE), ink);
     let galley = if galley.size().x > title_room { truncated(ui, &tab.title, title_room, ink) } else { galley };
     painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
-    let count = markers.len().min(2);
     if count > 0 {
         let mut cx = tab_close_rect(rect).left() - 10.0 - 14.0 * (count as f32 - 1.0);
         for (_, color) in markers.iter().take(2) {

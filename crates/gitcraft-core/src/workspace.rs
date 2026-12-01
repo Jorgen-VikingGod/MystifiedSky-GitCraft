@@ -70,12 +70,35 @@ pub fn name_from_remote(remote: &str) -> String {
 }
 
 /// Compare remotes without a trailing slash, a `.git` suffix or letter case.
+/// HTTPS, SSH and scp-style addresses for the same host and repository count as equal.
 pub fn same_remote(left: &str, right: &str) -> bool {
     fn normalize(value: &str) -> String {
         let value = value.trim().trim_end_matches('/');
         value.strip_suffix(".git").unwrap_or(value).to_lowercase()
     }
-    normalize(left) == normalize(right)
+    match (remote_identity(left), remote_identity(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => normalize(left) == normalize(right),
+    }
+}
+
+/// A host and repository path shared by the HTTPS and SSH forms of one remote.
+fn remote_identity(value: &str) -> Option<(String, String)> {
+    fn path(value: &str) -> String {
+        let value = value.trim_matches('/');
+        value.strip_suffix(".git").unwrap_or(value).trim_end_matches('/').to_owned()
+    }
+    let value = value.trim();
+    if !value.contains("://") {
+        let (user_host, repository) = value.split_once(':')?;
+        let (_, host) = user_host.rsplit_once('@')?;
+        if repository.starts_with('/') {
+            return None;
+        }
+        return Some((host.to_ascii_lowercase(), path(repository)));
+    }
+    let url = url::Url::parse(value).ok()?;
+    Some((url.host_str()?.to_ascii_lowercase(), path(url.path())))
 }
 
 fn remote_of(dir: &Path) -> String {
@@ -143,9 +166,6 @@ pub fn read_file(file: &Path) -> Result<(String, Vec<WorkspaceRepo>), String> {
         return Err(format!("This is not a GitCraft workspace file ({format})."));
     }
     let repos = repos(&value);
-    if repos.is_empty() {
-        return Err("The workspace file lists no repositories.".into());
-    }
     let name = value["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned)
         .or_else(|| file.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "Imported workspace".into());
@@ -199,6 +219,10 @@ mod tests {
         assert_eq!(rows[0].remote, "git@example.test:team/api.git");
         assert!(rows[0].path.is_empty());
         assert_eq!(rows[1].path, "/dev/web");
+        // An empty workspace is a valid backup.
+        let empty = record("c", "Empty", &[]);
+        std::fs::write(&file, export_text(&empty).unwrap()).unwrap();
+        assert!(read_file(&file).unwrap().1.is_empty());
     }
 
     #[test]
@@ -207,6 +231,9 @@ mod tests {
         assert_eq!(name_from_remote("git@example.test:team/project.git"), "project");
         assert_eq!(name_from_remote("/srv/git/project"), "project");
         assert!(same_remote("https://example.test/team/project.git", "https://example.test/team/project/"));
+        assert!(same_remote("https://example.test/team/project.git", "git@example.test:team/project.git"));
+        assert!(same_remote("https://example.test/team/project.git", "ssh://git@example.test/team/project.git"));
         assert!(!same_remote("https://example.test/team/project.git", "https://example.test/team/other.git"));
+        assert!(!same_remote("https://example.test/team/project.git", "git@other.test:team/project.git"));
     }
 }

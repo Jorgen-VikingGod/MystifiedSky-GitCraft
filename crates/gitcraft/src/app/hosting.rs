@@ -1089,8 +1089,16 @@ impl App {
     /// A service was connected or disconnected: read the hosted lists again.
     pub(crate) fn hosting_changed(&mut self) {
         self.hosted.clear();
+        self.hosted_cache.clear();
         self.open_pr_queries.invalidate(None);
         self.reset_launchpad();
+    }
+
+    /// A workspace's repositories changed: reload the Launchpad filter built from it.
+    pub(super) fn workspace_members_changed(&mut self, id: &str) {
+        if self.launchpad.workspace == id {
+            self.launchpad.workspace_remotes = None;
+        }
     }
 
     fn want_remote(&mut self, tab: u64) {
@@ -2521,7 +2529,10 @@ impl App {
             self.launchpad.workspace.clear();
             return;
         };
-        let paths = gitcraft_core::workspace::paths(record);
+        let repos = gitcraft_core::workspace::repos(record);
+        let paths: Vec<String> = repos.iter().filter(|repo| !repo.path.is_empty()).map(|repo| repo.path.clone()).collect();
+        let remotes: Vec<String> = repos.iter().filter(|repo| repo.path.is_empty() && !repo.remote.is_empty()).map(|repo| repo.remote.clone()).collect();
+        let total = paths.len() + remotes.len();
         self.launchpad.workspace_remotes = Some(Loaded::Loading);
         let request = super::unique_id();
         self.launchpad.workspace_request = request;
@@ -2529,6 +2540,11 @@ impl App {
         let gitlab = self.gitlab();
         self.spawn(move || {
             let mut result = WorkspaceRemotes { remotes: Vec::new(), errors: Vec::new() };
+            for url in &remotes {
+                if let Some(remote) = gitcraft_core::hosting::parse_remote(url, &gitlab) {
+                    result.remotes.push(remote);
+                }
+            }
             for path in &paths {
                 match gitcraft_core::session::try_remote_of(path, &gitlab) {
                     Ok(Some(remote)) => result.remotes.push(remote),
@@ -2536,7 +2552,9 @@ impl App {
                     Err(error) => result.errors.push(format!("{path}: {error}")),
                 }
             }
-            let state = if !paths.is_empty() && result.errors.len() == paths.len() {
+            let mut seen = std::collections::HashSet::new();
+            result.remotes.retain(|remote| seen.insert((remote.service.clone(), remote.host.clone(), remote.path.clone())));
+            let state = if total > 0 && result.errors.len() == total {
                 Loaded::Failed(result.errors.join("\n"))
             } else {
                 Loaded::Ready(result)
