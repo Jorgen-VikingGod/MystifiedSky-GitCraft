@@ -1006,22 +1006,25 @@ mod tests {
             {"remote": source.to_string_lossy(), "name": "project"},
         ]}]));
         app.clone_workspace_repos("a", None, &clones.to_string_lossy());
+        // Clones report progress and then the final link: process every batch until it arrives.
         let mut waited = 0;
-        while waited < 200 {
-            let messages = app.inbox.take();
-            if messages.is_empty() {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                waited += 1;
-                continue;
-            }
-            for message in messages {
+        let mut linked = false;
+        while waited < 400 {
+            for message in app.inbox.take() {
                 app.handle(message);
             }
-            break;
+            let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+            if !workspace::repos(&workspaces[0])[0].path.is_empty() {
+                linked = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            waited += 1;
         }
+        assert!(linked, "the clone did not link within the timeout");
         let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
         let repo = &workspace::repos(&workspaces[0])[0];
-        assert_eq!(repo.path, clones.join("project").to_string_lossy());
+        assert!(crate::app::same_folder(&repo.path, &clones.join("project").to_string_lossy()));
         assert!(Path::new(&repo.path).join("README").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }

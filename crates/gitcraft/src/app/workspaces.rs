@@ -506,6 +506,8 @@ mod tests {
         let dir = base.join("project");
         std::fs::create_dir_all(&dir).unwrap();
         assert!(gitcraft_core::git::run(&dir, &["init", "-b", "main"]).ok);
+        // macOS /var and Windows extended paths are the same folder under another spelling.
+        let dir = dir.canonicalize().unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
@@ -539,19 +541,19 @@ mod tests {
         ctx.run_ui(click(pos, 1.0), |ui| app.workspaces_page(ui)).textures_delta.clear();
         ctx.run_ui(click(pos, 1.1), |ui| app.workspaces_page(ui)).textures_delta.clear();
         let mut waited = 0;
-        while waited < 100 {
-            let messages = app.inbox.take();
-            if messages.is_empty() {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                waited += 1;
-                continue;
-            }
-            for message in messages {
+        let mut opened = false;
+        while waited < 200 {
+            for message in app.inbox.take() {
                 app.handle(message);
             }
-            break;
+            if app.tabs.iter().any(|tab| tab.path().is_some_and(|path| crate::app::same_folder(path, &dir.to_string_lossy()))) {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waited += 1;
         }
-        assert!(app.tabs.iter().any(|tab| tab.path().is_some_and(|path| std::path::Path::new(path) == dir)));
+        assert!(opened, "double-clicking the repository should open its tab");
         let _ = std::fs::remove_dir_all(&base);
     }
 
