@@ -851,9 +851,21 @@ impl Engine {
         let local_ref = format!("refs/heads/{local}");
         let local_sha = self.rev(dir, &local_ref);
         let exists = !local_sha.is_empty();
+        let mut linked = None;
         if exists {
             let upstream = self.git(dir, &["rev-parse", "--symbolic-full-name", "--verify", &format!("{local}@{{upstream}}")]);
-            if !upstream.ok || upstream.stdout.trim() != selected {
+            // A local branch with no upstream at all, named like the remote branch and at or behind its commit, is that
+            // branch checked out without tracking (pushed by URL, for example): link it, as no local work can be lost.
+            // A branch tracking something else, or with commits of its own, still needs an explicit choice.
+            let untracked = !upstream.ok && git::run(dir, &["config", "--get", &format!("branch.{local}.merge")]).stdout.trim().is_empty();
+            let fast_forward = local_sha == target || git::run(dir, &["merge-base", "--is-ancestor", &local_sha, &target]).ok;
+            if untracked && fast_forward {
+                let set = self.git(dir, &["branch", &format!("--set-upstream-to={selected}"), local]);
+                if !set.ok {
+                    return Err(set.message());
+                }
+                linked = Some(format!("Linked {local} to {remote_branch}."));
+            } else if !upstream.ok || upstream.stdout.trim() != selected {
                 return Err(format!("Local branch '{local}' does not track '{remote_branch}'. Create a differently named local branch from the selected remote commit, or explicitly change its upstream before checking it out."));
             }
         }
@@ -916,6 +928,7 @@ impl Engine {
             Ok(if already_on_local { summary } else { format!("Checked out {local}. {summary}") })
         })();
 
+        let update = update.map(|message| linked.map_or(message.clone(), |linked| format!("{linked} {message}")));
         Self::checkout_result(update, notice)
     }
 

@@ -136,6 +136,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Changed
 
+- Checking out a remote branch links a same-named local branch that has no upstream and is at or behind it, then fast-forwards it, instead of asking you to set the upstream first. A local branch with its own commits, or tracking another branch, still needs an explicit choice.
 - The Workspaces tab lists workspaces on the left and shows the selected workspace's repositories, status and actions on the right. Create, import, export, or delete without leaving the page, and open a workspace without adding another tab. Narrow windows use a Back button between the list and the detail. The separate workspace badge is removed from the tab bar. Repository tabs show the workspace Layers logo in the colour of each workspace that contains them, and hovering the tab names those workspaces. Change a workspace colour from its logo in the workspace detail, and double-click a repository there to open it in its own tab. Repositories added from a hosting account can be cloned right away, and repositories that are not cloned can be removed from the workspace. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 
 - Activity Log shows when Git stashed local changes, updated the branch, and restored those changes during Pull. A pull that leaves conflicts can link to the conflict or the retained stash. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))

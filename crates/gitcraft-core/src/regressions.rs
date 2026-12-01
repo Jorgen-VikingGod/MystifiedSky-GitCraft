@@ -1528,6 +1528,21 @@ fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upst
     let r=both("headless","origin/headless");assert!(!r.ok&&r.message.contains("default branch"),"{}",r.message);assert!(local_has("headless")&&remote_has("headless"));
 }
 
+#[test]
+fn remote_checkout_links_an_untracked_same_named_branch_that_can_fast_forward() {
+    // A branch pushed by URL has no upstream; checking out its remote branch links and fast-forwards it.
+    let folder=fixture("gitcraft-remote-link-");let d=folder.path();
+    assert!(git::run(d,&["remote","add","origin","https://origin.example.invalid/repo"]).ok);
+    assert!(git::run(d,&["checkout","-qb","topic"]).ok);let local=head(d);
+    assert!(git::run(d,&["commit","--allow-empty","-qm","remote ahead"]).ok);let remote=head(d);
+    assert!(git::run(d,&["update-ref","refs/remotes/origin/topic",&remote]).ok);assert!(git::run(d,&["reset","-q","--hard",&local]).ok);
+    assert!(git::run(d,&["checkout","-q","main"]).ok);assert!(!git::run(d,&["rev-parse","--verify","topic@{upstream}"]).ok);
+    let result=Engine::default().perform(&d.to_string_lossy(),Action::CheckoutRemote {remote_branch:"origin/topic".into(), stash_if_needed: false, changes: Default::default() });
+    assert!(result.ok && result.message.contains("Linked topic to origin/topic"),"{}",result.message);
+    assert_eq!(head(d),remote);
+    assert_eq!(git::run(d,&["rev-parse","--symbolic-full-name","topic@{upstream}"]).stdout.trim(),"refs/remotes/origin/topic");
+}
+
 /// A fixture with `topic` tracking `origin/topic`, where the remote branch moved on by `remote_commits` commits that edit `file.txt`.
 fn tracked_topic_behind(label: &str, remote_commits: usize) -> (tempfile::TempDir, String, String) {
     let folder = fixture(label); let d = folder.path();
