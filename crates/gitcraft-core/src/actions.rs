@@ -189,6 +189,8 @@ pub enum Action {
     DeleteBranch { name: String },
     DeleteMergedLocal { name: String, expected: String },
     DeleteRemoteBranch { remote_branch: String },
+    /// Delete a local branch and the remote branch it tracks (`remote_branch`, as reviewed in the menu).
+    DeleteBranchAndRemote { name: String, remote_branch: String },
     RenameBranch { old: String, new: String },
     CreateTag { name: String, at: Option<String>, message: Option<String> },
     DeleteTag { name: String },
@@ -1270,6 +1272,28 @@ impl Engine {
                 let reference = format!("refs/heads/{name}");
                 if !git::run(dir, &["check-ref-format", &reference]).ok { return done(git::GitOut::failed("The remote branch name is invalid."), ""); }
                 done(self.job(repo, "push", dir, &["push", "--delete", "--", remote, &reference]), &format!("Deleted {remote_branch}"))
+            }
+            Action::DeleteBranchAndRemote { name, remote_branch } => {
+                // Only the remote branch the menu showed: if the upstream changed since, nothing is deleted.
+                let upstream = git::run(dir, &["rev-parse", "--symbolic-full-name", "--verify", &format!("{name}@{{upstream}}")]);
+                if !upstream.ok || upstream.stdout.trim() != format!("refs/remotes/{remote_branch}") {
+                    return done(git::GitOut::failed("The branch's upstream changed. Refresh and try again."), "");
+                }
+                // Never the remote's default branch, which the hosting service protects and others build on.
+                let remote = git::run(dir, &["config", "--get", &format!("branch.{name}.remote")]).stdout.trim().to_string();
+                let default = git::run(dir, &["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")]);
+                if !remote.is_empty() && default.stdout.trim() == format!("refs/remotes/{remote_branch}") {
+                    return done(git::GitOut::failed(&format!("{remote_branch} is the remote's default branch. Delete {name} only, or change the default branch on the hosting service first.")), "");
+                }
+                let local = self.perform_locked(repo, Action::DeleteBranch { name: name.clone() });
+                if !local.ok {
+                    return local;
+                }
+                let deleted = self.perform_locked(repo, Action::DeleteRemoteBranch { remote_branch: remote_branch.clone() });
+                if !deleted.ok {
+                    return ActionResult { ok: false, message: format!("Deleted {name} locally. Could not delete {remote_branch}: {}", deleted.message) };
+                }
+                ActionResult { ok: true, message: format!("Deleted {name} and {remote_branch}") }
             }
             Action::RenameBranch { old, new } => {
                 let new = new.trim().replace(' ', "-");
