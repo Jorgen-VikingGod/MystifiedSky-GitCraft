@@ -227,7 +227,7 @@ impl App {
         let ws: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         let Some(w) = ws.get(index) else { return };
         let workspace_id = w["id"].as_str().map(str::to_owned);
-        let repos: Vec<String> = w["repos"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        let repos: Vec<String> = gitcraft_core::workspace::paths(w);
         self.settings.set("activeWorkspace", workspace_id);
         self.spawn(move || {
             let checked: Vec<_> = repos.into_iter().map(|path| {
@@ -250,11 +250,25 @@ impl App {
         let id = self.settings.value("activeWorkspace")?.as_str()?;
         let groups = self.settings.value("workspaces")?.as_array()?;
         let workspace = groups.iter().find(|group| group["id"].as_str() == Some(id))?;
-        let repositories = workspace["repos"].as_array()?;
+        let repositories = gitcraft_core::workspace::repos(workspace);
         let member_open = self.tabs.iter().filter_map(|tab| tab.path()).any(|open| {
-            repositories.iter().filter_map(|repo| repo.as_str()).any(|repo| super::same_folder(open, repo))
+            repositories.iter().any(|repo| super::same_folder(open, &repo.path))
         });
         member_open.then(|| workspace["name"].as_str().unwrap_or("Workspace"))
+    }
+
+    pub(super) fn active_workspace_index(&self) -> Option<usize> {
+        let id = self.settings.value("activeWorkspace")?.as_str()?;
+        self.settings.value("workspaces")?.as_array()?.iter().position(|workspace| workspace["id"].as_str() == Some(id))
+    }
+
+    /// Show a workspace's repositories, branch status and bulk actions without opening them.
+    pub(crate) fn open_workspace_dashboard(&mut self, index: usize) {
+        let ws: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
+        let Some(w) = ws.get(index) else { return };
+        let Some(id) = w["id"].as_str().map(str::to_owned) else { return };
+        self.settings.set("activeWorkspace", id.clone());
+        self.workspace_dashboard(&id);
     }
 
     pub(crate) fn workspaces_dialog(&mut self) {
@@ -279,6 +293,7 @@ impl App {
                 any_shown = true;
                 let count = workspace["repos"].as_array().map_or(0, Vec::len);
                 let mut open = false;
+                let mut dashboard = false;
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
                         ui.set_height(34.0);
@@ -288,7 +303,9 @@ impl App {
                             {
                                 deleted = Some(index);
                             }
-                            open = widgets::button(ui, Kind::Primary, None, "Open all", 26.0, true)
+                            dashboard = widgets::button(ui, Kind::Primary, None, "Dashboard", 26.0, true)
+                                .tip(format!("See the repositories in {name}")).clicked();
+                            open = widgets::button(ui, Kind::Default, None, "Open all", 26.0, true)
                                 .tip(format!("Open repositories in {name}")).clicked();
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 let noun = if count == 1 { "repository" } else { "repositories" };
@@ -298,6 +315,10 @@ impl App {
                     });
                     ui.separator();
                 });
+                if dashboard {
+                    app.open_workspace_dashboard(index);
+                    return true;
+                }
                 if open {
                     app.open_workspace(index);
                     return true;
@@ -314,10 +335,11 @@ impl App {
         let d = Dialog::new("Workspaces", Body::Custom(Box::new(draw)))
             .width(560.0)
             .cancel_label("Close")
-            .choice("Import Workspace File…", Kind::Default, |app, _| {
+            .choice("Import Editor Workspace…", Kind::Default, |app, _| {
                 let dialog = craft_dialogs::FileDialog::open().title("Choose a .code-workspace file").filter("Editor workspace", &["code-workspace"]);
                 app.pickers.ask(dialog, super::dialogs::Pick::ImportEditorWorkspace);
             })
+            .choice("Import GitCraft Workspace…", Kind::Default, |app, _| app.pick_workspace_import())
             .choice("New workspace…", Kind::Primary, |app, _| app.new_workspace_dialog());
         self.dialog = Some(d);
     }
@@ -421,7 +443,17 @@ impl App {
     fn save_workspace_group(&mut self, name: &str, repos: Vec<String>) {
         let mut workspaces: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         let id = format!("w{}", chrono::Local::now().timestamp_millis());
-        workspaces.push(serde_json::json!({"id": id, "name": name, "repos": repos}));
+        // Store each folder with the remote and name it is known by.
+        let mut seen: Vec<String> = Vec::new();
+        let repos: Vec<gitcraft_core::workspace::WorkspaceRepo> = repos.into_iter().filter(|path| {
+            if seen.iter().any(|known| super::same_folder(known, path)) {
+                false
+            } else {
+                seen.push(path.clone());
+                true
+            }
+        }).map(|path| gitcraft_core::workspace::entry(&path)).collect();
+        workspaces.push(gitcraft_core::workspace::record(&id, name, &repos));
         self.settings.set("workspaces", workspaces);
     }
 
@@ -791,6 +823,53 @@ mod tests {
         let members: Vec<_> = app.tabs.iter().filter(|tab| matches!(tab.path(), Some("/first" | "/second"))).map(|tab| tab.id).collect();
         app.close_tabs(members);
         assert_eq!(app.active_workspace_name(), None);
+    }
+
+    #[test]
+    fn saving_a_workspace_keeps_each_repository_remote() {
+        let base = std::env::temp_dir().join(format!(
+            "gitcraft-workspace-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let dir = base.join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(gitcraft_core::git::run(&dir, &["init", "-b", "main"]).ok);
+        assert!(gitcraft_core::git::run(&dir, &["remote", "add", "origin", "https://example.test/team/project.git"]).ok);
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.save_workspace_group("Alpha", vec![dir.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned()]);
+        let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+        assert_eq!(workspaces[0]["repos"].as_array().unwrap().len(), 1);
+        assert_eq!(workspaces[0]["repos"][0]["remote"], "https://example.test/team/project.git");
+        assert_eq!(workspaces[0]["repos"][0]["name"], "project");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_dashboard_shows_only_its_own_repositories() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("workspaces", serde_json::json!([
+            {"id": "alpha", "name": "Alpha", "repos": [{"path": "/alpha", "remote": "https://example.test/alpha.git", "name": "alpha"}]},
+            {"id": "beta", "name": "Beta", "repos": ["/beta"]},
+        ]));
+        app.open_workspace_dashboard(0);
+        let render = |app: &mut App| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(930.0, 669.0))),
+            ..Default::default()
+        }, |_| app.draw_dialog(&ctx));
+        render(&mut app).textures_delta.clear();
+        let mut output = render(&mut app);
+        let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        }).collect();
+        output.textures_delta.clear();
+        assert_eq!(app.dialog.as_ref().map(|dialog| dialog.title.as_str()), Some("Workspace · Alpha"));
+        assert!(texts.iter().any(|text| text == "alpha"));
+        assert!(!texts.iter().any(|text| text == "beta" || text == "/beta"));
     }
 
     #[test]

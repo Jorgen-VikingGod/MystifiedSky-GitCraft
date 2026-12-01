@@ -2521,8 +2521,7 @@ impl App {
             self.launchpad.workspace.clear();
             return;
         };
-        let paths: Vec<_> = record["repos"].as_array().into_iter().flatten()
-            .filter_map(|path| path.as_str().map(str::to_owned)).collect();
+        let paths = gitcraft_core::workspace::paths(record);
         self.launchpad.workspace_remotes = Some(Loaded::Loading);
         let request = super::unique_id();
         self.launchpad.workspace_request = request;

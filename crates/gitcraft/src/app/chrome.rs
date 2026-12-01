@@ -297,9 +297,10 @@ impl App {
         ui.add_space(4.0);
         let ws: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         for (i, w) in ws.iter().enumerate() {
-            let repos = w["repos"].as_array().map(|a| a.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            let repos = gitcraft_core::workspace::repos(w).into_iter()
+                .map(|repo| if repo.name.is_empty() { repo.path } else { repo.name }).collect::<Vec<_>>().join("\n");
             if link(ui, &format!("{} ({})", w["name"].as_str().unwrap_or("Workspace"), w["repos"].as_array().map_or(0, Vec::len)), 12.0).tip(repos).clicked() {
-                self.open_workspace(i);
+                self.open_workspace_dashboard(i);
             }
         }
         if link(ui, locale.text(if ws.is_empty() { "Create a workspace" } else { "Manage workspaces" }), 12.0).clicked() {

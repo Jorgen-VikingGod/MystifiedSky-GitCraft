@@ -336,6 +336,14 @@ pub enum Pick {
     /// Save the given commits as a patch file.
     SavePatch(u64, Vec<String>),
     SaveFilePatch(u64, String, bool, bool),
+    /// Clone one workspace repository (its remote or path), or every missing one.
+    WorkspaceClone(String, Option<String>),
+    /// Point a workspace repository at the chosen folder.
+    WorkspaceLocate(String, String),
+    /// Save a workspace's file.
+    WorkspaceExport(String),
+    /// Open a workspace file another GitCraft exported.
+    WorkspaceImport,
     /// A preferences field.
     Pref(super::prefs_ui::Target),
 }
@@ -388,6 +396,10 @@ impl App {
             Pick::ApplyPatch(tab) => self.apply_patch_file(tab, path),
             Pick::SavePatch(tab, shas) => self.save_patch_to(tab, shas, path),
             Pick::SaveFilePatch(tab, file, staged, untracked) => self.save_file_patch_to(tab, file, staged, untracked, path),
+            Pick::WorkspaceClone(id, identity) => self.clone_workspace_repos(&id, identity, &path),
+            Pick::WorkspaceLocate(id, identity) => self.locate_workspace_repo(&id, &identity, &path),
+            Pick::WorkspaceExport(id) => self.export_workspace_file(&id, &path),
+            Pick::WorkspaceImport => self.import_workspace_file(&path),
             Pick::Pref(target) => {
                 if let Some(p) = self.prefs.as_mut() {
                     p.buffers.clear();

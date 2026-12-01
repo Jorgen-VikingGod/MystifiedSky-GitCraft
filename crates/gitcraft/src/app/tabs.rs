@@ -226,8 +226,12 @@ impl App {
                                 let pos = pos2(glyph.right() + 5.0, rect.center().y - text.size().y / 2.0);
                                 ui.painter().galley(pos, text, c.fg);
                             }
-                            if response.tip(label).clicked() {
-                                self.workspaces_dialog();
+                            if response.tip(format!("Open the {name} workspace dashboard")).clicked() {
+                                if let Some(index) = self.active_workspace_index() {
+                                    self.open_workspace_dashboard(index);
+                                } else {
+                                    self.workspaces_dialog();
+                                }
                             }
                         }
                     });

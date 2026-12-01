@@ -44,6 +44,7 @@ pub mod theme;
 mod toolbar;
 mod weblinks;
 mod widgets;
+mod workspace;
 
 use crate::settings::{Store, ZOOM_FACTORS};
 use gitcraft_core::actions::{Action, DesktopActionResult, Engine};
