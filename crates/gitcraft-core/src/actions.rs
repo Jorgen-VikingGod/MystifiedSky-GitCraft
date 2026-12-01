@@ -1280,30 +1280,45 @@ impl Engine {
                     return done(git::GitOut::failed("The branch's upstream changed. Refresh and try again."), "");
                 }
                 // The upstream's own remote and branch from the branch's configuration: the short name can be
-                // ambiguous when remote names overlap (`origin` and `origin/fork`).
-                let config = |key: &str| git::run(dir, &["config", "--get", &format!("branch.{name}.{key}")]).stdout.trim().to_string();
-                let (remote, reference) = (config("remote"), config("merge"));
-                if remote.is_empty() || remote == "." || !reference.starts_with("refs/heads/") || !git::run(dir, &["check-ref-format", &reference]).ok {
+                // ambiguous when remote names overlap (`origin` and `origin/fork`). Several entries are refused, as
+                // Git and `config --get` would disagree on which one is the upstream.
+                let entries = |key: &str| git::run(dir, &["config", "--get-all", &format!("branch.{name}.{key}")]).stdout.lines().map(str::to_owned).collect::<Vec<_>>();
+                let (remotes, merges) = (entries("remote"), entries("merge"));
+                let ([remote], [reference]) = (remotes.as_slice(), merges.as_slice()) else {
+                    return done(git::GitOut::failed("The branch's upstream configuration has several entries. Fix it before deleting the remote branch."), "");
+                };
+                if remote.is_empty() || remote == "." || !reference.starts_with("refs/heads/") || !git::run(dir, &["check-ref-format", reference]).ok {
                     return done(git::GitOut::failed("The branch's upstream isn't a remote branch."), "");
                 }
+                // One push destination, used both to check the default branch and to delete, so a separate `pushurl`
+                // (or several) can't make them reach different repositories.
+                let urls = git::run(dir, &["remote", "get-url", "--push", "--all", "--", remote]);
+                let urls: Vec<&str> = urls.stdout.lines().filter(|url| !url.is_empty()).collect();
+                let [url] = urls.as_slice() else {
+                    return done(git::GitOut::failed(&format!("{remote} pushes to several or no addresses. Delete {remote_branch} separately.")), "");
+                };
                 // Never the remote's default branch. The remote itself is asked, as the clone's
-                // refs/remotes/<remote>/HEAD can be missing or stale; if it can't be asked, nothing is deleted.
-                let head = self.job(repo, "ls-remote", dir, &["ls-remote", "--symref", "--", &remote, "HEAD"]);
+                // refs/remotes/<remote>/HEAD can be missing or stale; if the default can't be told, nothing is deleted.
+                let head = self.job(repo, "ls-remote", dir, &["ls-remote", "--symref", "--", url, "HEAD"]);
                 if !head.ok {
                     return done(git::GitOut::failed(&format!("Could not check {remote}'s default branch, so nothing was deleted: {}", head.message())), "");
                 }
-                let default = head.stdout.lines().find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD").map(str::to_owned));
-                if default.as_deref() == Some(reference.as_str()) {
+                let Some(default) = head.stdout.lines().find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD").map(str::to_owned)) else {
+                    return done(git::GitOut::failed(&format!("{remote} doesn't report a default branch, so nothing was deleted. Delete {remote_branch} separately.")), "");
+                };
+                if default == *reference {
                     return done(git::GitOut::failed(&format!("{remote_branch} is the remote's default branch. Delete {name} only, or change the default branch on the hosting service first.")), "");
                 }
                 let local = self.perform_locked(repo, Action::DeleteBranch { name: name.clone() });
                 if !local.ok {
                     return local;
                 }
-                let deleted = self.job(repo, "push", dir, &["push", "--delete", "--", &remote, &reference]);
+                let deleted = self.job(repo, "push", dir, &["push", "--delete", "--", url, reference]);
                 if !deleted.ok {
                     return ActionResult { ok: false, message: format!("Deleted {name} locally. Could not delete {remote_branch}: {}", deleted.message()) };
                 }
+                // A push to a URL doesn't update the remote-tracking branch, so drop it as a push to the remote would.
+                let _ = git::run(dir, &["update-ref", "-d", &format!("refs/remotes/{remote_branch}")]);
                 ActionResult { ok: true, message: format!("Deleted {name} and {remote_branch}") }
             }
             Action::RenameBranch { old, new } => {

@@ -1501,6 +1501,7 @@ fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upst
     let engine=Engine::default();let repo=d.to_string_lossy();
     let both=|name:&str,remote:&str| engine.perform(&repo,Action::DeleteBranchAndRemote {name:name.into(),remote_branch:remote.into()});
     let r=both("topic","origin/topic");assert!(r.ok,"{}",r.message);assert!(!local_has("topic")&&!remote_has("topic"));
+    assert!(!git::run(d,&["rev-parse","--verify","refs/remotes/origin/topic"]).ok);
     // The remote's own default branch is never deleted, even when the clone's origin/HEAD is stale.
     assert!(git::run(d,&["--git-dir",&bare.to_string_lossy(),"symbolic-ref","HEAD","refs/heads/trunk"]).ok);
     assert!(git::run(d,&["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"]).ok);
@@ -1514,6 +1515,15 @@ fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upst
     assert!(git::run(d,&["config","remote.origin/fork.url",&other.to_string_lossy()]).ok);assert!(git::run(d,&["push","-q",&other.to_string_lossy(),"main:refs/heads/x"]).ok);
     let r=both("fork/x","origin/fork/x");assert!(r.ok,"{}",r.message);assert!(!local_has("fork/x")&&!remote_has("fork/x"));
     assert!(git::run(d,&["--git-dir",&other.to_string_lossy(),"rev-parse","--verify","refs/heads/x"]).ok);
+    // Several merge entries, several push addresses, or a remote without a default branch: nothing is deleted.
+    for b in ["twice","pushed","headless"] {assert!(git::run(d,&["branch",b]).ok);assert!(git::run(d,&["push","-qu","origin",b]).ok);}
+    assert!(git::run(d,&["config","--add","branch.twice.merge","refs/heads/topic"]).ok);
+    let r=both("twice","origin/twice");assert!(!r.ok&&r.message.contains("several entries"),"{}",r.message);assert!(local_has("twice")&&remote_has("twice"));
+    assert!(git::run(d,&["config","--add","remote.origin.pushurl",&bare.to_string_lossy()]).ok);assert!(git::run(d,&["config","--add","remote.origin.pushurl",&other.to_string_lossy()]).ok);
+    let r=both("pushed","origin/pushed");assert!(!r.ok&&r.message.contains("several or no addresses"),"{}",r.message);assert!(local_has("pushed")&&remote_has("pushed"));
+    assert!(git::run(d,&["config","--unset-all","remote.origin.pushurl"]).ok);
+    let tip=git::run(d,&["rev-parse","HEAD"]).stdout.trim().to_string();assert!(git::run(d,&["--git-dir",&bare.to_string_lossy(),"update-ref","--no-deref","HEAD",&tip]).ok);
+    let r=both("headless","origin/headless");assert!(!r.ok&&r.message.contains("default branch"),"{}",r.message);assert!(local_has("headless")&&remote_has("headless"));
 }
 
 /// A fixture with `topic` tracking `origin/topic`, where the remote branch moved on by `remote_commits` commits that edit `file.txt`.
