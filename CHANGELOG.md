@@ -6,6 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Open a left panel row's menu with a “⋮” button that appears on hover, instead of right-clicking. It covers branches and remote branches, remotes, worktrees, Gitflow branches, LFS patterns and locks, stashes, tags, submodules, pull requests and issues, and stays visible on the current branch and main worktree.
 - A branch with an open pull request offers “View pull request #N on <host>” and “Copy link for pull request #N” in its context menu, in the graph and the left panel. ([#135](https://github.com/MystifiedSky/GitCraft/pull/135))
 - Syntax colours cover more common formats, including TypeScript, TSX, JSX, module scripts, TOML, INI, SCSS, Kotlin, Swift, Dockerfile, CMake and Terraform, in File, Inline and Split views and the Hunk view. Comment shortcuts recognise the same formats. ([#136](https://github.com/MystifiedSky/GitCraft/pull/136))
 - See each repository's branch, changes, and ahead/behind counts in the Workspaces tab, filter by changes or missing clones, and fetch, pull, or open cloned repositories together. Remove a repository from the workspace on its own row. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
