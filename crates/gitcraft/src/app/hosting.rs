@@ -243,6 +243,12 @@ fn open_pr_query_key(remote: &RemoteRepo) -> String {
     format!("{}\0{}\0{}", remote.service, remote.host, remote.path)
 }
 
+/// Whether a pull request's source commit is `tip`. Bitbucket Cloud lists it abbreviated to 12 characters, the
+/// shortest prefix accepted.
+fn same_tip(pr_sha: &str, tip: &str) -> bool {
+    !pr_sha.is_empty() && (pr_sha == tip || pr_sha.len() >= 12 && tip.len() > pr_sha.len() && tip.is_char_boundary(pr_sha.len()) && tip[..pr_sha.len()].eq_ignore_ascii_case(pr_sha))
+}
+
 impl OpenPrList {
     pub(super) fn for_ref(&self, view: &gitcraft_core::session::RepoView, reference: &GitRef) -> Option<u64> {
         let tracking = match reference.kind {
@@ -256,17 +262,19 @@ impl OpenPrList {
             (self.remotes.get(name), branch.as_str())
         });
         let same_branch = |pr: &&OpenPr| pr.branch == branch;
+        // A branch can have open pull requests into several destinations (a hotfix into its environment branch
+        // and into the main branch): use the newest, so the mark and the menu link always name the same one.
         if let Some(remote) = remote
-            && let Some(pr) = self.items.iter().filter(same_branch).find(|pr| {
+            && let Some(pr) = self.items.iter().filter(same_branch).filter(|pr| {
                 pr.remote.as_ref().is_some_and(|source| source == remote)
-            })
+            }).max_by_key(|pr| pr.number)
         {
             return Some(pr.number);
         }
         // Some hosting APIs omit the source clone URL. Use the exact tip when the
         // source repository is unknown and omit ambiguous matches.
         let mut candidates = self.items.iter().filter(same_branch).filter(|pr| {
-            !pr.sha.is_empty() && pr.sha == reference.sha && (remote.is_none() || pr.remote.is_none())
+            same_tip(&pr.sha, &reference.sha) && (remote.is_none() || pr.remote.is_none())
         });
         let first = candidates.next()?;
         candidates.next().is_none().then_some(first.number)
@@ -1089,8 +1097,19 @@ impl App {
     /// A service was connected or disconnected: read the hosted lists again.
     pub(crate) fn hosting_changed(&mut self) {
         self.hosted.clear();
+        self.hosted_cache.clear();
+        self.hosted_request = super::unique_id();
         self.open_pr_queries.invalidate(None);
         self.reset_launchpad();
+    }
+
+    /// A workspace's repositories changed: reload the Launchpad filter built from it.
+    pub(super) fn workspace_members_changed(&mut self, id: &str) {
+        if self.launchpad.workspace == id {
+            self.launchpad.workspace_remotes = None;
+            // Reject replies for the previous membership before the next draw requests a reload.
+            self.launchpad.workspace_request = 0;
+        }
     }
 
     fn want_remote(&mut self, tab: u64) {
@@ -2521,8 +2540,10 @@ impl App {
             self.launchpad.workspace.clear();
             return;
         };
-        let paths: Vec<_> = record["repos"].as_array().into_iter().flatten()
-            .filter_map(|path| path.as_str().map(str::to_owned)).collect();
+        let repos = gitcraft_core::workspace::repos(record);
+        let paths: Vec<String> = repos.iter().filter(|repo| !repo.path.is_empty() && repo.remote.is_empty()).map(|repo| repo.path.clone()).collect();
+        let remotes: Vec<String> = repos.iter().filter(|repo| !repo.remote.is_empty()).map(|repo| repo.remote.clone()).collect();
+        let total = paths.len() + remotes.len();
         self.launchpad.workspace_remotes = Some(Loaded::Loading);
         let request = super::unique_id();
         self.launchpad.workspace_request = request;
@@ -2530,6 +2551,11 @@ impl App {
         let gitlab = self.gitlab();
         self.spawn(move || {
             let mut result = WorkspaceRemotes { remotes: Vec::new(), errors: Vec::new() };
+            for url in &remotes {
+                if let Some(remote) = gitcraft_core::hosting::parse_remote(url, &gitlab) {
+                    result.remotes.push(remote);
+                }
+            }
             for path in &paths {
                 match gitcraft_core::session::try_remote_of(path, &gitlab) {
                     Ok(Some(remote)) => result.remotes.push(remote),
@@ -2537,7 +2563,9 @@ impl App {
                     Err(error) => result.errors.push(format!("{path}: {error}")),
                 }
             }
-            let state = if !paths.is_empty() && result.errors.len() == paths.len() {
+            let mut seen = std::collections::HashSet::new();
+            result.remotes.retain(|remote| seen.insert((remote.service.clone(), remote.host.clone(), remote.path.clone())));
+            let state = if total > 0 && result.errors.len() == total {
                 Loaded::Failed(result.errors.join("\n"))
             } else {
                 Loaded::Ready(result)
@@ -3193,6 +3221,21 @@ mod review_tests {
     use super::*;
 
     #[test]
+    fn workspace_membership_change_invalidates_the_launchpad_request() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        app.launchpad.workspace = "a".into();
+        app.launchpad.workspace_request = 7;
+        app.launchpad.workspace_remotes = Some(Loaded::Loading);
+        app.workspace_members_changed("a");
+        assert!(app.launchpad.workspace_remotes.is_none());
+        assert_eq!(app.launchpad.workspace_request, 0);
+        app.launchpad.workspace_request = 7;
+        app.workspace_members_changed("b");
+        assert_eq!(app.launchpad.workspace_request, 7);
+    }
+
+    #[test]
     fn partial_provider_reload_keeps_old_rows_and_takes_fresh_versions() {
         let previous = serde_json::json!({
             "pull_requests": [
@@ -3451,6 +3494,19 @@ mod review_tests {
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "local-topic", "ahead", "team/fork/topic")), Some(3));
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "topic", "shared", "")), None);
         assert_eq!(list.for_ref(&view, &reference(RefKind::Local, "merge-request", "exact", "")), Some(4));
+        // Bitbucket Cloud lists the source commit abbreviated to 12 characters.
+        let abbreviated = OpenPrList { items: vec![OpenPr { number: 959, branch: "hotfix/fix".into(), sha: "ab277b5ffa2c".into(), remote: None, url: String::new() }].into(), ..Default::default() };
+        let full = "ab277b5ffa2c0123456789abcdef0123456789ab";
+        assert_eq!(abbreviated.for_ref(&view, &reference(RefKind::Local, "hotfix/fix", full, "")), Some(959));
+        assert_eq!(abbreviated.for_ref(&view, &reference(RefKind::Local, "hotfix/fix", "0000000000000000000000000000000000000000", "")), None);
+        assert!(same_tip("ab277b5ffa2c", full) && !same_tip("ab277b5", full) && !same_tip("", full));
+        // Pull requests from one branch into several destinations: the newest is the branch's.
+        let two = OpenPrList { items: vec![
+            OpenPr { number: 7, branch: "topic".into(), sha: "a".into(), remote: Some(fork("mine")), url: String::new() },
+            OpenPr { number: 9, branch: "topic".into(), sha: "a".into(), remote: Some(fork("mine")), url: String::new() },
+            OpenPr { number: 8, branch: "topic".into(), sha: "a".into(), remote: Some(fork("mine")), url: String::new() },
+        ].into(), remotes: HashMap::from([("team/fork".into(), fork("mine"))]), ..Default::default() };
+        assert_eq!(two.for_ref(&view, &reference(RefKind::Remote, "team/fork/topic", "a", "")), Some(9));
         assert_eq!(list.for_ref(&view, &reference(RefKind::Tag, "merge-request", "exact", "")), None);
         // The branch menu's "View pull request" and "Copy link" use the same match, with its web address.
         assert_eq!(list.link_for_ref(&view, &reference(RefKind::Local, "local-topic", "ahead", "team/fork/topic")), Some((3, "https://github.com/other/app/pull/3".into())));

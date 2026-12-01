@@ -223,103 +223,13 @@ impl App {
         self.dialog = Some(d);
     }
 
-    pub(crate) fn open_workspace(&mut self, index: usize) {
+    /// Show a workspace's repositories, branch status and bulk actions without opening them.
+    pub(crate) fn open_workspace_dashboard(&mut self, index: usize) {
         let ws: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         let Some(w) = ws.get(index) else { return };
-        let workspace_id = w["id"].as_str().map(str::to_owned);
-        let repos: Vec<String> = w["repos"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-        self.settings.set("activeWorkspace", workspace_id);
-        self.spawn(move || {
-            let checked: Vec<_> = repos.into_iter().map(|path| {
-                gitcraft_core::git::repo_root(std::path::Path::new(&path))
-                    .map(|root| root.to_string_lossy().into_owned())
-                    .ok_or_else(|| format!("{path} is not a Git repository"))
-            }).collect();
-            super::Msg::Apply(Box::new(move |app| {
-                for repo in checked {
-                    match repo {
-                        Ok(path) => app.open_repo(&path),
-                        Err(error) => app.toast(false, error),
-                    }
-                }
-            }))
-        });
-    }
-
-    pub(super) fn active_workspace_name(&self) -> Option<&str> {
-        let id = self.settings.value("activeWorkspace")?.as_str()?;
-        let groups = self.settings.value("workspaces")?.as_array()?;
-        let workspace = groups.iter().find(|group| group["id"].as_str() == Some(id))?;
-        let repositories = workspace["repos"].as_array()?;
-        let member_open = self.tabs.iter().filter_map(|tab| tab.path()).any(|open| {
-            repositories.iter().filter_map(|repo| repo.as_str()).any(|repo| super::same_folder(open, repo))
-        });
-        member_open.then(|| workspace["name"].as_str().unwrap_or("Workspace"))
-    }
-
-    pub(crate) fn workspaces_dialog(&mut self) {
-        use super::dialogs::{Body, Dialog};
-        use super::widgets::Kind;
-        let mut filter = String::new();
-        let draw = move |app: &mut App, ui: &mut egui::Ui| {
-            let mut workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap_or_default();
-            widgets::field(ui, &mut filter, "Filter workspaces", ui.available_width(), 30.0, 13.0);
-            ui.add_space(8.0);
-            if workspaces.is_empty() {
-                ui.label("No workspaces yet.");
-            }
-            let query = filter.trim().to_lowercase();
-            let mut any_shown = false;
-            let mut deleted = None;
-            for (index, workspace) in workspaces.iter().enumerate() {
-                let name = workspace["name"].as_str().unwrap_or("Workspace");
-                if !name.to_lowercase().contains(&query) {
-                    continue;
-                }
-                any_shown = true;
-                let count = workspace["repos"].as_array().map_or(0, Vec::len);
-                let mut open = false;
-                ui.push_id(index, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_height(34.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::button(ui, Kind::Danger, None, "Delete", 26.0, true)
-                                .tip(format!("Delete the {name} workspace")).clicked()
-                            {
-                                deleted = Some(index);
-                            }
-                            open = widgets::button(ui, Kind::Primary, None, "Open all", 26.0, true)
-                                .tip(format!("Open repositories in {name}")).clicked();
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                let noun = if count == 1 { "repository" } else { "repositories" };
-                                ui.add(egui::Label::new(format!("{name} · {count} {noun}")).truncate());
-                            });
-                        });
-                    });
-                    ui.separator();
-                });
-                if open {
-                    app.open_workspace(index);
-                    return true;
-                }
-            }
-            if let Some(index) = deleted {
-                workspaces.remove(index);
-                app.settings.set("workspaces", workspaces);
-            } else if !workspaces.is_empty() && !any_shown {
-                ui.label("No matching workspaces.");
-            }
-            false
-        };
-        let d = Dialog::new("Workspaces", Body::Custom(Box::new(draw)))
-            .width(560.0)
-            .cancel_label("Close")
-            .choice("Import Workspace File…", Kind::Default, |app, _| {
-                let dialog = craft_dialogs::FileDialog::open().title("Choose a .code-workspace file").filter("Editor workspace", &["code-workspace"]);
-                app.pickers.ask(dialog, super::dialogs::Pick::ImportEditorWorkspace);
-            })
-            .choice("New workspace…", Kind::Primary, |app, _| app.new_workspace_dialog());
-        self.dialog = Some(d);
+        let Some(id) = w["id"].as_str().map(str::to_owned) else { return };
+        self.settings.set("activeWorkspace", id.clone());
+        self.select_workspace(&id);
     }
 
     pub(crate) fn preview_editor_workspace(&mut self, file: String) {
@@ -413,41 +323,10 @@ impl App {
                         None
                     }
                 }).collect();
-                app.save_workspace_group(data.0.trim(), repos);
-                app.workspaces_dialog();
+                if let Some(id) = app.create_workspace(data.0.trim(), repos) {
+                    app.select_workspace(&id);
+                }
             }));
-    }
-
-    fn save_workspace_group(&mut self, name: &str, repos: Vec<String>) {
-        let mut workspaces: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
-        let id = format!("w{}", chrono::Local::now().timestamp_millis());
-        workspaces.push(serde_json::json!({"id": id, "name": name, "repos": repos}));
-        self.settings.set("workspaces", workspaces);
-    }
-
-    fn new_workspace_dialog(&mut self) {
-        use super::dialogs::{Dialog, Field, FieldKind};
-        let mut candidates: Vec<String> = self.tabs.iter().filter_map(|t| t.path().map(str::to_owned)).collect();
-        for r in self.settings.recents() {
-            if !candidates.iter().any(|path| super::same_folder(path, &r)) {
-                candidates.push(r);
-            }
-        }
-        let mut fields = vec![Field::new("name", "Workspace name", FieldKind::Text)];
-        if candidates.is_empty() {
-            fields.push(Field::new("", "Open some repositories first.", FieldKind::Note));
-        }
-        for (i, c) in candidates.iter().enumerate() {
-            fields.push(Field::new(&format!("repo{i}"), c, FieldKind::Check));
-        }
-        let list = candidates.clone();
-        let d = Dialog::form("New workspace", fields, "Create Workspace", move |app, v| {
-            let repos: Vec<String> = list.iter().enumerate().filter(|(i, _)| v.flag(&format!("repo{i}"))).map(|(_, p)| p.clone()).collect();
-            app.save_workspace_group(v.text("name").trim(), repos);
-            app.workspaces_dialog();
-        })
-        .checked(move |v| (v.text("name").trim().is_empty() || !(0..candidates.len()).any(|i| v.flag(&format!("repo{i}")))).then(String::new));
-        self.dialog = Some(d);
     }
 
     pub(crate) fn ssh_key_dialog(&mut self, email: String) {
@@ -777,63 +656,30 @@ mod tests {
     }
 
     #[test]
-    fn workspace_label_exists_only_while_a_member_is_open() {
-        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
-        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
-        app.open_repo("/outside");
-        app.open_repo("/second");
-        app.open_repo("/first");
-        app.settings.set("workspaces", serde_json::json!([{"id": "alpha", "name": "Alpha", "repos": ["/first", "/second"]}]));
-        app.settings.set("activeWorkspace", "alpha");
-        assert_eq!(app.active_workspace_name(), Some("Alpha"));
-        let current_order: Vec<_> = app.tabs.iter().filter_map(|tab| tab.path()).collect();
-        assert_eq!(current_order, ["/outside", "/second", "/first"]);
-        let members: Vec<_> = app.tabs.iter().filter(|tab| matches!(tab.path(), Some("/first" | "/second"))).map(|tab| tab.id).collect();
-        app.close_tabs(members);
-        assert_eq!(app.active_workspace_name(), None);
-    }
-
-    #[test]
-    fn workspace_rows_fit_together_and_delete_only_the_selected_group() {
+    fn workspace_dashboard_shows_only_its_own_repositories() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
         app.settings.set("workspaces", serde_json::json!([
-            {"id": "alpha", "name": "Alpha", "repos": ["/alpha"]},
+            {"id": "alpha", "name": "Alpha", "repos": [{"path": "/alpha", "remote": "https://example.test/alpha.git", "name": "alpha"}]},
             {"id": "beta", "name": "Beta", "repos": ["/beta"]},
         ]));
-        app.workspaces_dialog();
-        let render = |app: &mut App, events| {
-            let mut output = ctx.run_ui(egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(930.0, 669.0))),
-                events,
-                ..Default::default()
-            }, |_| app.draw_dialog(&ctx));
-            output.textures_delta.clear();
-            output
-        };
-        render(&mut app, vec![]);
-        let output = render(&mut app, vec![]);
-        let mut buttons: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == "Delete" => {
-                let bounds = text.visual_bounding_rect();
-                shape.clip_rect.contains(bounds.center()).then_some(bounds.center())
-            }
+        app.open_workspace_dashboard(0);
+        assert!(matches!(app.active_tab().map(|tab| &tab.kind), Some(crate::app::TabKind::Workspaces)));
+        assert_eq!(app.workspaces_page.selected.as_deref(), Some("alpha"));
+        let render = |app: &mut App| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(930.0, 669.0))),
+            ..Default::default()
+        }, |ui| app.workspace_detail(ui, "alpha"));
+        render(&mut app).textures_delta.clear();
+        let mut output = render(&mut app);
+        let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
             _ => None,
         }).collect();
-        buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
-        assert_eq!(buttons.len(), 2);
-        let row_gap = buttons[1].y - buttons[0].y;
-        assert!((26.0..=45.0).contains(&row_gap), "workspace rows are {row_gap} points apart");
-        let pos = buttons[1];
-        for pressed in [true, false] {
-            render(&mut app, vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
-            ]);
-        }
-        let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
-        assert_eq!(workspaces.len(), 1);
-        assert_eq!(workspaces[0]["id"], "alpha");
+        output.textures_delta.clear();
+        assert!(texts.iter().any(|text| text == "alpha"));
+        assert!(!texts.iter().any(|text| text == "beta" || text == "/beta"));
     }
+
 }

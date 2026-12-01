@@ -151,6 +151,7 @@ pub const COMMANDS: &[Command] = &[
     c("nav:clone", "Clone Repo", N, &["Ctrl+N"], false),
     words(c("nav:init", "Init Repo", N, &["Ctrl+I"], false), "initialize create"),
     picker(c("nav:workspaces", "Open Workspaces", N, &[], false), Picker::Workspace),
+    words(c("nav:workspaceManager", "Manage Workspaces", N, &[], false), "workspace group repositories create delete export"),
     words(c("nav:repoManagement", "Open Repo Management", N, &["Ctrl+Alt+O"], false), "repositories favorites recent fetch all pull all"),
     c("nav:favorite1", "Open Favorite Repo 1", N, &[], false),
     c("nav:favorite2", "Open Favorite Repo 2", N, &[], false),
@@ -416,6 +417,7 @@ impl App {
             "nav:clone" => self.clone_dialog(""),
             "nav:init" => self.init_dialog(),
             "nav:repoManagement" => self.repo_management(),
+            "nav:workspaceManager" => self.open_workspaces_tab(),
             "palette:toggle" => {
                 if self.palette.is_some() {
                     self.palette = None;
@@ -868,7 +870,7 @@ impl App {
                 PaletteAction::History(file, blame) => self.open_history(tab, &file, if blame { super::repo::HistoryMode::Blame } else { super::repo::HistoryMode::History }),
                 PaletteAction::Theme(id) => self.set_theme(id),
                 PaletteAction::Profile(i) => self.switch_profile(i),
-                PaletteAction::Workspace(i) => self.open_workspace(i),
+                PaletteAction::Workspace(i) => self.open_workspace_dashboard(i),
                 PaletteAction::OpenIn(tool) => {
                     if let Some(path) = self.repo(tab).map(|r| r.path.clone())
                         && let Err(e) = gitcraft_core::external::open_editor(&path, None, tool, "", "", "")
