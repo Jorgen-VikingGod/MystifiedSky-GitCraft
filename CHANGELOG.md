@@ -8,7 +8,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - A branch with an open pull request offers “View pull request #N on <host>” and “Copy link for pull request #N” in its context menu, in the graph and the left panel. ([#135](https://github.com/MystifiedSky/GitCraft/pull/135))
 - Syntax colours cover more common formats, including TypeScript, TSX, JSX, module scripts, TOML, INI, SCSS, Kotlin, Swift, Dockerfile, CMake and Terraform, in File, Inline and Split views and the Hunk view. Comment shortcuts recognise the same formats. ([#136](https://github.com/MystifiedSky/GitCraft/pull/136))
-- Open a workspace dashboard in its own tab to see each repository's branch, changes, and ahead/behind counts, filter by changes or missing clones, and fetch, pull, open, or remove repositories together.
+- See each repository's branch, changes, and ahead/behind counts in the Workspaces tab, filter by changes or missing clones, and fetch, pull, open, or remove repositories together.
 
 - Add repositories to a workspace by folder, remote URL, or from a connected GitHub, GitLab, Bitbucket, Azure DevOps, Gitea or Forgejo account. Choose HTTPS or SSH for each hosted repository, and the last choice becomes the default. Clone the ones missing on this machine into a chosen folder, or point an entry at an existing clone. Export a workspace to a file and import it on another machine; each saved repository keeps its remote.
 
@@ -133,6 +133,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Highlight changed words in hunk diffs. Blame can use or bypass ignored revisions, and commit history shows canonical names from the repository's mailmap.
 
 ### Changed
+
+- The Workspaces tab lists workspaces on the left and shows the selected workspace's repositories, status and actions on the right. Create, import, export, or delete without leaving the page, and open a workspace without adding another tab. Narrow windows use a Back button between the list and the detail. The separate workspace badge is removed from the tab bar.
 
 - Activity Log shows when Git stashed local changes, updated the branch, and restored those changes during Pull. A pull that leaves conflicts can link to the conflict or the retained stash. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 

@@ -51,8 +51,6 @@ pub enum FieldKind {
     /// A folder path with a Browse button.
     Folder,
     Destination { suggest_from_url: bool },
-    /// Text shown as is.
-    Note,
 }
 
 #[derive(Clone)]
@@ -1391,7 +1389,6 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, browse: &mut Option<(String, String)>,
                             ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, c.fg2);
                             response.tip(display);
                         }
-                        FieldKind::Note => {}
                     }
                     if f.key == "depth" && !values.text("depth").trim().parse::<u32>().is_ok_and(|depth| depth > 0) {
                         ui.add_space(2.0);

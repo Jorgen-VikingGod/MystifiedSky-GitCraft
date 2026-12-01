@@ -45,6 +45,7 @@ mod toolbar;
 mod weblinks;
 mod widgets;
 mod workspace;
+mod workspaces;
 
 use crate::settings::{Store, ZOOM_FACTORS};
 use gitcraft_core::actions::{Action, DesktopActionResult, Engine};
@@ -61,8 +62,8 @@ pub enum TabKind {
     Repo(String),
     /// Pull requests and issues across services, opened from the rocket in the tabs bar.
     Launchpad,
-    /// One workspace's dashboard, kept open while its repositories are worked on.
-    Workspace(String),
+    /// The workspace list and the selected workspace's repositories.
+    Workspaces,
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +298,8 @@ pub struct App {
     pub(crate) launchpad_generation: u64,
     /// What each open workspace tab is showing: search, filter and cached status reads.
     workspace_ui: HashMap<String, workspace::WorkspaceUi>,
+    /// The Workspaces tab's search, new-workspace form and pending deletion.
+    workspaces_page: workspaces::PageUi,
     /// The hosting repositories being chosen for a workspace, while that dialog is open.
     hosted_picker: Option<workspace::HostedPicker>,
     /// Repositories last listed by each hosting account, shown at once the next time.
@@ -395,6 +398,7 @@ impl App {
             launchpad: Default::default(),
             launchpad_generation: 0,
             workspace_ui: HashMap::new(),
+            workspaces_page: Default::default(),
             hosted_picker: None,
             hosted_cache: HashMap::new(),
             pr_waiting: None,
@@ -746,9 +750,6 @@ impl App {
     fn close_tab_now(&mut self, id: u64) {
         let Some(at) = self.tabs.iter().position(|t| t.id == id) else { return };
         let tab = self.tabs.remove(at);
-        if let TabKind::Workspace(workspace) = &tab.kind {
-            self.workspace_ui.remove(workspace);
-        }
         if let Some(mut r) = self.repos.remove(&id) {
             r.cancel_reads();
         }

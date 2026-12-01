@@ -1,7 +1,7 @@
 //! The workspace dashboard: repositories, their status and multi-repository actions.
 
 use super::dialogs::{Body, Dialog, Field, FieldKind, Pick};
-use super::{App, Tab, TabKind};
+use super::App;
 use super::icons::{self, Icon};
 use super::manage::{CheckedRepository, RepositoryReads};
 use super::theme::{ACCENT, BAD, GOOD, WARN, p};
@@ -182,34 +182,20 @@ impl App {
         });
     }
 
-    /// Show the workspace in its own tab, or bring its open tab to the front.
-    pub(super) fn open_workspace_tab(&mut self, id: &str) {
-        let Some(record) = self.workspace_record(id) else { return };
-        if let Some(tab) = self.tabs.iter().find(|tab| matches!(&tab.kind, TabKind::Workspace(open) if open == id)) {
-            self.active = tab.id;
+    /// Show this workspace in the Workspaces tab and make it the current one.
+    pub(super) fn select_workspace(&mut self, id: &str) {
+        if self.workspace_record(id).is_none() {
             return;
         }
-        let title = record["name"].as_str().unwrap_or("Workspace").to_owned();
-        let tab = Tab { id: self.take_id(), kind: TabKind::Workspace(id.to_owned()), title };
-        let tab_id = tab.id;
-        let active = self.active;
-        match self.tabs.iter_mut().find(|tab| tab.id == active && tab.kind == TabKind::Start) {
-            Some(start) => *start = tab,
-            None => self.tabs.push(tab),
-        }
-        self.active = tab_id;
-        self.remember_tabs();
+        self.open_workspaces_tab();
+        self.workspaces_page.selected = Some(id.to_owned());
+        self.settings.set("activeWorkspace", id);
     }
 
-    pub(super) fn workspace_page(&mut self, ui: &mut Ui, id: &str) {
-        if self.settings.value("activeWorkspace").and_then(|value| value.as_str()) != Some(id) {
-            self.settings.set("activeWorkspace", id);
-        }
+    /// The selected workspace's repositories, drawn in the Workspaces tab.
+    pub(super) fn workspace_detail(&mut self, ui: &mut Ui, id: &str) {
         let mut state = self.workspace_ui.remove(id).unwrap_or_default();
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(26, 16)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            self.workspace_body(ui, id, &mut state);
-        });
+        self.workspace_body(ui, id, &mut state);
         self.workspace_ui.insert(id.to_owned(), state);
     }
 
@@ -414,7 +400,7 @@ impl App {
             let repos = selected_remote_repos(picker);
             let count = repos.len();
             self.workspace_add(&workspace, repos);
-            self.open_workspace_tab(&workspace);
+            self.select_workspace(&workspace);
             self.toast(true, format!("Added {count} repositories to the workspace"));
             return true;
         }
@@ -636,17 +622,12 @@ impl App {
             name = format!("{base} ({copy})");
             copy += 1;
         }
-        let mut id = format!("w{}", chrono::Local::now().timestamp_millis());
-        let mut suffix = 1;
-        while list.iter().any(|record| record["id"].as_str() == Some(id.as_str())) {
-            id = format!("w{}-{suffix}", chrono::Local::now().timestamp_millis());
-            suffix += 1;
-        }
+        let id = super::workspaces::unique_workspace_id(&list);
         let count = repos.len();
         list.push(workspace::record(&id, &name, &repos));
         self.settings.set("workspaces", list);
         self.toast(true, format!("Imported {count} {} into {name}", if count == 1 { "repository" } else { "repositories" }));
-        self.open_workspace_tab(&id);
+        self.select_workspace(&id);
     }
 
     pub(super) fn add_workspace_repos_dialog(&mut self, id: &str) {
@@ -701,7 +682,7 @@ impl App {
                 return app.toast(false, "Choose a folder, enter a remote, or select a repository");
             }
             app.workspace_add(&id, added);
-            app.open_workspace_tab(&id);
+            app.select_workspace(&id);
         }).choice("Browse Hosted Repositories…", Kind::Default, move |app, _| app.open_hosted_picker(&browse))
             .checked(move |values| {
             let empty = values.text("url").trim().is_empty() && values.text("folder").trim().is_empty()
@@ -940,7 +921,7 @@ fn status_label(status: &Status) -> (String, egui::Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::StartOptions;
+    use crate::app::{StartOptions, TabKind};
 
     #[test]
     fn status_labels_name_the_most_important_problem() {
@@ -1001,12 +982,13 @@ mod tests {
         app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": [
             {"remote": "https://example.test/team/api.git", "name": "api"},
         ]}]));
-        app.open_workspace_tab("a");
-        assert!(matches!(app.active_tab().map(|tab| &tab.kind), Some(TabKind::Workspace(id)) if id == "a"));
+        app.select_workspace("a");
+        assert!(matches!(app.active_tab().map(|tab| &tab.kind), Some(TabKind::Workspaces)));
+        assert_eq!(app.workspaces_page.selected.as_deref(), Some("a"));
         let render = |app: &mut App| ctx.run_ui(egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))),
             ..Default::default()
-        }, |ui| app.workspace_page(ui, "a"));
+        }, |ui| app.workspace_detail(ui, "a"));
         render(&mut app).textures_delta.clear();
         let mut output = render(&mut app);
         let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -1042,8 +1024,9 @@ mod tests {
         assert_eq!(repos[0].remote, "https://example.test/team/api.git");
         assert!(repos[0].path.is_empty());
         let tab = app.active_tab().unwrap();
-        assert_eq!(tab.title, "Alpha");
-        assert!(matches!(&tab.kind, TabKind::Workspace(id) if id == workspaces[0]["id"].as_str().unwrap()));
+        assert_eq!(tab.title, "Workspaces");
+        assert_eq!(tab.kind, TabKind::Workspaces);
+        assert_eq!(app.workspaces_page.selected.as_deref(), workspaces[0]["id"].as_str());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1180,16 +1163,20 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_workspace_twice_reuses_its_tab() {
+    fn selecting_a_workspace_reuses_the_workspaces_tab() {
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
-        app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": []}]));
-        app.open_workspace_tab("a");
+        app.settings.set("workspaces", serde_json::json!([
+            {"id": "a", "name": "Alpha", "repos": []},
+            {"id": "b", "name": "Beta", "repos": []},
+        ]));
+        app.select_workspace("a");
         let first = app.active;
-        app.open_workspace_tab("a");
+        app.select_workspace("b");
         assert_eq!(app.active, first);
-        assert_eq!(app.tabs.iter().filter(|tab| matches!(&tab.kind, TabKind::Workspace(id) if id == "a")).count(), 1);
-        assert_eq!(app.active_tab().map(|tab| tab.title.as_str()), Some("Alpha"));
+        assert_eq!(app.tabs.iter().filter(|tab| tab.kind == TabKind::Workspaces).count(), 1);
+        assert_eq!(app.workspaces_page.selected.as_deref(), Some("b"));
+        assert_eq!(app.active_tab().map(|tab| tab.title.as_str()), Some("Workspaces"));
     }
 
     #[test]
