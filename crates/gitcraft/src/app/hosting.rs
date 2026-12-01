@@ -3212,6 +3212,21 @@ mod review_tests {
     use super::*;
 
     #[test]
+    fn workspace_membership_change_invalidates_the_launchpad_request() {
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        app.launchpad.workspace = "a".into();
+        app.launchpad.workspace_request = 7;
+        app.launchpad.workspace_remotes = Some(Loaded::Loading);
+        app.workspace_members_changed("a");
+        assert!(app.launchpad.workspace_remotes.is_none());
+        assert_eq!(app.launchpad.workspace_request, 0);
+        app.launchpad.workspace_request = 7;
+        app.workspace_members_changed("b");
+        assert_eq!(app.launchpad.workspace_request, 7);
+    }
+
+    #[test]
     fn partial_provider_reload_keeps_old_rows_and_takes_fresh_versions() {
         let previous = serde_json::json!({
             "pull_requests": [

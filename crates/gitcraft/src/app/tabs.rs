@@ -130,6 +130,11 @@ fn tab_close_rect(rect: Rect) -> Rect {
     Rect::from_center_size(center, Vec2::splat(TAB_CLOSE))
 }
 
+/// How many workspace markers fit before the close button, keeping room for the title.
+fn visible_markers(title_area: f32, markers: usize) -> usize {
+    markers.min(2).min((((title_area - 24.0) / 14.0).floor().max(0.0)) as usize)
+}
+
 /// A tab's background, branch icon, title and workspace dots.
 fn paint_tab(ui: &Ui, rect: Rect, tab: &Tab, fill: Color32, ink: Color32, markers: &[(&str, Color32)]) {
     let painter = ui.painter();
@@ -141,7 +146,7 @@ fn paint_tab(ui: &Ui, rect: Rect, tab: &Tab, fill: Color32, ink: Color32, marker
         x += TAB_ICON;
     }
     let title_area = (tab_close_rect(rect).left() - TAB_GAP - x).max(0.0);
-    let count = markers.len().min(2).min((((title_area - 24.0) / 14.0).floor().max(0.0)) as usize);
+    let count = visible_markers(title_area, markers.len());
     let logos = if count > 0 { 14.0 * count as f32 + 2.0 } else { 0.0 };
     let title_room = (title_area - logos).max(0.0);
     let galley = painter.layout_no_wrap(tab.title.clone(), FontId::proportional(TAB_FONT_SIZE), ink);
@@ -664,6 +669,14 @@ mod tests {
         assert!((fitted.iter().sum::<f32>() - 300.0).abs() < 0.5);
         // Past the minimum widths the strip scrolls rather than squeezing tabs away.
         assert_eq!(fit_tab_widths(&[400.0; 10], 200.0), vec![MIN_TAB_WIDTH; 10]);
+    }
+
+    #[test]
+    fn narrow_tabs_show_only_the_markers_that_fit() {
+        assert_eq!(visible_markers(19.0, 2), 0);
+        assert_eq!(visible_markers(43.0, 2), 1);
+        assert_eq!(visible_markers(53.0, 2), 2);
+        assert_eq!(visible_markers(53.0, 1), 1);
     }
 
     #[test]
