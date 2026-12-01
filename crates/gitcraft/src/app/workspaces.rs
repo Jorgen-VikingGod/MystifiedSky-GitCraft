@@ -38,6 +38,23 @@ struct Actions {
     cancel_delete: bool,
 }
 
+/// The colour that identifies a workspace on its repository tabs.
+pub(super) fn color_of(record: &serde_json::Value) -> egui::Color32 {
+    if let Some(index) = record["color"].as_u64() {
+        return super::widgets::lane_color(index as usize);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    record["id"].as_str().unwrap_or("").hash(&mut hasher);
+    super::widgets::lane_color(hasher.finish() as usize)
+}
+
+/// The first palette colour no workspace uses yet.
+pub(super) fn next_color_index(list: &[serde_json::Value]) -> usize {
+    let used: Vec<usize> = list.iter().filter_map(|record| record["color"].as_u64().map(|index| index as usize)).collect();
+    (0..super::widgets::LANE_COLORS.len()).find(|index| !used.contains(index)).unwrap_or(list.len())
+}
+
 /// A new workspace id that no record in `list` uses.
 pub(super) fn unique_workspace_id(list: &[serde_json::Value]) -> String {
     let mut id = format!("w{}", chrono::Local::now().timestamp_millis());
@@ -75,6 +92,24 @@ impl App {
         self.workspaces_page = state;
     }
 
+    /// Every repository saved in a workspace, with its workspace name and colour.
+    pub(super) fn workspace_memberships(&self) -> Vec<(String, String, egui::Color32)> {
+        let list: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
+        list.iter().flat_map(|record| {
+            let name = record["name"].as_str().unwrap_or("Workspace").to_owned();
+            let color = color_of(record);
+            workspace::repos(record).into_iter().filter(|repo| !repo.path.is_empty()).map(move |repo| (repo.path.clone(), name.clone(), color)).collect::<Vec<_>>()
+        }).collect()
+    }
+
+    pub(super) fn set_workspace_color(&mut self, id: &str, index: usize) {
+        let mut list: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
+        if let Some(record) = list.iter_mut().find(|record| record["id"].as_str() == Some(id)) {
+            record["color"] = serde_json::json!(index);
+            self.settings.set("workspaces", list);
+        }
+    }
+
     fn new_workspace_form(&self) -> Creating {
         let mut candidates: Vec<String> = self.tabs.iter().filter_map(|tab| tab.path().map(str::to_owned)).collect();
         for recent in self.settings.recents() {
@@ -93,6 +128,7 @@ impl App {
         }
         let mut list: Vec<serde_json::Value> = self.settings.get("workspaces").unwrap_or_default();
         let id = unique_workspace_id(&list);
+        let color = next_color_index(&list);
         let mut seen: Vec<String> = Vec::new();
         let repos: Vec<WorkspaceRepo> = paths.into_iter().filter(|path| {
             if seen.iter().any(|known| super::same_folder(known, path)) {
@@ -102,7 +138,9 @@ impl App {
                 true
             }
         }).map(|path| workspace::entry(&path)).collect();
-        list.push(workspace::record(&id, name, &repos));
+        let mut record = workspace::record(&id, name, &repos);
+        record["color"] = serde_json::json!(color);
+        list.push(record);
         self.settings.set("workspaces", list);
         Some(id)
     }
@@ -275,7 +313,7 @@ impl App {
                     ui.painter().rect_filled(rect, CornerRadius::same(5), c.hoverrow);
                 }
                 let glyph = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(14.0, 14.0));
-                icons::paint(ui, glyph, Icon::Layers, 14.0, if selected { ACCENT } else { c.link });
+                icons::paint(ui, glyph, Icon::Layers, 14.0, color_of(record));
                 let room = (rect.width() - 72.0).max(60.0);
                 let name_galley = widgets::fit(ui, name, super::fonts::semibold(12.5), c.fg, room);
                 ui.painter().galley(pos2(rect.left() + 34.0, rect.center().y - 8.0 - name_galley.size().y / 2.0), name_galley, c.fg);
@@ -422,6 +460,22 @@ mod tests {
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].remote, "https://example.test/team/project.git");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_colours_are_stored_and_editable() {
+        let list = vec![
+            serde_json::json!({"id": "a", "color": 0}),
+            serde_json::json!({"id": "b", "color": 2}),
+        ];
+        assert_eq!(next_color_index(&list), 1);
+        assert_eq!(color_of(&list[0]), super::super::widgets::lane_color(0));
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
+        app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": [], "color": 0}]));
+        app.set_workspace_color("a", 4);
+        let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();
+        assert_eq!(color_of(&workspaces[0]), super::super::widgets::lane_color(4));
     }
 
     #[test]

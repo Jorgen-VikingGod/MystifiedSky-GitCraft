@@ -448,7 +448,31 @@ impl App {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new("WORKSPACE").size(10.0).color(c.fg3));
-                ui.label(RichText::new(record["name"].as_str().unwrap_or("Workspace")).size(22.0).color(c.fg));
+                ui.horizontal(|ui| {
+                    let (swatch, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                    let response = response.tip("Change workspace colour");
+                    icons::paint(ui, swatch, Icon::Layers, 15.0, super::workspaces::color_of(&record));
+                    let current = record["color"].as_u64();
+                    egui::Popup::menu(&response).id(egui::Id::unique(("workspace_color", id))).show(|ui| {
+                        ui.label(RichText::new("Workspace colour").size(11.5).color(c.fg3));
+                        ui.horizontal_wrapped(|ui| {
+                            for index in 0..super::widgets::LANE_COLORS.len() {
+                                let color = super::widgets::lane_color(index);
+                                let (rect, hit) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                                let hit = hit.tip(format!("Colour {}", index + 1));
+                                ui.painter().circle_filled(rect.center(), 7.0, color);
+                                if current == Some(index as u64) {
+                                    ui.painter().circle_stroke(rect.center(), 9.5, Stroke::new(1.5, c.white(0.9)));
+                                }
+                                if hit.clicked() {
+                                    self.set_workspace_color(id, index);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    ui.label(RichText::new(record["name"].as_str().unwrap_or("Workspace")).size(22.0).color(c.fg));
+                });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button(ui, Kind::Default, Some(Icon::Upload), "Export", 28.0, true).tip("Save this workspace as a file to share or back up").clicked() {
@@ -624,7 +648,9 @@ impl App {
         }
         let id = super::workspaces::unique_workspace_id(&list);
         let count = repos.len();
-        list.push(workspace::record(&id, &name, &repos));
+        let mut record = workspace::record(&id, &name, &repos);
+        record["color"] = serde_json::json!(super::workspaces::next_color_index(&list));
+        list.push(record);
         self.settings.set("workspaces", list);
         self.toast(true, format!("Imported {count} {} into {name}", if count == 1 { "repository" } else { "repositories" }));
         self.select_workspace(&id);
