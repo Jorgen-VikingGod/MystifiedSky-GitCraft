@@ -1495,6 +1495,8 @@ fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upst
     let folder=fixture("gitcraft-delete-both-");let d=folder.path();let bare=folder.path().join("remote.git");
     assert!(git::run(d,&["init","--bare","-q",&bare.to_string_lossy()]).ok);assert!(git::run(d,&["remote","add","origin",&bare.to_string_lossy()]).ok);
     assert!(git::run(d,&["push","-qu","origin","main"]).ok);
+    // A hosted remote's HEAD names an existing branch; a fresh bare repository's may be unborn, which Git versions report differently.
+    assert!(git::run(d,&["--git-dir",&bare.to_string_lossy(),"symbolic-ref","HEAD","refs/heads/main"]).ok);
     for b in ["topic","trunk","moved","fork/x"] {assert!(git::run(d,&["branch",b]).ok);assert!(git::run(d,&["push","-qu","origin",b]).ok);}
     let remote_has=|b:&str| git::run(d,&["--git-dir",&bare.to_string_lossy(),"rev-parse","--verify",&format!("refs/heads/{b}")]).ok;
     let local_has=|b:&str| git::run(d,&["rev-parse","--verify",&format!("refs/heads/{b}")]).ok;
