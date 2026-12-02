@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod gpu;
 mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -162,6 +163,14 @@ fn main() {
         macos::handle_links();
     }
     let no_vsync = opts.screenshot.is_some() || app::bench::scrolling();
+    // The window opens at its saved placement or, on the first run after the web-view release,
+    // where that release's window was.
+    let opens_at = match &placement {
+        Some(p) => gpu::window_rect(p),
+        None if opts.screenshot.is_none() => app::placement::adopted_rect(),
+        None => None,
+    };
+    let display_gpu = gpu::display_gpu(opens_at);
     if opts.theme.clone().unwrap_or_else(|| store.theme()) == "system" {
         app::theme::prestart();
     }
@@ -179,7 +188,7 @@ fn main() {
         if start.borrow().is_none() {
             break;
         }
-        let native = eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, wgpu_options: graphics(backends, no_vsync), viewport: viewport.clone(), ..Default::default() };
+        let native = eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, wgpu_options: graphics(backends, no_vsync, display_gpu), viewport: viewport.clone(), ..Default::default() };
         let take = start.clone();
         let run = eframe::run_native("GitCraft", native, Box::new(move |cc| {
             let (opts, store) = take.borrow_mut().take().ok_or("GitCraft already started")?;
@@ -196,15 +205,22 @@ fn main() {
     }
 }
 
-/// How the window draws: on `backends` (unless `WGPU_BACKEND` says otherwise), on the
-/// power-saving GPU (`WGPU_POWER_PREF` overrides it; a Git client has no use for waking a
-/// laptop's discrete GPU), and with GPU memory allocated as needed rather than in large blocks
-/// up front.
-fn graphics(backends: egui_wgpu::wgpu::Backends, no_vsync: bool) -> egui_wgpu::WgpuConfiguration {
+/// How the window draws: on `backends` (unless `WGPU_BACKEND` says otherwise), on the GPU of
+/// the display it opens on where that is known (`display_gpu`, see the `gpu` module), else on
+/// the power-saving GPU (a Git client has no use for waking a laptop's discrete GPU), unless
+/// `WGPU_POWER_PREF` says otherwise; and with GPU memory allocated as needed rather than in
+/// large blocks up front.
+fn graphics(backends: egui_wgpu::wgpu::Backends, no_vsync: bool, display_gpu: Option<gpu::PciIds>) -> egui_wgpu::WgpuConfiguration {
     use egui_wgpu::wgpu;
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(backends);
-    setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    match wgpu::PowerPreference::from_env() {
+        Some(preference) => setup.power_preference = preference,
+        None => {
+            setup.power_preference = wgpu::PowerPreference::LowPower;
+            setup.native_adapter_selector = display_gpu.map(gpu::selector);
+        }
+    }
     let device = setup.device_descriptor.clone();
     setup.device_descriptor = std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..device(adapter) });
     let mut options = egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() };

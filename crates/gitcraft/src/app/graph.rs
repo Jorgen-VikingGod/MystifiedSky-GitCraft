@@ -48,6 +48,40 @@ fn search_match(matches: &[usize], current: Option<usize>, forward: bool, more: 
 }
 
 /// Keeps a commit node inside the visible graph column when the column hides its lane.
+/// The scroll offset that reveals the row starting at `top`, or `None` when it is already in view.
+/// A row that is off screen is centred when `center` is set, otherwise scrolled just into view.
+fn reveal_offset(top: f32, y: f32, view_h: f32, center: bool) -> Option<f32> {
+    let visible = top >= y && top + ROW <= y + view_h;
+    if visible {
+        None
+    } else if center {
+        Some((top + ROW / 2.0 - view_h / 2.0).max(0.0))
+    } else if top < y {
+        Some(top)
+    } else {
+        Some(top + ROW - view_h)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reveal_offset_centres_jumps_and_nudges_keyboard_moves() {
+    let view = ROW * 20.0;
+    // Already visible: nothing moves, centred or not.
+    assert_eq!(reveal_offset(ROW * 5.0, 0.0, view, true), None);
+    assert_eq!(reveal_offset(ROW * 5.0, 0.0, view, false), None);
+    // Below the view: a jump puts the row mid-view, keyboard moves keep it at the bottom edge.
+    let below = ROW * 100.0;
+    assert_eq!(reveal_offset(below, 0.0, view, true), Some(below + ROW / 2.0 - view / 2.0));
+    assert_eq!(reveal_offset(below, 0.0, view, false), Some(below + ROW - view));
+    // Above the view: a jump centres it, a keyboard move puts it at the top edge.
+    let y = ROW * 200.0;
+    assert_eq!(reveal_offset(ROW * 150.0, y, view, true), Some(ROW * 150.0 + ROW / 2.0 - view / 2.0));
+    assert_eq!(reveal_offset(ROW * 150.0, y, view, false), Some(ROW * 150.0));
+    // Near the top the centred offset never goes negative.
+    assert_eq!(reveal_offset(ROW, ROW * 50.0, view, true), Some(0.0));
+}
+
 fn node_center(x: f32, left: f32, right: f32) -> f32 {
     let low = left + NODE / 2.0 + 2.0;
     let high = (right - NODE / 2.0 - 2.0).max(low);
@@ -799,6 +833,7 @@ impl App {
                     later.push(Box::new(move |app| {
                         if let Some(r) = app.repo_mut(tab) {
                             r.ui.select(Selection::Commit(sha));
+                            r.ui.reveal_center = true;
                         }
                     }));
                 }
@@ -1096,16 +1131,13 @@ impl App {
             if let Some(sel) = selected_idx {
                 let state = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(("graph", tab)));
                 let top = sel as f32 * ROW;
-                if let Some(state) = state {
-                    let y = state.clamped_offset().y;
-                    if top < y {
-                        scroll = scroll.vertical_scroll_offset(top);
-                    } else if top + ROW > y + view_h {
-                        scroll = scroll.vertical_scroll_offset(top + ROW - view_h);
-                    }
-                } else if top + ROW > view_h {
-                    scroll = scroll.vertical_scroll_offset(top + ROW - view_h);
+                let y = state.map_or(0.0, |state| state.clamped_offset().y);
+                if let Some(offset) = reveal_offset(top, y, view_h, r.ui.reveal_center) {
+                    scroll = scroll.vertical_scroll_offset(offset);
                 }
+            }
+            if !r.ui.reveal {
+                r.ui.reveal_center = false;
             }
         }
         let now = chrono::Local::now().timestamp();

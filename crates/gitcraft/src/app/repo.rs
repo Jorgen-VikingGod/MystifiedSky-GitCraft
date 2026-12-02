@@ -175,6 +175,9 @@ pub struct TabUi {
     /// Scroll the graph so the selection shows.
     pub reveal: bool,
     pub reveal_more: bool,
+    /// Centre the selection when revealing it, instead of only scrolling it into view. Set by
+    /// jumps (branch panel, command palette, Go to HEAD), not by keyboard row navigation.
+    pub reveal_center: bool,
     pub(super) working_return: Option<(HistorySelection, Option<HistorySelection>)>,
     pub(super) comparison_return: Option<HistorySelection>,
 }
@@ -208,6 +211,7 @@ impl TabUi {
         self.history = None;
         self.reveal = true;
         self.reveal_more = false;
+        self.reveal_center = false;
     }
 
     pub(super) fn show_working_changes(&mut self) {
@@ -320,6 +324,7 @@ impl TabUi {
         self.comparison_return = origin.comparison;
         self.working_return = origin.working_return;
         self.reveal = false;
+        self.reveal_center = false;
         Some(origin.offset)
     }
 
@@ -337,6 +342,7 @@ impl TabUi {
         self.issue = None;
         self.reveal = true;
         self.reveal_more = false;
+        self.reveal_center = false;
     }
 
     /// Whether the centre shows a file, conflict or rebase instead of the graph.

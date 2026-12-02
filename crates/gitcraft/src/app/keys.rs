@@ -361,6 +361,7 @@ impl App {
                 {
                     r.ui.select(super::repo::Selection::Commit(view.data.head_sha.clone()));
                     r.ui.reveal_more = r.ui.history_filter.is_none();
+                    r.ui.reveal_center = true;
                 }
             }
             "repo:openInEditor" => self.open_in_editor(tab, None),
@@ -863,6 +864,7 @@ impl App {
                     if let Some(repo) = self.repo_mut(tab) {
                         repo.ui.select(super::repo::Selection::Commit(sha));
                         repo.ui.reveal_more = repo.ui.history_filter.is_none();
+                        repo.ui.reveal_center = true;
                     }
                 }
                 PaletteAction::History(file, blame) => self.open_history(tab, &file, if blame { super::repo::HistoryMode::Blame } else { super::repo::HistoryMode::History }),

@@ -139,7 +139,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - Checking out a remote branch links a same-named local branch that has no upstream and is at or behind it, then fast-forwards it, instead of asking you to set the upstream first. A local branch with its own commits, or tracking another branch, still needs an explicit choice. ([#143](https://github.com/MystifiedSky/GitCraft/pull/143))
 - The Workspaces tab lists workspaces on the left and shows the selected workspace's repositories, status and actions on the right. Create, import, export, or delete without leaving the page, and open a workspace without adding another tab. Narrow windows use a Back button between the list and the detail. The separate workspace badge is removed from the tab bar. Repository tabs show the workspace Layers logo in the colour of each workspace that contains them, and hovering the tab names those workspaces. Change a workspace colour from its logo in the workspace detail, and double-click a repository there to open it in its own tab. Repositories added from a hosting account can be cloned right away, and repositories that are not cloned can be removed from the workspace. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
-
+- Selecting a branch, tag or stash in the sidebar, jumping to the pinned branch from the graph header or from the command palette, or Go to HEAD centres the target commit in the graph when it was off screen, instead of leaving it at the bottom edge. Moving with the arrow keys still scrolls just enough to keep the row in view. ([#141](https://github.com/MystifiedSky/GitCraft/pull/141))
 - Activity Log shows when Git stashed local changes, updated the branch, and restored those changes during Pull. A pull that leaves conflicts can link to the conflict or the retained stash. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
 
 - Explain what aborting a merge or rebase will do before running it, and report what remains in Working Changes afterward. ([#134](https://github.com/MystifiedSky/GitCraft/pull/134))
@@ -201,6 +201,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- On Windows laptops with two GPUs, the window no longer flickers while it repaints on a monitor wired to the discrete GPU. GitCraft now draws on the GPU of the display it opens on, and keeps using the power-saving GPU on the laptop's own screen. ([#146](https://github.com/MystifiedSky/GitCraft/pull/146))
 - Verify workspace repository remotes before bulk Fetch or Pull, and leave HTTP credentials out of workspace exports. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - The hosted repository picker keeps its Add button visible with long repository lists, shows the last list at once while refreshing it, and checks saved accounts without an extra sign-in request. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - Branches with an open Bitbucket Cloud pull request show the graph's pull request mark and their menu's pull request items. Bitbucket lists the source repository without clone links and abbreviates the source commit. ([#139](https://github.com/MystifiedSky/GitCraft/pull/139))
