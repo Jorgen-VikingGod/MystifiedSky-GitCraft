@@ -440,6 +440,23 @@ impl App {
                 }),
                 !is_head,
             ));
+            // The local branch and the remote branch it tracks, in one step.
+            let tracks_remote = !r.upstream_gone && repo.data.refs.iter().any(|x| x.kind == RefKind::Remote && x.name == r.upstream);
+            if tracks_remote {
+                let (n, up) = (name.clone(), r.upstream.clone());
+                items.push(off(
+                    danger(format!("Delete {name} and {}…", r.upstream), move |app| {
+                        app.confirm_act(
+                            tab,
+                            &format!("Delete {n} and {up}?"),
+                            &format!("The local branch is removed (Undo restores it) and {up} is deleted on the remote server for everyone."),
+                            "Delete Both",
+                            Action::DeleteBranchAndRemote { name: n.clone(), remote_branch: up.clone() },
+                        )
+                    }),
+                    !is_head,
+                ));
+            }
         } else {
             let n = name.clone();
             items.push(danger(format!("Delete {name}"), move |app| {

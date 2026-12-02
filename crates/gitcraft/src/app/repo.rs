@@ -702,7 +702,7 @@ fn action_caption(action: &Action) -> &'static str {
     match action {
         Action::CreateBranch { .. } => "Create branch",
         Action::RenameBranch { .. } => "Rename branch",
-        Action::DeleteBranch { .. } | Action::DeleteRemoteBranch { .. } => "Delete branch",
+        Action::DeleteBranch { .. } | Action::DeleteRemoteBranch { .. } | Action::DeleteBranchAndRemote { .. } => "Delete branch",
         Action::Checkout { .. } | Action::CheckoutRemote { .. } => "Checkout",
         Action::SetUpstream { .. } => "Set upstream",
         Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } => "Fetch",
@@ -795,7 +795,7 @@ fn widgets_kind_primary() -> super::widgets::Kind {
 }
 
 fn network(a: &Action) -> bool {
-    matches!(a, Action::Fetch | Action::Pull { .. } | Action::PullBranch { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
+    matches!(a, Action::Fetch | Action::Pull { .. } | Action::PullBranch { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::DeleteBranchAndRemote { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
 }
 
 impl App {
