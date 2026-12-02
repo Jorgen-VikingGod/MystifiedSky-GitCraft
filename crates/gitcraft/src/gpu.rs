@@ -14,8 +14,9 @@ use egui_wgpu::wgpu;
 /// A GPU's PCI vendor and device IDs, as `wgpu::AdapterInfo` reports them.
 pub type PciIds = (u32, u32);
 
-/// The window's outer rectangle (left, top, right, bottom) in physical pixels, where `placement`
-/// opens it.
+/// The window's rectangle (left, top, right, bottom) in physical pixels, where `placement` opens
+/// it: its outer position and the size of its client area. That is the whole window when
+/// GitCraft draws its own frame, as it does on Windows unless the system title bar is chosen.
 pub fn window_rect(placement: &Placement) -> Option<[i32; 4]> {
     let [x, y] = placement.position_px?;
     let [w, h] = placement.normal.size.map(|v| (v * placement.scale).round() as i32);

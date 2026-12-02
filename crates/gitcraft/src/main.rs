@@ -163,7 +163,14 @@ fn main() {
         macos::handle_links();
     }
     let no_vsync = opts.screenshot.is_some() || app::bench::scrolling();
-    let display_gpu = gpu::display_gpu(placement.as_ref().and_then(gpu::window_rect));
+    // The window opens at its saved placement or, on the first run after the web-view release,
+    // where that release's window was.
+    let opens_at = match &placement {
+        Some(p) => gpu::window_rect(p),
+        None if opts.screenshot.is_none() => app::placement::adopted_rect(),
+        None => None,
+    };
+    let display_gpu = gpu::display_gpu(opens_at);
     if opts.theme.clone().unwrap_or_else(|| store.theme()) == "system" {
         app::theme::prestart();
     }
