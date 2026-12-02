@@ -199,6 +199,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- On Windows laptops with two GPUs, the window no longer flickers while it repaints on a monitor wired to the discrete GPU. GitCraft now draws on the GPU of the display it opens on, and keeps using the power-saving GPU on the laptop's own screen.
 - Verify workspace repository remotes before bulk Fetch or Pull, and leave HTTP credentials out of workspace exports. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - The hosted repository picker keeps its Add button visible with long repository lists, shows the last list at once while refreshing it, and checks saved accounts without an extra sign-in request. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - Branches with an open Bitbucket Cloud pull request show the graph's pull request mark and their menu's pull request items. Bitbucket lists the source repository without clone links and abbreviates the source commit. ([#139](https://github.com/MystifiedSky/GitCraft/pull/139))
