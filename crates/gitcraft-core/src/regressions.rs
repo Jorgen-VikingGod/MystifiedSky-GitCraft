@@ -1855,6 +1855,53 @@ fn rejected_push_is_forced_with_a_review_read_after_the_rejection() {
 }
 
 #[test]
+fn rejected_branch_menu_push_is_forced_without_checking_the_branch_out() {
+    let folder = fixture("gitcraft-rejected-branch-force-");
+    let d = folder.path();
+    let bare = d.join("remote.git");
+    let bare = bare.to_string_lossy();
+    assert!(git::run(d, &["config", "push.default", "simple"]).ok);
+    assert!(git::run(d, &["init", "--bare", "-q", &bare]).ok);
+    assert!(git::run(d, &["remote", "add", "origin", &bare]).ok);
+    assert!(git::run(d, &["push", "-qu", "origin", "main"]).ok);
+    assert!(git::run(d, &["switch", "-qc", "topic"]).ok);
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published"]).ok);
+    assert!(git::run(d, &["push", "-qu", "origin", "topic"]).ok);
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published by someone else"]).ok);
+    let remote = head(d);
+    assert!(git::run(d, &["push", "-q", &bare, "topic"]).ok);
+    assert!(git::run(d, &["reset", "-q", "--hard", "HEAD~1"]).ok);
+    assert!(git::run(d, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).ok);
+    assert!(git::run(d, &["commit", "--amend", "--allow-empty", "-qm", "rewritten"]).ok);
+    let rewritten = head(d);
+    assert!(git::run(d, &["switch", "-q", "main"]).ok);
+    let main = head(d);
+    let engine = Engine::default();
+    let repo = d.to_string_lossy();
+    let result = engine.perform_for_desktop(&repo, Action::PushBranch { branch: "topic".into() });
+    let crate::actions::DesktopActionResult::PushRejected { result, review } = result else {
+        panic!("the branch menu push did not offer a force push review");
+    };
+    assert!(!result.ok);
+    assert_eq!(review.branch, "refs/heads/topic");
+    assert_eq!(review.head, rewritten);
+    assert_eq!(review.remote, "origin");
+    assert_eq!(review.remote_ref, "refs/heads/topic");
+    assert_eq!(review.remote_oid, remote);
+    // Moving the branch after the review refuses the force push.
+    assert!(git::run(d, &["branch", "-f", "topic", &main]).ok);
+    let stale = engine.perform(&repo, Action::ForcePushBranch { review: review.clone() });
+    assert!(!stale.ok, "{}", stale.message);
+    assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/topic"]).stdout.trim(), remote);
+    assert!(git::run(d, &["branch", "-f", "topic", &rewritten]).ok);
+    let forced = engine.perform(&repo, Action::ForcePushBranch { review });
+    assert!(forced.ok, "{}", forced.message);
+    assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/topic"]).stdout.trim(), rewritten);
+    assert_eq!(git::run(d, &["symbolic-ref", "HEAD"]).stdout.trim(), "refs/heads/main");
+    assert_eq!(head(d), main);
+}
+
+#[test]
 fn reviewed_force_push_refuses_stale_branch_commit_destination_and_remote_state() {
     for lease in [true,false] {
         let folder=fixture("gitcraft-force-review-");let d=folder.path();let base=head(d);let bare=folder.path().join("remote.git");
