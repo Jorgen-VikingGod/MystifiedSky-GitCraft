@@ -708,12 +708,12 @@ fn action_caption(action: &Action) -> &'static str {
     match action {
         Action::CreateBranch { .. } => "Create branch",
         Action::RenameBranch { .. } => "Rename branch",
-        Action::DeleteBranch { .. } | Action::DeleteRemoteBranch { .. } => "Delete branch",
+        Action::DeleteBranch { .. } | Action::DeleteRemoteBranch { .. } | Action::DeleteBranchAndRemote { .. } => "Delete branch",
         Action::Checkout { .. } | Action::CheckoutRemote { .. } => "Checkout",
         Action::SetUpstream { .. } => "Set upstream",
         Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } => "Fetch",
         Action::Pull { .. } | Action::PullBranch { .. } => "Pull",
-        Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } => "Push",
+        Action::Push { .. } | Action::PushBranch { .. } | Action::ForcePushBranch { .. } | Action::PushTag { .. } => "Push",
         Action::Merge { .. } | Action::MergeSquash { .. } => "Merge",
         Action::AbortMerge { .. } => "Abort merge",
         Action::Rebase { .. } => "Rebase",
@@ -740,7 +740,7 @@ fn busy_label(a: &Action) -> &'static str {
         Action::Fetch => "Fetching…",
         Action::FetchHistory { .. } => "Fetching history…",
         Action::Pull { .. } => "Pulling…",
-        Action::Push { .. } | Action::PushBranch { .. } => "Pushing…",
+        Action::Push { .. } | Action::PushBranch { .. } | Action::ForcePushBranch { .. } => "Pushing…",
         Action::PushTag { .. } => "Pushing tag…",
         Action::DeleteRemoteTag { .. } => "Deleting remote tag…",
         Action::Commit { .. } => "Committing…",
@@ -801,7 +801,7 @@ fn widgets_kind_primary() -> super::widgets::Kind {
 }
 
 fn network(a: &Action) -> bool {
-    matches!(a, Action::Fetch | Action::Pull { .. } | Action::PullBranch { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
+    matches!(a, Action::Fetch | Action::Pull { .. } | Action::PullBranch { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::ForcePushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::DeleteBranchAndRemote { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
 }
 
 impl App {
@@ -1307,7 +1307,8 @@ impl App {
         }
     }
 
-    pub(super) fn offer_rejected_push(&mut self, tab: u64, path: &str, review: gitcraft_core::actions::PushReview) -> bool {
+    /// `menu`: the rejected push came from a branch's menu, so the branch may not be checked out.
+    pub(super) fn offer_rejected_push(&mut self, tab: u64, path: &str, review: gitcraft_core::actions::PushReview, menu: bool) -> bool {
         if self.active != tab || self.dialog.is_some() || self.repo(tab).is_none_or(|r| r.path != path || !r.queue.is_empty()) {
             return false;
         }
@@ -1316,13 +1317,15 @@ impl App {
         let branch = review.branch.trim_start_matches("refs/heads/");
         let destination = review.remote_ref.trim_start_matches("refs/heads/");
         let remote = review.remote.clone();
-        let text = format!("The remote branch has commits you don't have. Fetch {remote} to review the latest references. Pull integrates changes from your configured upstream and may ask you to stash local edits first.\n\nForce Push sends {branch} to {remote}/{destination}, replacing the reviewed remote tip. Git refuses the update if the remote changes again.");
+        let pull = if menu { "" } else { " Pull integrates changes from your configured upstream and may ask you to stash local edits first." };
+        let text = format!("The remote branch has commits you don't have. Fetch {remote} to review the latest references.{pull}\n\nForce Push sends {branch} to {remote}/{destination}, replacing the reviewed remote tip. Git refuses the update if the remote changes again.");
         self.dialog = Some(Dialog::new(
             "Push rejected",
             Body::Text(text),
         ).choice("Fetch Remote", Kind::Primary, move |app, _| app.act(tab, Action::FetchRemote { remote }))
             .choice("Force Push", Kind::Danger, move |app, _| {
-                app.act(tab, Action::Push { force: true, lease: Some(true), review: Some(review) })
+                let action = if menu { Action::ForcePushBranch { review } } else { Action::Push { force: true, lease: Some(true), review: Some(review) } };
+                app.act(tab, action)
             }));
         true
     }
@@ -1465,7 +1468,7 @@ impl App {
                 ));
                 true
             }
-            Action::Push { .. } if !quiet && self.active == tab && self.dialog.is_none()
+            Action::Push { .. } | Action::ForcePushBranch { .. } if !quiet && self.active == tab && self.dialog.is_none()
                 && (push_destination_changed() || push_rejected()) => {
                 use super::dialogs::Then;
                 use super::widgets::Kind;
@@ -1821,13 +1824,13 @@ fn headless_rejected_push_confirmation_submits_the_review_and_preserves_other_di
         remote: "origin".into(), remote_ref: "refs/heads/published".into(), url: "fixture".into(),
         remote_oid: "remote".into(), tracking_oid: "tracking".into(), config: String::new(),
     };
-    assert!(!app.offer_rejected_push(tab, &path, review.clone()));
+    assert!(!app.offer_rejected_push(tab, &path, review.clone(), false));
     app.active = tab;
     app.dialog = Some(super::dialogs::Dialog::confirm_with("Another dialog", "", "OK", false, |_, _| {}));
-    assert!(!app.offer_rejected_push(tab, &path, review.clone()));
+    assert!(!app.offer_rejected_push(tab, &path, review.clone(), false));
     assert_eq!(app.dialog.take().unwrap().title, "Another dialog");
 
-    assert!(app.offer_rejected_push(tab, &path, review.clone()));
+    assert!(app.offer_rejected_push(tab, &path, review.clone(), false));
     let mut dialog = app.dialog.take().unwrap();
     assert_eq!(dialog.title, "Push rejected");
     let super::dialogs::Body::Text(text) = dialog.body else { panic!("expected a push confirmation") };
@@ -1844,6 +1847,19 @@ fn headless_rejected_push_confirmation_submits_the_review_and_preserves_other_di
     (choice.then)(&mut app, &dialog.values);
     let (action, _, _) = app.repo_mut(tab).unwrap().queue.pop_front().unwrap();
     assert!(matches!(action, Action::Push { force: true, review: Some(actual), .. } if actual == review));
+
+    // A rejected push from a branch's menu forces that branch without checking it out.
+    app.repo_mut(tab).unwrap().running = None;
+    assert!(app.offer_rejected_push(tab, &path, review.clone(), true));
+    let mut dialog = app.dialog.take().unwrap();
+    let super::dialogs::Body::Text(text) = &dialog.body else { panic!("expected a push confirmation") };
+    assert!(!text.contains("Pull integrates"));
+    let choice = dialog.choices.pop().unwrap();
+    assert_eq!(choice.label, "Force Push");
+    app.repo_mut(tab).unwrap().running = Some("Test".into());
+    (choice.then)(&mut app, &dialog.values);
+    let (action, _, _) = app.repo_mut(tab).unwrap().queue.pop_front().unwrap();
+    assert!(matches!(action, Action::ForcePushBranch { review: actual } if actual == review));
 }
 
 #[cfg(test)]
@@ -1857,11 +1873,16 @@ fn headless_push_recovery_never_offers_force_for_a_stale_review_or_server_reject
         ("The branch, commit, push destination or remote tip changed after confirmation. Review the push again.", "Update push destination", "Fetch Remotes"),
         ("! [remote rejected] main -> main (pre-receive hook declined)", "Remote rejected the push", "Open Terminal"),
     ] {
-        let action = Action::Push { force: false, lease: None, review: None };
-        assert!(app.after_action(tab, &action, &ActionResult { ok: false, message: message.into() }, false));
-        let dialog = app.dialog.take().unwrap();
-        assert_eq!(dialog.title, title);
-        assert_eq!(dialog.choices.len(), 1);
-        assert_eq!(dialog.choices[0].label, choice);
+        let review = gitcraft_core::actions::PushReview {
+            branch: "refs/heads/topic".into(), head: "local".into(), remote: "origin".into(), remote_ref: "refs/heads/topic".into(),
+            url: "fixture".into(), remote_oid: "remote".into(), tracking_oid: String::new(), config: String::new(),
+        };
+        for action in [Action::Push { force: false, lease: None, review: None }, Action::ForcePushBranch { review }] {
+            assert!(app.after_action(tab, &action, &ActionResult { ok: false, message: message.into() }, false));
+            let dialog = app.dialog.take().unwrap();
+            assert_eq!(dialog.title, title);
+            assert_eq!(dialog.choices.len(), 1);
+            assert_eq!(dialog.choices[0].label, choice);
+        }
     }
 }

@@ -1297,7 +1297,7 @@ impl App {
                     }
                     let url = s(pr, "url");
                     let sl = service_label;
-                    ctxmenu::attach(&resp, later, || vec![item("View pull request", move |app| app.open_pr(tab, number)), item(format!("View on {sl}"), move |app| app.open_url(&url))]);
+                    ctxmenu::attach_row(ui, &resp, false, later, || vec![item("View pull request", move |app| app.open_pr(tab, number)), item(format!("View on {sl}"), move |app| app.open_url(&url))]);
                 }
                 if prs.cursor.is_some() {
                     ui.horizontal(|ui| {
@@ -1333,7 +1333,7 @@ impl App {
                     }
                     let (url, issue) = (s(i, "url"), i.clone());
                     let sl = service_label;
-                    ctxmenu::attach(&resp, later, || {
+                    ctxmenu::attach_row(ui, &resp, false, later, || {
                         let id2 = id.clone();
                         let (number, title) = (if s(&issue, "key").is_empty() { issue["number"].as_u64().unwrap_or(0).to_string() } else { s(&issue, "key") }, s(&issue, "title"));
                         vec![

@@ -126,6 +126,12 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 2. Repeat on a disposable desktop environment with no FileManager1 handler and a working default directory opener. Check that GitCraft opens the file’s containing folder.
 3. Record the distribution, desktop environment, file manager, whether FileManager1 was available, and what appeared in each case.
 
+### Deleting a branch and its remote branch
+
+1. In a disposable repository with a disposable remote (a local bare repository works), push a branch with an upstream. Right-click it in the graph or the left panel and choose **Delete <branch> and <remote>/<branch>…**, then **Delete Both**. Check that the local and remote branches are gone and that **Undo** restores the local branch.
+2. Make that remote's `HEAD` point at a second pushed branch (`git --git-dir <remote> symbolic-ref HEAD refs/heads/<branch>`) while the clone's `refs/remotes/<remote>/HEAD` still names another branch. Choosing the combined deletion for the second branch must refuse and leave both branches.
+3. Open the menu, change the branch's upstream from a terminal, then confirm. Nothing must be deleted. Repeat with the remote unreachable: nothing must be deleted either.
+
 ### Repository, history, and diff workflows
 
 - In Launchpad, verify the signed-out state. Load results from two test providers and make one return a permission error. Confirm the successful rows remain visible, the error names the affected provider, and **Retry** reloads that provider. Apply a search for an absent title to verify the filtered empty state.
@@ -184,6 +190,8 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 - Open the Workspaces tab and verify there is one shared tab titled **Workspaces**, with the layers icon, and that selecting another workspace reuses it. Close and reopen it from the tab list and confirm no duplicate Workspaces tab appears. With a connected hosting account, choose **Add repositories** then **Browse Hosted Repositories…**, search the list, select two repositories, uncheck **Clone after adding**, and verify both appear as missing. Choose SSH on one row and HTTPS on another, then reopen the picker and check the last global choice was remembered. Add two repositories with **Clone after adding** checked, choose a destination, and confirm they clone and appear with status. Add another with it unchecked, then remove that not-cloned row with its trash button. In a separate test with all hosting accounts disconnected, check that **Open Integrations** reaches Preferences.
 - Open **Customize sidebar sections** beside the branch count. Move Remote above Local, hide Patches and Issues, and verify the layout is saved for the current profile. Focus Worktrees and restore the section view. A predicted conflict still exposes the Teams section when hidden. Reset to Default restores the original order.
+
+- Hover the branch, remote, worktree, tag, stash, submodule and pull request rows in the left panel and open each menu with its **⋮** button; it must show the same items as a right-click and must not select or check out the row. The current branch and main worktree keep the button visible, and Tab then Enter reaches it. Run `cargo test -p gitcraft a_row_actions_button_opens_the_row_menu`.
 
 - Open Local and Remote in a repository with enough branches to scroll. Use the focus button on the Local header and scroll its branch list. Keep the other section headers in view, switch focus to Remote, and exit focus to confirm the original expanded sections and scroll position return.
 

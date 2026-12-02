@@ -1490,6 +1490,95 @@ fn remote_checkout_requires_the_existing_local_branch_to_track_that_remote() {
     assert_eq!(git::run(d,&["rev-parse","--symbolic-full-name","topic@{upstream}"]).stdout.trim(),"refs/remotes/upstream/topic");
 }
 
+#[test]
+fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upstream() {
+    let folder=fixture("gitcraft-delete-both-");let d=folder.path();let bare=folder.path().join("remote.git");
+    assert!(git::run(d,&["init","--bare","-q",&bare.to_string_lossy()]).ok);assert!(git::run(d,&["remote","add","origin",&bare.to_string_lossy()]).ok);
+    assert!(git::run(d,&["push","-qu","origin","main"]).ok);
+    // A hosted remote's HEAD names an existing branch; a fresh bare repository's may be unborn, which Git versions report differently.
+    assert!(git::run(d,&["--git-dir",&bare.to_string_lossy(),"symbolic-ref","HEAD","refs/heads/main"]).ok);
+    for b in ["topic","trunk","moved","fork/x"] {assert!(git::run(d,&["branch",b]).ok);assert!(git::run(d,&["push","-qu","origin",b]).ok);}
+    let remote_has=|b:&str| git::run(d,&["--git-dir",&bare.to_string_lossy(),"rev-parse","--verify",&format!("refs/heads/{b}")]).ok;
+    let local_has=|b:&str| git::run(d,&["rev-parse","--verify",&format!("refs/heads/{b}")]).ok;
+    let engine=Engine::default();let repo=d.to_string_lossy();
+    let both=|name:&str,remote:&str| engine.perform(&repo,Action::DeleteBranchAndRemote {name:name.into(),remote_branch:remote.into()});
+    let r=both("topic","origin/topic");assert!(r.ok,"{}",r.message);assert!(!local_has("topic")&&!remote_has("topic"));
+    assert!(!git::run(d,&["rev-parse","--verify","refs/remotes/origin/topic"]).ok);
+    // The remote's own default branch is never deleted, even when the clone's origin/HEAD is stale.
+    assert!(git::run(d,&["--git-dir",&bare.to_string_lossy(),"symbolic-ref","HEAD","refs/heads/trunk"]).ok);
+    assert!(git::run(d,&["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main"]).ok);
+    let r=both("trunk","origin/trunk");assert!(!r.ok&&r.message.contains("default branch"),"{}",r.message);assert!(local_has("trunk")&&remote_has("trunk"));
+    // An upstream that changed after the menu was shown deletes nothing.
+    assert!(git::run(d,&["branch","--set-upstream-to=origin/main","moved"]).ok);
+    let r=both("moved","origin/moved");assert!(!r.ok&&r.message.contains("upstream changed"),"{}",r.message);assert!(local_has("moved")&&remote_has("moved"));
+    // Overlapping remote names: origin's fork/x is deleted, not x on a remote named origin/fork.
+    let other=folder.path().join("other.git");assert!(git::run(d,&["init","--bare","-q",&other.to_string_lossy()]).ok);
+    // Newer Git refuses `remote add` for a name overlapping origin's tracking refs, so configure it directly, as an older Git or a hand edit leaves it.
+    assert!(git::run(d,&["config","remote.origin/fork.url",&other.to_string_lossy()]).ok);assert!(git::run(d,&["push","-q",&other.to_string_lossy(),"main:refs/heads/x"]).ok);
+    let r=both("fork/x","origin/fork/x");assert!(r.ok,"{}",r.message);assert!(!local_has("fork/x")&&!remote_has("fork/x"));
+    assert!(git::run(d,&["--git-dir",&other.to_string_lossy(),"rev-parse","--verify","refs/heads/x"]).ok);
+    // Several merge entries, several push addresses, or a remote without a default branch: nothing is deleted.
+    for b in ["twice","pushed","headless"] {assert!(git::run(d,&["branch",b]).ok);assert!(git::run(d,&["push","-qu","origin",b]).ok);}
+    assert!(git::run(d,&["config","--add","branch.twice.merge","refs/heads/topic"]).ok);
+    let r=both("twice","origin/twice");assert!(!r.ok&&r.message.contains("several entries"),"{}",r.message);assert!(local_has("twice")&&remote_has("twice"));
+    assert!(git::run(d,&["config","--add","remote.origin.pushurl",&bare.to_string_lossy()]).ok);assert!(git::run(d,&["config","--add","remote.origin.pushurl",&other.to_string_lossy()]).ok);
+    let r=both("pushed","origin/pushed");assert!(!r.ok&&r.message.contains("several or no addresses"),"{}",r.message);assert!(local_has("pushed")&&remote_has("pushed"));
+    assert!(git::run(d,&["config","--unset-all","remote.origin.pushurl"]).ok);
+    let tip=git::run(d,&["rev-parse","HEAD"]).stdout.trim().to_string();assert!(git::run(d,&["--git-dir",&bare.to_string_lossy(),"update-ref","--no-deref","HEAD",&tip]).ok);
+    let r=both("headless","origin/headless");assert!(!r.ok&&r.message.contains("default branch"),"{}",r.message);assert!(local_has("headless")&&remote_has("headless"));
+}
+
+#[test]
+fn remote_checkout_links_an_untracked_same_named_branch_that_can_fast_forward() {
+    // A branch pushed by URL has no upstream; checking out its remote branch links and fast-forwards it.
+    let folder=fixture("gitcraft-remote-link-");let d=folder.path();
+    assert!(git::run(d,&["remote","add","origin","https://origin.example.invalid/repo"]).ok);
+    assert!(git::run(d,&["checkout","-qb","topic"]).ok);let local=head(d);
+    assert!(git::run(d,&["commit","--allow-empty","-qm","remote ahead"]).ok);let remote=head(d);
+    assert!(git::run(d,&["update-ref","refs/remotes/origin/topic",&remote]).ok);assert!(git::run(d,&["reset","-q","--hard",&local]).ok);
+    assert!(git::run(d,&["checkout","-q","main"]).ok);assert!(!git::run(d,&["rev-parse","--verify","topic@{upstream}"]).ok);
+    let result=Engine::default().perform(&d.to_string_lossy(),Action::CheckoutRemote {remote_branch:"origin/topic".into(), stash_if_needed: false, changes: Default::default() });
+    assert!(result.ok && result.message.contains("Linked topic to origin/topic"),"{}",result.message);
+    assert_eq!(head(d),remote);
+    assert_eq!(git::run(d,&["rev-parse","--symbolic-full-name","topic@{upstream}"]).stdout.trim(),"refs/remotes/origin/topic");
+}
+
+#[test]
+fn remote_checkout_does_not_link_a_configured_busy_or_failed_same_named_branch() {
+    let setup=|label: &str|{
+        let folder=fixture(label);let d=folder.path();
+        assert!(git::run(d,&["remote","add","origin","https://origin.example.invalid/repo"]).ok);
+        assert!(git::run(d,&["branch","topic"]).ok);
+        std::fs::write(d.join("file.txt"),"remote\n").unwrap();
+        assert!(git::run(d,&["commit","-qam","remote ahead"]).ok);let remote=head(d);
+        assert!(git::run(d,&["update-ref","refs/remotes/origin/topic",&remote]).ok);assert!(git::run(d,&["reset","-q","--hard","HEAD~1"]).ok);
+        folder
+    };
+    let checkout=|d: &Path|Engine::default().perform(&d.to_string_lossy(),Action::CheckoutRemote {remote_branch:"origin/topic".into(), stash_if_needed: false, changes: Default::default() });
+    let merge=|d: &Path|git::run(d,&["config","--get","branch.topic.merge"]);
+    // A configured remote, or a present but empty merge key, is a choice the user made.
+    for (key,value) in [("branch.topic.remote","origin"),("branch.topic.merge","")] {
+        let folder=setup("gitcraft-remote-link-configured-");let d=folder.path();
+        assert!(git::run(d,&["config",key,value]).ok);
+        let result=checkout(d);
+        assert!(!result.ok && result.message.contains("does not track"),"{key}: {}",result.message);
+        assert_eq!(current_branch(d),"main");
+        assert_eq!(git::run(d,&["config","--get",key]).stdout.trim(),value);
+    }
+    // A branch checked out in another worktree is not linked.
+    let folder=setup("gitcraft-remote-link-worktree-");let d=folder.path();
+    let other=d.join("other-worktree");
+    assert!(git::run(d,&["worktree","add","-q",&other.to_string_lossy(),"topic"]).ok);
+    assert!(!checkout(d).ok);
+    assert!(!merge(d).ok);
+    // A checkout that fails leaves the branch unlinked.
+    let folder=setup("gitcraft-remote-link-failed-");let d=folder.path();
+    std::fs::write(d.join("file.txt"),"local edit\n").unwrap();
+    let result=checkout(d);
+    assert!(!result.ok,"{}",result.message);
+    assert!(!merge(d).ok,"{}",result.message);
+}
+
 /// A fixture with `topic` tracking `origin/topic`, where the remote branch moved on by `remote_commits` commits that edit `file.txt`.
 fn tracked_topic_behind(label: &str, remote_commits: usize) -> (tempfile::TempDir, String, String) {
     let folder = fixture(label); let d = folder.path();
@@ -1814,6 +1903,53 @@ fn rejected_push_is_forced_with_a_review_read_after_the_rejection() {
     let forced = engine.perform(&repo, Action::Push { force: true, lease: Some(true), review: Some(review) });
     assert!(forced.ok, "{}", forced.message);
     assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/main"]).stdout.trim(), rewritten);
+}
+
+#[test]
+fn rejected_branch_menu_push_is_forced_without_checking_the_branch_out() {
+    let folder = fixture("gitcraft-rejected-branch-force-");
+    let d = folder.path();
+    let bare = d.join("remote.git");
+    let bare = bare.to_string_lossy();
+    assert!(git::run(d, &["config", "push.default", "simple"]).ok);
+    assert!(git::run(d, &["init", "--bare", "-q", &bare]).ok);
+    assert!(git::run(d, &["remote", "add", "origin", &bare]).ok);
+    assert!(git::run(d, &["push", "-qu", "origin", "main"]).ok);
+    assert!(git::run(d, &["switch", "-qc", "topic"]).ok);
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published"]).ok);
+    assert!(git::run(d, &["push", "-qu", "origin", "topic"]).ok);
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "published by someone else"]).ok);
+    let remote = head(d);
+    assert!(git::run(d, &["push", "-q", &bare, "topic"]).ok);
+    assert!(git::run(d, &["reset", "-q", "--hard", "HEAD~1"]).ok);
+    assert!(git::run(d, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).ok);
+    assert!(git::run(d, &["commit", "--amend", "--allow-empty", "-qm", "rewritten"]).ok);
+    let rewritten = head(d);
+    assert!(git::run(d, &["switch", "-q", "main"]).ok);
+    let main = head(d);
+    let engine = Engine::default();
+    let repo = d.to_string_lossy();
+    let result = engine.perform_for_desktop(&repo, Action::PushBranch { branch: "topic".into() });
+    let crate::actions::DesktopActionResult::PushRejected { result, review } = result else {
+        panic!("the branch menu push did not offer a force push review");
+    };
+    assert!(!result.ok);
+    assert_eq!(review.branch, "refs/heads/topic");
+    assert_eq!(review.head, rewritten);
+    assert_eq!(review.remote, "origin");
+    assert_eq!(review.remote_ref, "refs/heads/topic");
+    assert_eq!(review.remote_oid, remote);
+    // Moving the branch after the review refuses the force push.
+    assert!(git::run(d, &["branch", "-f", "topic", &main]).ok);
+    let stale = engine.perform(&repo, Action::ForcePushBranch { review: review.clone() });
+    assert!(!stale.ok, "{}", stale.message);
+    assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/topic"]).stdout.trim(), remote);
+    assert!(git::run(d, &["branch", "-f", "topic", &rewritten]).ok);
+    let forced = engine.perform(&repo, Action::ForcePushBranch { review });
+    assert!(forced.ok, "{}", forced.message);
+    assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/topic"]).stdout.trim(), rewritten);
+    assert_eq!(git::run(d, &["symbolic-ref", "HEAD"]).stdout.trim(), "refs/heads/main");
+    assert_eq!(head(d), main);
 }
 
 #[test]

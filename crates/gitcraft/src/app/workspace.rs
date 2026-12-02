@@ -840,23 +840,26 @@ impl App {
                 }
             }
             super::Msg::Apply(Box::new(move |app: &mut App| {
-                if app.workspace_revision.get(&id).copied().unwrap_or(0) != revision {
-                    let locations = cloned.iter().map(|(_, path)| path.as_str()).collect::<Vec<_>>().join(", ");
-                    let count = cloned.len();
-                    app.toast(false, format!("Cloned {count} of {total} repositories, but the workspace changed meanwhile. Clones: {locations}"));
-                    return;
-                }
-                for (identity, path) in &cloned {
-                    app.workspace_link(&id, identity, path, false);
-                }
-                let count = cloned.len();
-                if errors.is_empty() {
-                    app.toast(true, format!("Cloned {count} of {total} {}", if total == 1 { "repository" } else { "repositories" }));
-                } else {
-                    app.toast(false, format!("Cloned {count} of {total} repositories. {}", errors.join(" · ")));
-                }
+                app.workspace_clones_finished(&id, revision, total, &cloned, &errors);
             }))
         });
+    }
+
+    fn workspace_clones_finished(&mut self, id: &str, revision: u64, total: usize, cloned: &[(String, String)], errors: &[String]) {
+        let count = cloned.len();
+        if self.workspace_revision.get(id).copied().unwrap_or(0) != revision {
+            let locations = cloned.iter().map(|(_, path)| path.as_str()).collect::<Vec<_>>().join(", ");
+            self.toast(false, format!("Cloned {count} of {total} repositories, but the workspace changed meanwhile. Clones: {locations}"));
+            return;
+        }
+        for (identity, path) in cloned {
+            self.workspace_link(id, identity, path, false);
+        }
+        if errors.is_empty() {
+            self.toast(true, format!("Cloned {count} of {total} {}", if total == 1 { "repository" } else { "repositories" }));
+        } else {
+            self.toast(false, format!("Cloned {count} of {total} repositories. {}", errors.join(" · ")));
+        }
     }
 
     /// Point a workspace entry at an existing clone of the repository.
@@ -1360,34 +1363,16 @@ mod tests {
 
     #[test]
     fn a_slow_clone_does_not_replace_a_newer_location() {
-        let fixture = tempfile::tempdir().unwrap();
-        let base = fixture.path();
-        let source = base.join("source");
-        std::fs::create_dir_all(&source).unwrap();
-        assert!(gitcraft_core::git::run(&source, &["init", "-b", "main"]).ok);
-        assert!(gitcraft_core::git::run(&source, &["config", "user.name", "Test"]).ok);
-        assert!(gitcraft_core::git::run(&source, &["config", "user.email", "test@example.test"]).ok);
-        std::fs::write(source.join("README"), "hello\n").unwrap();
-        assert!(gitcraft_core::git::run(&source, &["add", "README"]).ok);
-        assert!(gitcraft_core::git::run(&source, &["commit", "-qm", "first"]).ok);
-        let remote = source.to_string_lossy().into_owned();
+        let remote = "https://example.test/team/project.git";
         let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&ctx, StartOptions::default(), crate::settings::Store::in_memory());
         app.settings.set("workspaces", serde_json::json!([{"id": "a", "name": "Alpha", "repos": [
             {"remote": remote, "name": "project"},
         ]}]));
-        app.clone_workspace_repos("a", None, &base.join("clones").to_string_lossy());
+        let clone_revision = app.workspace_revision.get("a").copied().unwrap_or(0);
         // A newer Locate choice must survive the clone reply.
-        app.workspace_link("a", &remote, "/chosen/later", true);
-        for _ in 0..500 {
-            for message in app.inbox.take() {
-                app.handle(message);
-            }
-            if app.toasts.iter().any(|toast| toast.text.starts_with("Cloned 1 of 1 repositories, but")) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        app.workspace_link("a", remote, "/chosen/later", true);
+        app.workspace_clones_finished("a", clone_revision, 1, &[(remote.into(), "/cloned/project".into())], &[]);
         assert!(app.toasts.iter().any(|toast| toast.text.starts_with("Cloned 1 of 1 repositories, but")),
             "a successful stale clone should be rejected: {:?}", app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
         let workspaces: Vec<serde_json::Value> = app.settings.get("workspaces").unwrap();

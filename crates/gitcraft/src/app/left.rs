@@ -418,7 +418,7 @@ impl App {
                             section_contents(ui, FocusSection::Remote, focus, focus_height, |ui| for (rem, refs) in &by_remote {
                                 let rr = row(ui, 1, Icon::Cloud, rem, None, true, None);
                                 let (rem2, refs2): (String, Vec<GitRef>) = (rem.clone(), refs.iter().map(|r| (*r).clone()).collect());
-                                ctxmenu::attach(&rr, later, || {
+                                ctxmenu::attach_row(ui, &rr, false, later, || {
                                     let mut items = vec![
                                         item(format!("Fetch {rem2}"), ctxmenu::act(tab, Action::FetchRemote { remote: rem2.clone() })),
                                         {
@@ -468,7 +468,7 @@ impl App {
                                     later.push(Box::new(move |app| app.open_repo(&p2)));
                                 }
                                 let (wp, locked, wb) = (w.path.clone(), w.locked, w.branch.clone());
-                                ctxmenu::attach(&rr, later, || {
+                                ctxmenu::attach_row(ui, &rr, is_main, later, || {
                                     let p1 = wp.clone();
                                     let mut items = vec![item("Open worktree", move |app| app.open_repo(&p1))];
                                     if !is_main {
@@ -513,7 +513,7 @@ impl App {
                                         let resp = row(ui, 1, Icon::GitFork, &rr.name, None, false, None).tip(format!("Right-click to finish this {kind}"));
                                         let name = rr.name[prefix.len()..].to_owned();
                                         let full = rr.name.clone();
-                                        ctxmenu::attach(&resp, later, || vec![item(format!("Finish {full}"), move |app| app.finish_gitflow(tab, kind, &name))]);
+                                        ctxmenu::attach_row(ui, &resp, false, later, || vec![item(format!("Finish {full}"), move |app| app.finish_gitflow(tab, kind, &name))]);
                                     }
                                 }
                             }
@@ -532,7 +532,7 @@ impl App {
                                 for pat in &lfs.patterns {
                                     let resp = row(ui, 1, Icon::Package, pat, None, false, None);
                                     let p2 = pat.clone();
-                                    ctxmenu::attach(&resp, later, || vec![item(format!("Stop tracking {p2}"), ctxmenu::act(tab, Action::LfsUntrack { pattern: p2.clone() }))]);
+                                    ctxmenu::attach_row(ui, &resp, false, later, || vec![item(format!("Stop tracking {p2}"), ctxmenu::act(tab, Action::LfsUntrack { pattern: p2.clone() }))]);
                                 }
                                 match &r.side.locks {
                                     Some(Ok(locks)) => {
@@ -540,7 +540,7 @@ impl App {
                                             let who = if l.ours { "You".to_owned() } else if l.owner.is_empty() { "Another user".into() } else { l.owner.clone() };
                                             let resp = row(ui, 1, Icon::Lock, &l.path, Some(&who), false, Some(WARN)).tip(format!("Locked by {}", l.owner));
                                             let (lp, ours) = (l.path.clone(), l.ours);
-                                            ctxmenu::attach(&resp, later, || {
+                                            ctxmenu::attach_row(ui, &resp, false, later, || {
                                                 if ours {
                                                     vec![item(format!("Unlock {lp}"), ctxmenu::act(tab, Action::LfsUnlock { path: lp.clone(), force: false }))]
                                                 } else {
@@ -576,7 +576,7 @@ impl App {
                                         later.push(Box::new(move |app| app.act(tab, Action::StashApply { index: i, expected: Some(s), without_index: false })));
                                     }
                                     let st2 = (*st).clone();
-                                    ctxmenu::attach(&resp, later, || self.stash_menu(tab, &st2));
+                                    ctxmenu::attach_row(ui, &resp, false, later, || self.stash_menu(tab, &st2));
                                 }
                             }
                         }
@@ -694,7 +694,7 @@ impl App {
                                         select_sha = Some(t.sha.clone());
                                     }
                                     let t2 = (*t).clone();
-                                    ctxmenu::attach(&resp, later, || self.branch_menu(tab, v, &t2));
+                                    ctxmenu::attach_row(ui, &resp, false, later, || self.branch_menu(tab, v, &t2));
                                 }
                             }
                         }
@@ -723,7 +723,7 @@ impl App {
                                         later.push(Box::new(move |app| app.open_repo(&sp)));
                                     }
                                     let p2 = s.path.clone();
-                                    ctxmenu::attach(&resp, later, || {
+                                    ctxmenu::attach_row(ui, &resp, false, later, || {
                                         let sp = sub_path.clone();
                                         let (p3, p4) = (p2.clone(), p2.clone());
                                         vec![
@@ -815,7 +815,8 @@ impl App {
             badges.push(format!("{}↓", r.behind));
         }
         let badges_w: f32 = badges.iter().map(|b| b.chars().count() as f32 * 6.5 + 10.0).sum();
-        let eye_w = 22.0;
+        // Hide/show eye and the "⋮" button.
+        let eye_w = 46.0;
         let font = if is_head { super::fonts::semibold(13.0) } else { FontId::proportional(13.0) };
         let g = widgets::fit(ui, label, font, if is_head { c.white(1.0) } else { c.fg }, rect.right() - x - 12.0 - badges_w - eye_w);
         ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), c.fg);
@@ -827,8 +828,8 @@ impl App {
             ui.painter().text(br.center(), Align2::CENTER_CENTER, b, FontId::proportional(10.5), c.fg2);
             x += w + 4.0;
         }
-        // Hide / show in the graph.
-        let eye = Rect::from_min_size(pos2(rect.right() - 12.0 - 16.0, rect.center().y - 8.0), Vec2::splat(16.0));
+        // Hide / show in the graph, kept left of the actions button.
+        let eye = Rect::from_min_size(pos2(rect.right() - 46.0, rect.center().y - 8.0), Vec2::splat(16.0));
         let eye_resp = ui.interact(eye, ui.scope_id().with(("eye", &r.full)), Sense::click());
         if is_hidden || resp.hovered() || eye_resp.hovered() {
             icons::paint(ui, eye, if is_hidden { Icon::EyeOff } else { Icon::Eye }, 13.0, if is_hidden { WARN } else if eye_resp.hovered() { c.white(1.0) } else { c.fg2 });
@@ -855,7 +856,7 @@ impl App {
             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
         }
         let r2 = r.clone();
-        ctxmenu::attach(&resp, later, || self.branch_menu(tab, v, &r2));
+        ctxmenu::attach_row(ui, &resp, is_head, later, || self.branch_menu(tab, v, &r2));
     }
 
     fn hide_all_entries(&self, tab: u64, v: &RepoView, refs: &[GitRef], what: &str) -> Vec<Entry> {
@@ -1134,9 +1135,11 @@ fn row(ui: &mut Ui, indent: usize, icon: Icon, label: &str, note: Option<&str>, 
     let mut x = rect.left() + 12.0 + indent as f32 * 16.0;
     icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), icon, 13.0, icon_color.unwrap_or(c.fg.gamma_multiply(0.6)));
     x += 20.0;
+    // Keep the right end free for the row's actions button.
+    let right = rect.right() - 12.0 - ctxmenu::ROW_ACTIONS_W;
     let note_w = note.map_or(0.0, |_| (rect.right() - x) * 0.4);
     let font = if bold { super::fonts::semibold(13.0) } else { FontId::proportional(13.0) };
-    let g = widgets::fit(ui, label, font, if bold { c.white(1.0) } else { c.fg }, rect.right() - x - 12.0 - note_w);
+    let g = widgets::fit(ui, label, font, if bold { c.white(1.0) } else { c.fg }, right - x - note_w - if note.is_some() { 7.0 } else { 0.0 });
     ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), c.fg);
     if let Some(n) = note {
         let ng = widgets::fit(ui, n, FontId::proportional(11.0), c.fg3, note_w);
