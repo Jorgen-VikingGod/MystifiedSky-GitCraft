@@ -4,6 +4,8 @@ Thanks for helping improve GitCraft. Small, focused changes are easiest to revie
 
 For usage questions or early feedback on a feature idea, [join the GitCraft Discord](https://discord.gg/BsUgBu65YG). See the [community conduct guidelines](CODE_OF_CONDUCT.md).
 
+See [GitCraft governance](GOVERNANCE.md) for roles and milestones, and the [contributor credits page](CONTRIBUTORS.md) for how to request public credit.
+
 ## Report a bug or suggest a feature
 
 Search [existing issues](https://github.com/MystifiedSky/GitCraft/issues?q=is%3Aissue) before opening a report. The [issue forms](https://github.com/MystifiedSky/GitCraft/issues/new/choose) guide bug reports, feature proposals, and documentation or translation feedback. For bugs, include the starting conditions, steps, expected and actual behavior, and your app, OS, and Git versions. Use a disposable repository when sharing a reproduction. Remove credentials, private repository URLs, and personal data from logs and screenshots.
@@ -30,7 +32,7 @@ See [TESTING.md](TESTING.md) for Ubuntu/WSL and macOS setup and the desktop smok
 ## Submit a pull request
 
 1. Fork GitCraft and create a new feature branch from the current `main` in your fork.
-2. Push the branch to your fork and open a pull request into `MystifiedSky/GitCraft:main`. Use a draft while you want early feedback or are still testing.
+2. Push the branch to your fork and open a pull request into `ThyMystifiedSky/GitCraft:main`. Use a draft while you want early feedback or are still testing.
 3. Link the issue, complete the PR template, and mark it ready for review. Maintainers check that Windows, macOS, and Linux CI passed before merging.
 
 - Keep the PR focused so reviewers can verify the change independently. Include the results of the checks you ran and flag any checks you could not run.

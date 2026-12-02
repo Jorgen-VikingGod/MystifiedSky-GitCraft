@@ -106,6 +106,8 @@ Try the [sample repository walkthrough](docs/quickstart.md) to inspect a commit 
 
 Code, documentation, and feedback are welcome. See the [contributing guide](CONTRIBUTING.md) to build from source and get involved, or use the [code map](docs/ARCHITECTURE.md) to find the relevant files.
 
+Explore the [contributor roles and milestones](GOVERNANCE.md) or see how to add your name to the [contributor credits](CONTRIBUTORS.md).
+
 ## License
 
 GitCraft is free and open source under [GPL-3.0-only](LICENSE). Copyright © 2026 the GitCraft contributors. Third-party dependencies and bundled fonts retain their respective licenses.

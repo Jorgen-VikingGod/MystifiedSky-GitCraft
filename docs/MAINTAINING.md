@@ -26,6 +26,8 @@ The Tests workflow also runs on pushes to `main`, including merges, to verify th
 
 ## Share responsibility
 
+Follow [GitCraft governance](../GOVERNANCE.md) for role milestones, access grants, and owner approvals. Use the [contributor credits page](../CONTRIBUTORS.md) to record credit by request.
+
 Start with issue triage and reviews in an area a contributor knows well. Use the [code map](ARCHITECTURE.md) to route reviews to people familiar with the affected code. Grant repository access in stages based on the work someone takes on.
 
 Request reviews from people familiar with the affected area. Keep CI, release publishing, and signing responsibilities documented so a backup maintainer can take over with the appropriate access.
