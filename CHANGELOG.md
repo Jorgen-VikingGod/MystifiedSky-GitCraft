@@ -6,6 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- When pushing a branch from its menu is rejected because the remote has other commits, Force Push is offered for that branch without checking it out. It uses the same review and lease as the toolbar's Force Push and refuses if the branch, destination or remote tip changed.
 - Open a left panel row's menu with a “⋮” button that appears on hover, instead of right-clicking. It covers branches and remote branches, remotes, worktrees, Gitflow branches, LFS patterns and locks, stashes, tags, submodules, pull requests and issues, and stays visible on the current branch and main worktree. ([#142](https://github.com/MystifiedSky/GitCraft/pull/142))
 - Delete a local branch and the remote branch it tracks in one step from the branch's menu. The remote's default branch is never deleted, and nothing is deleted if the upstream changed after the menu opened. ([#140](https://github.com/MystifiedSky/GitCraft/pull/140))
 - A branch with an open pull request offers “View pull request #N on <host>” and “Copy link for pull request #N” in its context menu, in the graph and the left panel. ([#135](https://github.com/MystifiedSky/GitCraft/pull/135))
