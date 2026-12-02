@@ -833,6 +833,7 @@ impl App {
                     later.push(Box::new(move |app| {
                         if let Some(r) = app.repo_mut(tab) {
                             r.ui.select(Selection::Commit(sha));
+                            r.ui.reveal_center = true;
                         }
                     }));
                 }
