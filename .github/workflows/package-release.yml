@@ -87,6 +87,25 @@ jobs:
           lipo "$output" -verify_arch arm64 x86_64
       - name: Install the packager
         run: cargo install cargo-packager --locked --version 0.11.8
+      - name: Stage the Linux AppImage launcher
+        if: runner.os == 'Linux' && contains(inputs.formats, 'appimage')
+        shell: bash
+        run: |
+          # cargo-packager 0.11.8 reuses a cached AppRun, but downloads it without
+          # group or other execute permission. appimagetool requires both.
+          arch="${TARGET%%-*}"
+          case "$arch" in
+            x86_64) checksum=f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f ;;
+            aarch64) checksum=072f17c0895a85c490282fe5395c5007e5fc75da727e553b3b8fb680feb11578 ;;
+            *) echo "::error::Unsupported AppRun architecture $arch"; exit 1 ;;
+          esac
+          launcher="AppRun-$arch"
+          download="$RUNNER_TEMP/$launcher"
+          tools_dir="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/$launcher" -o "$download"
+          printf '%s  %s\n' "$checksum" "$download" | sha256sum --check
+          install -Dm755 "$download" "$tools_dir/$launcher"
       - name: Package installers and sign updates
         shell: bash
         env:
