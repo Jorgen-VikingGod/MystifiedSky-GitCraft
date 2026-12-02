@@ -879,9 +879,21 @@ impl Engine {
         let local_ref = format!("refs/heads/{local}");
         let local_sha = self.rev(dir, &local_ref);
         let exists = !local_sha.is_empty();
+        let mut link = false;
         if exists {
             let upstream = self.git(dir, &["rev-parse", "--symbolic-full-name", "--verify", &format!("{local}@{{upstream}}")]);
-            if !upstream.ok || upstream.stdout.trim() != selected {
+            // A local branch with no upstream at all, named like the remote branch and at or behind its commit, is that
+            // branch checked out without tracking (pushed by URL, for example): link it, as no local work can be lost.
+            // A branch tracking something else, or with commits of its own, still needs an explicit choice.
+            // A configured key counts even when empty; a branch checked out in another worktree keeps the old refusal.
+            let configured = |key: &str| git::run(dir, &["config", "--get", &format!("branch.{local}.{key}")]).ok;
+            let untracked = !upstream.ok && !configured("remote") && !configured("merge");
+            let fast_forward = local_sha == target || git::run(dir, &["merge-base", "--is-ancestor", &local_sha, &target]).ok;
+            let elsewhere = self.branch_ref(dir) != local_ref
+                && git::try_worktrees(dir).map_or(true, |worktrees| worktrees.iter().any(|w| !w.prunable && w.has_branch(local)));
+            if untracked && fast_forward && !elsewhere {
+                link = true;
+            } else if !upstream.ok || upstream.stdout.trim() != selected {
                 return Err(format!("Local branch '{local}' does not track '{remote_branch}'. Create a differently named local branch from the selected remote commit, or explicitly change its upstream before checking it out."));
             }
         }
@@ -934,7 +946,7 @@ impl Engine {
                 if self.branch_ref(dir) != local_ref || self.rev(dir, "HEAD") != target {
                     return Err("The local branch changed during the fast-forward. Refresh and review its current state.".into());
                 }
-                self.push_undo(repo, UndoRec::Rewrite { before: local_sha, after: target, branch: local_ref, label: format!("fast-forward {local}"), protect_index: true });
+                self.push_undo(repo, UndoRec::Rewrite { before: local_sha, after: target.clone(), branch: local_ref, label: format!("fast-forward {local}"), protect_index: true });
                 return Ok(if already_on_local { format!("Fast-forwarded {local} to {remote_branch}") } else { format!("Checked out {local} and fast-forwarded it to {remote_branch}") });
             }
             if !exists { return Ok(format!("Checked out {local}")); }
@@ -944,6 +956,17 @@ impl Engine {
             Ok(if already_on_local { summary } else { format!("Checked out {local}. {summary}") })
         })();
 
+        // Link only after the checkout succeeded, and only to the remote commit it was compared with.
+        let update = update.map(|message| {
+            if !link {
+                return message;
+            }
+            if self.rev(dir, &format!("{selected}^{{commit}}")) != target {
+                return format!("{message} {remote_branch} changed during checkout, so {local} was not linked to it. Check it out again to link it.");
+            }
+            let set = self.git(dir, &["branch", &format!("--set-upstream-to={selected}"), local]);
+            if set.ok { format!("Linked {local} to {remote_branch}. {message}") } else { format!("{message} {local} could not be linked to {remote_branch}: {}", set.message()) }
+        });
         Self::checkout_result(update, notice)
     }
 
