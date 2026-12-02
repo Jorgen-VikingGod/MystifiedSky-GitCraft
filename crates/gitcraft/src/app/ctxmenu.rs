@@ -4,9 +4,10 @@
 
 use super::App;
 use super::dialogs::{Body, Dialog, fit_button_label};
+use super::icons::{self, Icon};
 use super::rebase::{base_for, head_line};
-use super::theme::p;
-use super::widgets::{self, Kind, REMOVED};
+use super::theme::{ACCENT, p};
+use super::widgets::{self, Kind, REMOVED, Tip};
 use gitcraft_core::actions::Action;
 use gitcraft_core::git::{Commit, GitRef, RefKind, Stash};
 use gitcraft_core::session::RepoView;
@@ -85,6 +86,36 @@ pub fn show(ui: &mut egui::Ui, entries: Vec<Entry>, later: &mut Vec<Later>) {
 /// Attach a right-click menu, built only when it opens.
 pub fn attach(response: &egui::Response, later: &mut Vec<Later>, build: impl FnOnce() -> Vec<Entry>) {
     response.context_menu(|ui| show(ui, build(), later));
+}
+
+/// Room a row keeps free at its right end for [`attach_row`]'s "⋮" button.
+pub const ROW_ACTIONS_W: f32 = 26.0;
+
+/// A row's menu on right-click, plus a "⋮" button at its right end that opens the same menu.
+/// The button shows on hover, while open, and on the highlighted row (`selected`).
+pub fn attach_row(ui: &mut egui::Ui, row: &egui::Response, selected: bool, later: &mut Vec<Later>, build: impl FnOnce() -> Vec<Entry>) {
+    let c = p();
+    let size = ROW_ACTIONS_W - 6.0;
+    let rect = egui::Rect::from_min_size(egui::pos2(row.rect.right() - ROW_ACTIONS_W, row.rect.center().y - size / 2.0), egui::Vec2::splat(size));
+    let button = ui.interact(rect, row.id.with("actions"), egui::Sense::click());
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More actions"));
+    let button = button.tip("More actions");
+    let focused = button.has_focus();
+    if selected || focused || row.hovered() || button.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&button)) {
+        if button.hovered() {
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(3), c.white(0.1));
+        }
+        if focused {
+            ui.painter().rect_stroke(rect, egui::CornerRadius::same(3), egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        }
+        icons::paint(ui, rect, Icon::EllipsisVertical, 14.0, if button.hovered() || focused { c.white(1.0) } else { c.fg2 });
+    }
+    // Build the menu once, whichever trigger opens it.
+    let build = std::cell::RefCell::new(Some(build));
+    let entries = || build.borrow_mut().take().map(|build| build()).unwrap_or_default();
+    row.context_menu(|ui| show(ui, entries(), later));
+    let trigger = (button.clicked() || button.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle);
+    egui::Popup::menu(&button).open_memory(trigger).show(|ui| show(ui, entries(), later));
 }
 
 /// Which remote a remote-tracking name (origin/feature/x) belongs to; remote names can hold "/" too.
@@ -1014,5 +1045,59 @@ mod tests {
         assert!(app.dialog.is_none());
         app.branch_dragged(12, &drag, target);
         assert_eq!(app.dialog.as_ref().map(|dialog| dialog.title.as_str()), Some("Branch Actions"));
+    }
+
+    #[test]
+    fn a_row_actions_button_opens_the_row_menu() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 200.0));
+        let later = std::cell::RefCell::new(Vec::new());
+        let row_rect = std::cell::Cell::new(egui::Rect::NOTHING);
+        let clicked = std::cell::Cell::new(false);
+        let dragged = std::cell::Cell::new(false);
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let render = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                ui.set_width(300.0);
+                let (rect, row) = ui.allocate_exact_size(egui::vec2(300.0, 24.0), egui::Sense::click_and_drag());
+                row_rect.set(rect);
+                let action = ran.clone();
+                attach_row(ui, &row, false, &mut later.borrow_mut(), || vec![item("Do it", move |_| action.set(true))]);
+                clicked.set(clicked.get() || row.clicked());
+                dragged.set(dragged.get() || row.drag_started());
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let menu_item = |shapes: &[egui::epaint::ClippedShape]| shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Do it" => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        });
+        let press = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+        let click = |pos| vec![press(pos, egui::PointerButton::Primary, true), press(pos, egui::PointerButton::Primary, false)];
+        let right_click = |pos| vec![press(pos, egui::PointerButton::Secondary, true), press(pos, egui::PointerButton::Secondary, false)];
+        let button = || egui::pos2(row_rect.get().right() - 16.0, row_rect.get().center().y);
+
+        render(vec![]);
+        let closed = render(vec![egui::Event::PointerMoved(button())]);
+        assert!(menu_item(&closed).is_none());
+
+        render(click(button()));
+        let entry = menu_item(&render(vec![])).expect("the button opens the row menu");
+        assert!(!clicked.get(), "the button does not also click the row");
+        render(click(entry));
+        let action = later.borrow_mut().pop().expect("choosing an item queues its action");
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        action(&mut App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory()));
+        assert!(ran.get(), "choosing an item from the button's menu runs it");
+
+        let middle = row_rect.get().left_center() + egui::vec2(60.0, 0.0);
+        render(right_click(middle));
+        assert!(menu_item(&render(vec![])).is_some(), "a right-click on the row still opens its menu");
+
+        // Branch rows drag with a press that lands on the button: the button clicks, it does not drag.
+        render(vec![press(button(), egui::PointerButton::Primary, true)]);
+        render(vec![egui::Event::PointerMoved(button() + egui::vec2(12.0, 4.0))]);
+        assert!(dragged.get(), "a drag can start over the actions button");
     }
 }
