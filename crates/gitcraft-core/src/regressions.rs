@@ -1860,6 +1860,7 @@ fn rejected_branch_menu_push_is_forced_without_checking_the_branch_out() {
     let d = folder.path();
     let bare = d.join("remote.git");
     let bare = bare.to_string_lossy();
+    assert!(git::run(d, &["config", "push.default", "simple"]).ok);
     assert!(git::run(d, &["init", "--bare", "-q", &bare]).ok);
     assert!(git::run(d, &["remote", "add", "origin", &bare]).ok);
     assert!(git::run(d, &["push", "-qu", "origin", "main"]).ok);

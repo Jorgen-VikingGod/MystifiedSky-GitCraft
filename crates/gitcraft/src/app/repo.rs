@@ -1462,7 +1462,7 @@ impl App {
                 ));
                 true
             }
-            Action::Push { .. } if !quiet && self.active == tab && self.dialog.is_none()
+            Action::Push { .. } | Action::ForcePushBranch { .. } if !quiet && self.active == tab && self.dialog.is_none()
                 && (push_destination_changed() || push_rejected()) => {
                 use super::dialogs::Then;
                 use super::widgets::Kind;
@@ -1867,11 +1867,16 @@ fn headless_push_recovery_never_offers_force_for_a_stale_review_or_server_reject
         ("The branch, commit, push destination or remote tip changed after confirmation. Review the push again.", "Update push destination", "Fetch Remotes"),
         ("! [remote rejected] main -> main (pre-receive hook declined)", "Remote rejected the push", "Open Terminal"),
     ] {
-        let action = Action::Push { force: false, lease: None, review: None };
-        assert!(app.after_action(tab, &action, &ActionResult { ok: false, message: message.into() }, false));
-        let dialog = app.dialog.take().unwrap();
-        assert_eq!(dialog.title, title);
-        assert_eq!(dialog.choices.len(), 1);
-        assert_eq!(dialog.choices[0].label, choice);
+        let review = gitcraft_core::actions::PushReview {
+            branch: "refs/heads/topic".into(), head: "local".into(), remote: "origin".into(), remote_ref: "refs/heads/topic".into(),
+            url: "fixture".into(), remote_oid: "remote".into(), tracking_oid: String::new(), config: String::new(),
+        };
+        for action in [Action::Push { force: false, lease: None, review: None }, Action::ForcePushBranch { review }] {
+            assert!(app.after_action(tab, &action, &ActionResult { ok: false, message: message.into() }, false));
+            let dialog = app.dialog.take().unwrap();
+            assert_eq!(dialog.title, title);
+            assert_eq!(dialog.choices.len(), 1);
+            assert_eq!(dialog.choices[0].label, choice);
+        }
     }
 }
