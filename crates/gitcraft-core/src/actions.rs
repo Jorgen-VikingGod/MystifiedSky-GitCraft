@@ -22,12 +22,17 @@ pub struct PushReview {
 }
 
 pub fn push_review(dir: &Path) -> Result<PushReview, String> {
-    let mut review = push_target(dir)?;
+    push_review_for(dir, None)
+}
+
+/// Reviews a push of `branch` (a full `refs/heads/` name), or of the checked-out branch when `None`.
+pub fn push_review_for(dir: &Path, branch: Option<&str>) -> Result<PushReview, String> {
+    let mut review = push_target_for(dir, branch)?;
     let out = git::run(dir, &["ls-remote", "--refs", "--", &review.url, &review.remote_ref]);
     if !out.ok {
         return Err(out.message());
     }
-    if push_target(dir)? != review {
+    if push_target_for(dir, branch)? != review {
         return Err("The branch, commit or push destination changed while checking the remote.".into());
     }
     review.remote_oid = out.stdout.lines().filter_map(|line| line.split_once('\t'))
@@ -37,9 +42,18 @@ pub fn push_review(dir: &Path) -> Result<PushReview, String> {
 }
 
 fn push_target(dir: &Path) -> Result<PushReview, String> {
+    push_target_for(dir, None)
+}
+
+fn push_target_for(dir: &Path, branch: Option<&str>) -> Result<PushReview, String> {
     let read = |args: &[&str]| { let out=git::run(dir,args); if out.ok {Ok(out.stdout.trim().to_string())} else {Err(out.message())} };
-    let branch=read(&["symbolic-ref","-q","HEAD"])?;
-    let head=read(&["rev-parse","--verify","HEAD"])?;
+    let (branch,head)=match branch {
+        None=>(read(&["symbolic-ref","-q","HEAD"])?,read(&["rev-parse","--verify","HEAD"])?),
+        Some(branch)=>{
+            if !branch.starts_with("refs/heads/") {return Err("Force push requires a local branch.".into());}
+            (branch.to_string(),read(&["rev-parse","--verify","--end-of-options",&format!("{branch}^{{commit}}")])?)
+        }
+    };
     let refs=read(&["for-each-ref","--format=%(refname)%00%(push:remotename)%00%(push:remoteref)%00%(push)","refs/heads"])?;
     let fields=refs.lines().map(|line|line.split('\0').collect::<Vec<_>>()).find(|fields|fields.first()==Some(&branch.as_str())).ok_or("The current branch is no longer available.")?;
     if fields.len()!=4 || fields[1].is_empty() {return Err("Set a single push destination for this branch before forcing a push.".into());}
@@ -63,7 +77,19 @@ fn push_target(dir: &Path) -> Result<PushReview, String> {
     Ok(PushReview {branch,head,remote,remote_ref,url,remote_oid:String::new(),tracking_oid,config})
 }
 
-fn rejected_push_review(dir: &Path, mut target: PushReview, message: &str) -> Option<PushReview> {
+/// The reviewed destination of a branch-menu push, when it is exactly where `PushBranch`
+/// sends the branch: its configured remote and upstream branch.
+fn menu_push_target(dir: &Path, branch: &str) -> Option<PushReview> {
+    let config = |key: &str| git::run(dir, &["config", "--get", &format!("branch.{branch}.{key}")]).stdout.trim().to_string();
+    let (remote, merge) = (config("remote"), config("merge"));
+    if remote.is_empty() || merge.is_empty() {
+        return None;
+    }
+    let source = format!("refs/heads/{branch}");
+    push_target_for(dir, Some(&source)).ok().filter(|target| target.remote == remote && target.remote_ref == merge && target.branch == source)
+}
+
+fn rejected_push_review(dir: &Path, branch: Option<&str>, mut target: PushReview, message: &str) -> Option<PushReview> {
     let short_ref = |reference: &str| reference.strip_prefix("refs/heads/").unwrap_or(reference).to_owned();
     let rejected_pair = format!("{} -> {}", short_ref(&target.branch), short_ref(&target.remote_ref));
     let rejected = message.lines().any(|line| {
@@ -73,10 +99,10 @@ fn rejected_push_review(dir: &Path, mut target: PushReview, message: &str) -> Op
             })
         })
     });
-    if !rejected || push_target(dir).ok()? != target {
+    if !rejected || push_target_for(dir, branch).ok()? != target {
         return None;
     }
-    let review = push_review(dir).ok()?;
+    let review = push_review_for(dir, branch).ok()?;
     target.remote_oid.clone_from(&review.remote_oid);
     (target == review && !review.remote_oid.is_empty()).then_some(review)
 }
@@ -203,6 +229,8 @@ pub enum Action {
     Push { force: bool, #[serde(default)] lease: Option<bool>, #[serde(default)] review: Option<PushReview> },
     /// Push the selected local branch without changing the checked-out branch.
     PushBranch { branch: String },
+    /// Force push a branch that is not checked out, after its rejected push was reviewed.
+    ForcePushBranch { review: PushReview },
     PullBranch { branch: String },
     Stash { message: String },
     StashTracked { message: String },
@@ -851,9 +879,21 @@ impl Engine {
         let local_ref = format!("refs/heads/{local}");
         let local_sha = self.rev(dir, &local_ref);
         let exists = !local_sha.is_empty();
+        let mut link = false;
         if exists {
             let upstream = self.git(dir, &["rev-parse", "--symbolic-full-name", "--verify", &format!("{local}@{{upstream}}")]);
-            if !upstream.ok || upstream.stdout.trim() != selected {
+            // A local branch with no upstream at all, named like the remote branch and at or behind its commit, is that
+            // branch checked out without tracking (pushed by URL, for example): link it, as no local work can be lost.
+            // A branch tracking something else, or with commits of its own, still needs an explicit choice.
+            // A configured key counts even when empty; a branch checked out in another worktree keeps the old refusal.
+            let configured = |key: &str| git::run(dir, &["config", "--get", &format!("branch.{local}.{key}")]).ok;
+            let untracked = !upstream.ok && !configured("remote") && !configured("merge");
+            let fast_forward = local_sha == target || git::run(dir, &["merge-base", "--is-ancestor", &local_sha, &target]).ok;
+            let elsewhere = self.branch_ref(dir) != local_ref
+                && git::try_worktrees(dir).map_or(true, |worktrees| worktrees.iter().any(|w| !w.prunable && w.has_branch(local)));
+            if untracked && fast_forward && !elsewhere {
+                link = true;
+            } else if !upstream.ok || upstream.stdout.trim() != selected {
                 return Err(format!("Local branch '{local}' does not track '{remote_branch}'. Create a differently named local branch from the selected remote commit, or explicitly change its upstream before checking it out."));
             }
         }
@@ -906,7 +946,7 @@ impl Engine {
                 if self.branch_ref(dir) != local_ref || self.rev(dir, "HEAD") != target {
                     return Err("The local branch changed during the fast-forward. Refresh and review its current state.".into());
                 }
-                self.push_undo(repo, UndoRec::Rewrite { before: local_sha, after: target, branch: local_ref, label: format!("fast-forward {local}"), protect_index: true });
+                self.push_undo(repo, UndoRec::Rewrite { before: local_sha, after: target.clone(), branch: local_ref, label: format!("fast-forward {local}"), protect_index: true });
                 return Ok(if already_on_local { format!("Fast-forwarded {local} to {remote_branch}") } else { format!("Checked out {local} and fast-forwarded it to {remote_branch}") });
             }
             if !exists { return Ok(format!("Checked out {local}")); }
@@ -916,6 +956,17 @@ impl Engine {
             Ok(if already_on_local { summary } else { format!("Checked out {local}. {summary}") })
         })();
 
+        // Link only after the checkout succeeded, and only to the remote commit it was compared with.
+        let update = update.map(|message| {
+            if !link {
+                return message;
+            }
+            if self.rev(dir, &format!("{selected}^{{commit}}")) != target {
+                return format!("{message} {remote_branch} changed during checkout, so {local} was not linked to it. Check it out again to link it.");
+            }
+            let set = self.git(dir, &["branch", &format!("--set-upstream-to={selected}"), local]);
+            if set.ok { format!("Linked {local} to {remote_branch}. {message}") } else { format!("{message} {local} could not be linked to {remote_branch}: {}", set.message()) }
+        });
         Self::checkout_result(update, notice)
     }
 
@@ -969,12 +1020,12 @@ impl Engine {
             Action::Checkout { changes: CheckoutChanges::Ask | CheckoutChanges::Carry, .. }
             | Action::CheckoutRemote { changes: CheckoutChanges::Ask | CheckoutChanges::Carry, stash_if_needed: false, .. });
         let retry_target = check_again.then(|| action.clone());
-        let push = if matches!(action, Action::Push { force: false, .. })
-            && git::run(dir, &["rev-parse", "--verify", "@{upstream}"]).ok
-        {
-            push_target(dir).ok()
-        } else {
-            None
+        let push = match &action {
+            Action::Push { force: false, .. } if git::run(dir, &["rev-parse", "--verify", "@{upstream}"]).ok => {
+                push_target(dir).ok().map(|target| (None, target))
+            }
+            Action::PushBranch { branch } => menu_push_target(dir, branch).map(|target| (Some(target.branch.clone()), target)),
+            _ => None,
         };
         let rebase = matches!(action, Action::Rebase { .. } | Action::InteractiveRebase { .. } | Action::ContinueRebase | Action::SkipRebase);
         // A paused rebase has yet to add an undo entry. Only report a rewrite
@@ -1024,7 +1075,7 @@ impl Engine {
         }
         // A worktree can be added by another process while the checkout is in progress.
         if !result.ok {
-            if let Some(review) = push.and_then(|target| rejected_push_review(dir, target, &result.message)) {
+            if let Some(review) = push.and_then(|(branch, target)| rejected_push_review(dir, branch.as_deref(), target, &result.message)) {
                 return DesktopActionResult::PushRejected { result, review };
             }
             if let Some(path) = retry_target.and_then(|action| self.checkout_worktree(dir, &action)) {
@@ -1447,6 +1498,16 @@ impl Engine {
                     self.job(repo, "push", dir, &["push", "-u", "--progress", &remote, &format!("refs/heads/{branch}:refs/heads/{branch}")])
                 };
                 done(o, &format!("Pushed {branch}"))
+            }
+            Action::ForcePushBranch { review } => {
+                let current=match push_review_for(dir, Some(&review.branch)) {Ok(current)=>current,Err(error)=>return done(git::GitOut::failed(&error), "")};
+                if current != review {return done(git::GitOut::failed("The branch, commit, push destination or remote tip changed after confirmation. Review the push again."), "");}
+                let guard=format!("--force-with-lease={}:{}",review.remote_ref,review.remote_oid);
+                let refspec=format!("{}:{}",review.head,review.remote_ref);
+                let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
+                self.record(Some(dir), "Push", &format!("git push --force-with-lease {} {}:{}",review.remote,review.branch,review.remote_ref), &out);
+                let name=review.branch.strip_prefix("refs/heads/").unwrap_or(&review.branch);
+                return done(out,&format!("Force pushed {name}"));
             }
             Action::PushBranch { branch } => {
                 let source = format!("refs/heads/{branch}");

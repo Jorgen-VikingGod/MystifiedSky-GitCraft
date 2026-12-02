@@ -1147,7 +1147,8 @@ impl App {
                     }
                     DesktopActionResult::WorktreeRemoved(result) => (result, true, false),
                     DesktopActionResult::PushRejected { result, review } => {
-                        (result, false, !quiet && self.offer_rejected_push(tab, &path, review))
+                        let menu = matches!(*action, Action::PushBranch { .. });
+                        (result, false, !quiet && self.offer_rejected_push(tab, &path, review, menu))
                     }
                     DesktopActionResult::OpenWorktree { path, action } => {
                         self.checkout_opened_worktree(tab, &path);
