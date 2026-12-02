@@ -132,11 +132,11 @@ pub fn versions(gpg_program: &str) -> Versions {
     }
 }
 
-/// Read several Git config values at once (scope "global" or "local").
+/// Read several Git config values at once (scope "global", "local" or "system"; "" reads the values in effect).
 pub fn config_get(dir: Option<&Path>, scope: &str, keys: &[String]) -> HashMap<String, String> {
     let d = dir.map(|p| p.to_path_buf()).unwrap_or_else(std::env::temp_dir);
     let mut args = vec!["config", "--list", "-z", "--includes"];
-    let scope_option = match scope { "" => None, "local" => Some("--local"), _ => Some("--global") };
+    let scope_option = match scope { "" => None, "local" => Some("--local"), "system" => Some("--system"), _ => Some("--global") };
     args.extend(scope_option);
     let output = git::run(&d, &args);
     let mut values = HashMap::new();
