@@ -34,6 +34,7 @@ pub mod sample;
 pub mod session;
 pub mod settings_file;
 pub mod shell;
+mod stash_log;
 pub mod terminal;
 pub mod updates;
 pub mod watch_plan;

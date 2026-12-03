@@ -170,6 +170,18 @@ pub fn state_note(git_dir: &Path) -> Option<String> {
         ("CHERRY_PICK_HEAD", "cherry-picking"),
         ("REVERT_HEAD", "reverting"),
     ].into_iter().find(|(file, _)| git_dir.join(file).exists()).map(|(_, operation)| operation.to_owned())
+        .or_else(|| {
+            // A manual commit clears CHERRY_PICK_HEAD or REVERT_HEAD before the
+            // sequencer advances. The remaining operation still needs recovery controls.
+            let todo = std::fs::read_to_string(git_dir.join("sequencer/todo")).ok()?;
+            let command = todo.lines().filter_map(|line| line.split_whitespace().next())
+                .find(|word| !word.starts_with('#'))?;
+            match command {
+                "pick" => Some("cherry-picking".into()),
+                "revert" => Some("reverting".into()),
+                _ => None,
+            }
+        })
 }
 
 pub(crate) fn read_merge_head(git_dir: &Path) -> Option<String> {
@@ -1294,6 +1306,47 @@ mod paging_tests {
             assert!(uses_network_credentials(&args));
         }
     }
+    #[test]
+    fn cherry_pick_state_survives_committing_a_conflicted_step() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let run_checked = |args: &[&str]| {
+            let output = run(dir, args);
+            assert!(output.ok, "{args:?}: {}", output.message());
+        };
+        run_checked(&["init", "-b", "main"]);
+        run_checked(&["config", "user.name", "GitCraft Test"]);
+        run_checked(&["config", "user.email", "test@example.invalid"]);
+        let write = |file, content| std::fs::write(dir.join(file), content).unwrap();
+        write("sample.txt", "base");
+        run_checked(&["add", "--all"]);
+        run_checked(&["commit", "-m", "base"]);
+        run_checked(&["switch", "-c", "source"]);
+        write("sample.txt", "from source");
+        run_checked(&["commit", "-am", "source change"]);
+        let first = run(dir, &["rev-parse", "HEAD"]).stdout.trim().to_owned();
+        write("remaining.txt", "remaining change");
+        run_checked(&["add", "--all"]);
+        run_checked(&["commit", "-m", "second change"]);
+        let second = run(dir, &["rev-parse", "HEAD"]).stdout.trim().to_owned();
+        run_checked(&["switch", "main"]);
+        write("sample.txt", "from main");
+        run_checked(&["commit", "-am", "main change"]);
+        assert!(!run(dir, &["cherry-pick", &first, &second]).ok);
+
+        write("sample.txt", "resolved");
+        run_checked(&["add", "sample.txt"]);
+        run_checked(&["commit", "-m", "resolved first step"]);
+        let git_dir = dir.join(".git");
+        assert!(!git_dir.join("CHERRY_PICK_HEAD").exists());
+        assert_eq!(state_note(&git_dir).as_deref(), Some("cherry-picking"));
+        assert!(read_abort_token(&git_dir, "cherry-picking").is_some());
+
+        run_checked(&["cherry-pick", "--continue"]);
+        assert!(dir.join("remaining.txt").is_file());
+        assert_eq!(state_note(&git_dir), None);
+    }
+
     #[test]
     fn history_pages_keep_their_snapshot_when_a_branch_moves() {
         let temp = tempfile::tempdir().unwrap();

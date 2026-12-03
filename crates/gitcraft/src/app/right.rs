@@ -1826,13 +1826,8 @@ impl App {
                 let actions = widgets::icon_button(ui, Icon::EllipsisVertical, 16.0, "Selected commit actions");
                 egui::Popup::menu(&actions).align(egui::RectAlign::BOTTOM_END).show(|ui| {
                     let multi = &r.ui.multi;
-                    let mut entries = vec![
-                        ctxmenu::item(format!("Cherry pick {n} commits"), ctxmenu::act(tab, Action::CherryPickMany { shas: oldest_first.clone() })),
-                        ctxmenu::item("Interactive Cherry Pick", {
-                            let commits = multi.clone();
-                            move |app| app.open_cherry_pick(tab, &commits)
-                        }),
-                    ];
+                    let commits = multi.clone();
+                    let mut entries = vec![ctxmenu::item(format!("Cherry pick {n} commits"), move |app| app.open_cherry_pick(tab, &commits))];
                     if on_line {
                         let squash = multi.clone();
                         let drop = multi.clone();

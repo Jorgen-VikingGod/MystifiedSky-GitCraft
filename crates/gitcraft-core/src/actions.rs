@@ -257,7 +257,7 @@ pub enum Action {
     CreateFixup { target: String },
     InteractiveRebase { base: String, items: Vec<crate::rewrite::TodoItem>, expected: crate::rewrite::PlanState, #[serde(default)] skip_hooks: bool },
     /// Interactive cherry pick of the listed commits onto HEAD.
-    InteractiveCherryPick { items: Vec<crate::rewrite::TodoItem>, #[serde(default)] skip_hooks: bool },
+    InteractiveCherryPick { items: Vec<crate::rewrite::TodoItem>, #[serde(default)] skip_hooks: bool, #[serde(default)] expected: Option<crate::rewrite::PlanState> },
     /// Conflicts: take "ours" (current) or "theirs" (incoming) for whole files.
     TakeSide { paths: Vec<String>, side: String },
     /// Put these files back as they were in commit `sha` (working folder and index). Changes they had are kept as a
@@ -417,7 +417,7 @@ impl Action {
 enum UndoRec {
     Commit { before: String, after: String, label: String, branch: String },
     InitialCommit { after: String, branch: String, label: String },
-    Checkout { from: String, to: String },
+    Checkout { from: String, to: String, #[serde(default)] stash: Option<String> },
     CreateBranch { name: String, sha: String, #[serde(default)] from: Option<String> },
     RenameBranch { from: String, to: String, sha: String },
     DeleteBranch { name: String, sha: String, config: Vec<(String,String)> },
@@ -436,7 +436,9 @@ impl UndoRec {
     fn label(&self) -> String {
         match self {
             UndoRec::Commit { label, .. } | UndoRec::InitialCommit { label, .. } => label.clone(),
-            UndoRec::Checkout { to, .. } => format!("checkout {to}"),
+            UndoRec::Checkout { to, stash, .. } => {
+                if stash.is_some() { format!("checkout {to} and restore stashed changes") } else { format!("checkout {to}") }
+            }
             UndoRec::CreateBranch { name, .. } => format!("create branch {name}"),
             UndoRec::RenameBranch { from, to, .. } => format!("rename {from} to {to}"),
             UndoRec::DeleteBranch { name, .. } => format!("delete branch {name}"),
@@ -539,7 +541,7 @@ impl UndoRec {
     fn objects(&self) -> [Option<&str>; 2] {
         match self {
             Self::Commit { before, after, .. } | Self::Reset { before, after, .. } | Self::Rewrite { before, after, .. } | Self::UpdateRef { before, after, .. } => [Some(before), Some(after)],
-            Self::Checkout { from, to } => [Some(from), Some(to)],
+            Self::Checkout { from, to, .. } => [Some(from), Some(to)],
             Self::InitialCommit { after, .. } => [Some(after), None],
             Self::CreateBranch { sha, from, .. } => [Some(sha), from.as_deref()],
             Self::RenameBranch { sha, .. } | Self::DeleteBranch { sha, .. }
@@ -781,27 +783,36 @@ impl Engine {
         Ok(())
     }
 
-    fn save_checkout_changes(&self, dir: &Path, name: &str) -> Result<bool, String> {
+    fn save_checkout_changes(&self, dir: &Path, name: &str) -> Result<Option<String>, String> {
         self.check_stash_allowed(dir).map_err(|error| error.message())?;
         let out = self.git(dir, &["stash", "push", "--include-untracked", "-m", name]);
         if !out.ok { return Err(format!("Could not save local changes in a stash.\n\n{}", out.message())); }
-        Ok(!out.stdout.lines().any(|line| line.trim() == STASH_NOTHING))
+        if out.stdout.lines().any(|line| line.trim() == STASH_NOTHING) {
+            return Ok(None);
+        }
+        let stash = self.rev(dir, "refs/stash");
+        if stash.is_empty() {
+            return Err("Could not verify the stash Git created. Review Stashes before switching.".into());
+        }
+        Ok(Some(stash))
     }
 
-    fn prepare_checkout_changes(&self, repo: &str, dir: &Path, name: &str, changes: CheckoutChanges) -> Result<Option<String>, String> {
+    fn prepare_checkout_changes(&self, repo: &str, dir: &Path, name: &str, changes: CheckoutChanges) -> Result<(Option<String>, Option<String>), String> {
         self.review_checkout_changes(dir, changes)?;
         match changes {
-            CheckoutChanges::Stash if self.save_checkout_changes(dir, name)? => {
-                Ok(Some(format!("Your local changes are saved in the stash “{name}”.")))
+            CheckoutChanges::Stash => {
+                let stash = self.save_checkout_changes(dir, name)?;
+                let notice = stash.as_ref().map(|_| format!("Your local changes are saved in the stash {name}."));
+                Ok((notice, stash))
             }
             CheckoutChanges::Discard => {
                 self.check_stash_allowed(dir).map_err(|error| error.message())?;
                 let discarded = self.discard(repo, dir, None);
-                if discarded.ok { Ok(Some(discarded.message)) }
-                else if discarded.message == DISCARD_NOTHING { Ok(None) }
+                if discarded.ok { Ok((Some(discarded.message), None)) }
+                else if discarded.message == DISCARD_NOTHING { Ok((None, None)) }
                 else { Err(discarded.message) }
             }
-            _ => Ok(None),
+            _ => Ok((None, None)),
         }
     }
 
@@ -865,7 +876,7 @@ impl Engine {
         if self.branch_ref(dir) == target || (branch && target == from) { return Ok(format!("Already checked out {target}")); }
         crate::manage::require_lfs_for_checkout(dir, &revision)?;
         let name = format!("Changes before checking out {target}");
-        let notice = self.prepare_checkout_changes(repo, dir, &name, changes)?;
+        let (notice, stash) = self.prepare_checkout_changes(repo, dir, &name, changes)?;
         // A branch can be named like a 40- or 64-character object ID; a branch action still checks out the branch.
         let detach = valid_undo_oid(target) && !branch;
         let out = if detach {
@@ -874,7 +885,7 @@ impl Engine {
             self.git(dir, &["checkout", "-q", "--no-overwrite-ignore", target, "--"])
         };
         let result = if out.ok {
-            self.push_undo(repo, UndoRec::Checkout { from, to: if detach { format!("{target}^{{commit}}") } else { target.to_string() } });
+            self.push_undo(repo, UndoRec::Checkout { from, to: if detach { format!("{target}^{{commit}}") } else { target.to_string() }, stash });
             Ok(format!("Checked out {target}"))
         } else if checkout_would_overwrite(&out) && matches!(changes, CheckoutChanges::Ask | CheckoutChanges::Carry) {
             Err(format!("Local changes block this checkout.\n\n{}", out.message()))
@@ -926,18 +937,19 @@ impl Engine {
         }
 
         let stash_name = format!("Changes before checking out {remote_branch}");
-        let mut notice = if !already_on_local || behind && changes == CheckoutChanges::Discard {
+        let (mut notice, mut stash) = if !already_on_local || behind && changes == CheckoutChanges::Discard {
             self.prepare_checkout_changes(repo, dir, &stash_name, changes)?
-        } else { None };
-        let mut run = |args: &[&str]| -> Result<(), String> {
+        } else { (None, None) };
+        let run = |args: &[&str], notice: &mut Option<String>, stash: &mut Option<String>| -> Result<(), String> {
             let out = self.git(dir, args);
             if out.ok { return Ok(()); }
             if checkout_would_overwrite(&out) && notice.is_none() && matches!(changes, CheckoutChanges::Ask | CheckoutChanges::Carry) {
                 if !stash_if_needed {
                     return Err(format!("Local changes block this checkout.\n\n{}", out.message()));
                 }
-                if !self.save_checkout_changes(dir, &stash_name)? { return Err(out.message()); }
-                notice = Some(format!("Your local changes are saved in the stash “{stash_name}”."));
+                *stash = self.save_checkout_changes(dir, &stash_name)?;
+                if stash.is_none() { return Err(out.message()); }
+                *notice = Some(format!("Your local changes are saved in the stash {stash_name}."));
                 let retry = self.git(dir, args);
                 if retry.ok { return Ok(()); }
                 return Err(retry.message());
@@ -949,17 +961,17 @@ impl Engine {
             if !already_on_local {
                 let from = self.head_name(dir);
                 if exists {
-                    run(&["switch", "-q", "--no-guess", "--no-overwrite-ignore", "--", local])?;
+                    run(&["switch", "-q", "--no-guess", "--no-overwrite-ignore", "--", local], &mut notice, &mut stash)?;
                 } else {
-                    run(&["switch", "-q", "--no-overwrite-ignore", "--track", "-c", local, &selected])?;
+                    run(&["switch", "-q", "--no-overwrite-ignore", "--track", "-c", local, &selected], &mut notice, &mut stash)?;
                 }
-                self.push_undo(repo, UndoRec::Checkout { from, to: local.to_string() });
+                self.push_undo(repo, UndoRec::Checkout { from, to: local.to_string(), stash: stash.take() });
             }
             if behind {
                 if self.branch_ref(dir) != local_ref || self.rev(dir, "HEAD") != local_sha {
                     return Err("The local branch changed during checkout. Refresh and try again.".into());
                 }
-                run(&["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", &target])
+                run(&["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", &target], &mut notice, &mut stash)
                     .map_err(|error| if already_on_local { error } else { format!("{error}\n\nThe local branch {local} is checked out.") })?;
                 if self.branch_ref(dir) != local_ref || self.rev(dir, "HEAD") != target {
                     return Err("The local branch changed during the fast-forward. Refresh and review its current state.".into());
@@ -1297,7 +1309,7 @@ impl Engine {
                     return done(git::GitOut::failed(&error), "");
                 }
                 let result = self.git(dir, &["checkout", "--detach", "-q", "--no-overwrite-ignore", &expected, "--"]);
-                if result.ok { self.push_undo(repo, UndoRec::Checkout { from, to: expected }); }
+                if result.ok { self.push_undo(repo, UndoRec::Checkout { from, to: expected, stash: None }); }
                 done(result, "Checked out the pull request's source commit")
             }
             Action::CheckoutRemote { remote_branch, stash_if_needed, changes } => {
@@ -2273,7 +2285,10 @@ impl Engine {
                     ActionResult { ok: false, message: o.message() }
                 }
             }
-            Action::InteractiveCherryPick { items, skip_hooks } => {
+            Action::InteractiveCherryPick { items, skip_hooks, expected } => {
+                if expected.as_ref().is_some_and(|plan| crate::rewrite::plan_state(dir, &plan.base).ok().as_ref() != Some(plan)) {
+                    return done(git::GitOut::failed("The cherry-pick target changed. Review the selected commits again."), "");
+                }
                 let before = self.rev(dir, "HEAD");
                 let o = crate::rewrite::interactive_cherry_pick(dir, &items, skip_hooks);
                 let after = self.rev(dir, "HEAD");
@@ -2430,17 +2445,11 @@ impl Engine {
                     done(self.git(dir, &["branch", &format!("--set-upstream-to={up}"), &branch]), &format!("{branch} now tracks {up}"))
                 }
             }
-            Action::StashRename { index, message, .. } => {
-                // git has no rename: drop the entry and store the same stash commit with the new message.
-                let sha = self.rev(dir, &format!("stash@{{{index}}}"));
-                if sha.is_empty() {
-                    return ActionResult { ok: false, message: "That stash no longer exists".into() };
+            Action::StashRename { index, message, expected } => {
+                match crate::stash_log::rename_stash(dir, index, expected.as_deref(), &message) {
+                    Ok(()) => ActionResult { ok: true, message: "Stash message updated".into() },
+                    Err(message) => ActionResult { ok: false, message },
                 }
-                let o = self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]);
-                if !o.ok {
-                    return done(o, "");
-                }
-                done(self.git(dir, &["stash", "store", "-m", message.trim(), &sha]), "Stash message updated")
             }
             Action::AddRemote { name, url } => done(self.git(dir, &["remote", "add", name.trim(), url.trim()]), "Remote added"),
             Action::Patch { file, untracked, op, hunk, lines, expected } => {
@@ -2468,9 +2477,22 @@ impl Engine {
                 }
             }
             Action::CherryPickMany { shas } => {
-                let mut a = vec!["cherry-pick"];
-                a.extend(shas.iter().map(|s| s.as_str()));
-                done(self.git(dir, &a), &format!("Cherry picked {} commits", shas.len()))
+                if shas.is_empty() {
+                    return done(git::GitOut::failed("Select commits to cherry-pick."), "");
+                }
+                let mut inspect = vec!["rev-list", "--no-walk=unsorted", "--parents", "--end-of-options"];
+                inspect.extend(shas.iter().map(String::as_str));
+                inspect.push("--");
+                let commits = self.git(dir, &inspect);
+                if !commits.ok {
+                    return done(commits, "");
+                }
+                if commits.stdout.lines().any(|line| line.split_whitespace().nth(2).is_some()) {
+                    return done(git::GitOut::failed("This selection includes a merge commit. Cherry-pick it individually to choose its mainline parent."), "");
+                }
+                let mut args = vec!["cherry-pick", "--"];
+                args.extend(shas.iter().map(String::as_str));
+                done(self.git(dir, &args), &format!("Cherry picked {} commits", shas.len()))
             }
             Action::Undo => self.undo(repo, dir),
             Action::Redo => self.redo(repo, dir),
@@ -2927,6 +2949,34 @@ impl Engine {
         }
     }
 
+    fn restore_checkout_stash(&self, dir: &Path, oid: &str) -> String {
+        let locate = || {
+            let list = self.git(dir, &["stash", "list", "--format=%H"]);
+            if !list.ok { return Err(list.message()); }
+            Ok(list.stdout.lines().position(|sha| sha == oid))
+        };
+        match locate() {
+            Ok(Some(_)) => {}
+            Ok(None) => return "The checkout stash is no longer in Stashes.".into(),
+            Err(error) => return format!("Could not find the checkout stash: {error}"),
+        }
+        let status = git::run(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+        if !status.ok || !status.stdout.is_empty() {
+            return "The working tree has changes or could not be checked. The stash was kept.".into();
+        }
+        let restored = self.git(dir, &["stash", "apply", "--index", "-q", oid]);
+        if !restored.ok {
+            return format!("Could not restore the checkout stash. It was kept. {}", restored.message());
+        }
+        if let Ok(Some(index)) = locate() {
+            let selector = format!("stash@{{{index}}}");
+            if self.rev(dir, &selector) == oid && self.git(dir, &["stash", "drop", "-q", &selector]).ok {
+                return "Restored the stashed changes.".into();
+            }
+        }
+        "Restored the stashed changes. Review Stashes for the saved copy.".into()
+    }
+
     fn undo(&self, repo: &str, dir: &Path) -> ActionResult {
         self.load_undo(repo);
         let rec = {
@@ -2939,6 +2989,10 @@ impl Engine {
         let o = self.apply(dir, &rec, true);
         if o.ok {
             if let UndoRec::Discard { redo_state, .. } = &mut rec { *redo_state = discard_state(dir).ok(); }
+            let notice = match &mut rec {
+                UndoRec::Checkout { stash, .. } => stash.take().map(|oid| self.restore_checkout_stash(dir, &oid)),
+                _ => None,
+            };
             let label = rec.label();
             let snapshot = {
                 let mut stacks = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
@@ -2947,7 +3001,9 @@ impl Engine {
                 state.clone()
             };
             self.save_undo(repo, snapshot);
-            ActionResult { ok: true, message: format!("Undo Successful: {label}") }
+            let mut message = format!("Undo Successful: {label}");
+            if let Some(notice) = notice { message.push_str(&format!(". {notice}")); }
+            ActionResult { ok: true, message }
         } else {
             self.stacks.lock().unwrap().entry(undo_key(repo).into_owned()).or_default().undo.push(rec);
             ActionResult { ok: false, message: format!("Undo Failed: {}", o.message()) }
@@ -3848,7 +3904,7 @@ mod tests {
             TodoItem { action: Step::Pick, sha: c2.clone(), message: None },
             TodoItem { action: Step::Reword, sha: c3.clone(), message: Some("three!".into()) },
         ];
-        let r = e.perform(&repo, Action::InteractiveCherryPick { items, skip_hooks: false });
+        let r = e.perform(&repo, Action::InteractiveCherryPick { items, skip_hooks: false, expected: None });
         assert!(r.ok, "{}", r.message);
         let log = git::run(&d, &["log", "--reverse", "--format=%s", &format!("{base}..HEAD")]).stdout;
         assert_eq!(log.lines().collect::<Vec<_>>(), vec!["two", "three!"]);
@@ -4133,6 +4189,51 @@ mod tests {
     }
 
     #[test]
+    fn undo_checkout_restores_the_exact_stash_and_its_index() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let repo = dir.to_str().unwrap();
+        let run = |args: &[&str]| {
+            let output = git::run(dir, args);
+            assert!(output.ok, "{args:?}: {}", output.message());
+            output.stdout
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "GitCraft Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        fs::write(dir.join("notes.txt"), "original\n").unwrap();
+        run(&["add", "notes.txt"]);
+        run(&["commit", "-m", "base"]);
+        run(&["tag", "earlier"]);
+
+        let engine = Engine::default();
+        let switch = || engine.perform(repo, Action::Checkout {
+            target: "earlier".into(), changes: CheckoutChanges::Stash, branch: false,
+        });
+
+        fs::write(dir.join("notes.txt"), "staged\n").unwrap();
+        run(&["add", "notes.txt"]);
+        fs::write(dir.join("notes.txt"), "working\n").unwrap();
+        assert!(switch().ok);
+        fs::write(dir.join("other.txt"), "another stash\n").unwrap();
+        run(&["stash", "push", "-u", "-m", "newer stash"]);
+        let newer = run(&["rev-parse", "refs/stash"]);
+        let result = engine.perform(repo, Action::Undo);
+        assert!(result.ok && result.message.contains("Restored"), "{}", result.message);
+        assert_eq!(run(&["branch", "--show-current"]).trim_end(), "main");
+        assert_eq!(run(&["show", ":notes.txt"]).trim_end(), "staged");
+        assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap().trim_end(), "working");
+        assert_eq!(run(&["stash", "list", "--format=%H"]).trim_end(), newer.trim_end());
+
+        assert!(switch().ok);
+        run(&["stash", "drop", "stash@{0}"]);
+        let result = engine.perform(repo, Action::Undo);
+        assert!(result.ok && result.message.contains("no longer in Stashes"), "{}", result.message);
+        assert_eq!(run(&["branch", "--show-current"]).trim_end(), "main");
+        assert_eq!(run(&["stash", "list", "--format=%H"]).trim_end(), newer.trim_end());
+    }
+
+    #[test]
     fn stash_files_take_from_stash_revert_hunk_squash_merge() {
         let d = temp_repo("gaps");
         let repo = d.to_string_lossy().to_string();
@@ -4201,6 +4302,69 @@ mod tests {
         assert_eq!(head(&d), before);
         assert!(git::status(&d).staged.iter().any(|f| f.path == "c.txt"));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn multi_cherry_pick_rejects_merge_before_applying_any_commits() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let run = |args: &[&str]| {
+            let result = git::run(dir, args);
+            assert!(result.ok, "{args:?}: {}", result.message());
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "GitCraft Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["commit", "--allow-empty", "-m", "base"]);
+        let base = head(dir);
+        run(&["switch", "-c", "topic"]);
+        fs::write(dir.join("topic.txt"), "topic").unwrap();
+        run(&["add", "topic.txt"]);
+        run(&["commit", "-m", "topic change"]);
+        let topic = head(dir);
+        run(&["switch", "main"]);
+        fs::write(dir.join("main.txt"), "main").unwrap();
+        run(&["add", "main.txt"]);
+        run(&["commit", "-m", "main change"]);
+        let main = head(dir);
+        run(&["merge", "--no-ff", "topic", "-m", "merge topic"]);
+        let merge = head(dir);
+        run(&["switch", "-c", "target", &base]);
+
+        let engine = Engine::default();
+        let repo = dir.to_str().unwrap();
+        let result = engine.perform(repo, Action::CherryPickMany { shas: vec![topic.clone(), main.clone(), merge.clone()] });
+        assert!(!result.ok && result.message.contains("mainline parent"), "{}", result.message);
+        assert_eq!(head(dir), base);
+        assert!(!dir.join(".git/sequencer").exists());
+        assert!(!dir.join("topic.txt").exists());
+
+        let pick = |sha: String| crate::rewrite::TodoItem { action: crate::rewrite::Step::Pick, sha, message: None };
+        let expected = crate::rewrite::plan_state(dir, &base).unwrap();
+        let valid_items = vec![pick(topic), pick(main)];
+        let result = engine.perform(repo, Action::InteractiveCherryPick {
+            items: valid_items.iter().cloned().chain([pick(merge)]).collect(),
+            skip_hooks: false,
+            expected: Some(expected.clone()),
+        });
+        assert!(!result.ok && result.message.contains("merge commit"), "{}", result.message);
+        assert_eq!(head(dir), base);
+        assert!(!dir.join(".git/rebase-merge").exists());
+
+        run(&["switch", "-c", "other-target"]);
+        let result = engine.perform(repo, Action::InteractiveCherryPick {
+            items: valid_items.clone(), skip_hooks: false, expected: Some(expected.clone()),
+        });
+        assert!(!result.ok && result.message.contains("target changed"), "{}", result.message);
+        assert_eq!(head(dir), base);
+        run(&["switch", "target"]);
+
+        let result = engine.perform(repo, Action::InteractiveCherryPick {
+            items: valid_items, skip_hooks: false, expected: Some(expected),
+        });
+        assert!(result.ok, "{}", result.message);
+        assert!(dir.join("topic.txt").is_file());
+        assert!(dir.join("main.txt").is_file());
     }
 
     #[test]
