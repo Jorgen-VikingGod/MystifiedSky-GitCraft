@@ -60,23 +60,6 @@ fn parse_webview(bytes: &[u8]) -> Option<WebViewWindow> {
     windows.remove("main").filter(|w| w.width > 0 && w.height > 0)
 }
 
-impl WebViewWindow {
-    /// Where the window was, in physical pixels: left, top, right, bottom.
-    fn rect(&self) -> [i32; 4] {
-        [self.x, self.y, self.x.saturating_add_unsigned(self.width), self.y.saturating_add_unsigned(self.height)]
-    }
-}
-
-/// On the first run after the web-view release, where its window was, in physical pixels
-/// (left, top, right, bottom). The window moves there on its first frame.
-pub fn adopted_rect() -> Option<[i32; 4]> {
-    let r = lock();
-    if r.no_position {
-        return None;
-    }
-    r.adopt.as_ref().map(WebViewWindow::rect)
-}
-
 fn restore() -> &'static Mutex<Restore> {
     static R: OnceLock<Mutex<Restore>> = OnceLock::new();
     R.get_or_init(|| {
@@ -364,11 +347,5 @@ mod tests {
         assert_eq!(parse_webview(br#"{"main":{"width":0,"height":0}}"#), None);
         assert_eq!(parse_webview(b"{}"), None);
         assert_eq!(parse_webview(b"damaged"), None);
-    }
-
-    #[test]
-    fn the_web_view_window_rect_is_its_outer_position_and_inner_size() {
-        let window = WebViewWindow { width: 1395, height: 1003, x: -1600, y: -8, maximized: true };
-        assert_eq!(window.rect(), [-1600, -8, -205, 995]);
     }
 }
