@@ -710,6 +710,18 @@ impl App {
 
     fn graph_inner(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, later: &mut Vec<Later>) {
         let c = p();
+        if v.history_cursor.is_some() && r.checkout_outside_loaded_history(v)
+            && !r.loading && !r.page_loading && !r.ui.reveal_more
+        {
+            ui.horizontal(|ui| {
+                ui.label("The checked-out commit is outside the loaded history.");
+                if widgets::small(ui, Kind::Default, "Go to Checked-out Commit").clicked() {
+                    r.ui.select(Selection::Commit(v.data.head_sha.clone()));
+                    r.ui.reveal_more = true;
+                    r.ui.reveal_center = true;
+                }
+            });
+        }
         let open_prs = (!v.data.remotes.is_empty()).then(|| self.graph_open_prs(tab, ui, later)).flatten();
         let open_pr = |reference: &GitRef, paired: Option<&GitRef>| {
             open_prs.and_then(|prs| prs.for_ref(v, reference).or_else(|| paired.and_then(|r| prs.for_ref(v, r))))

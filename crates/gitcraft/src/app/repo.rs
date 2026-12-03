@@ -461,6 +461,38 @@ impl Draft {
 
 #[cfg(test)]
 #[test]
+fn initial_history_seeks_checkout_within_one_extra_window() {
+    use gitcraft_core::{graph, session::HistoryCursor};
+    let mut tab = RepoTab::new("example");
+    tab.shown_query = Some(RefView::default());
+    let mut view = RepoView {
+        path: "example".into(),
+        name: "Example".into(),
+        data: git::RepoData { head_branch: Some("main".into()), head_sha: "checkout".into(), ..Default::default() },
+        graph: graph::layout(&[]),
+        undo: Default::default(),
+        history_cursor: Some(HistoryCursor {
+            revs: vec!["tip".into()], offset: 0,
+            layout: graph::LayoutCursor::new(None), filter: Default::default(),
+            stashes: Vec::new(), date_order: true, seen: Default::default(),
+        }),
+    };
+    let sample = Commit { sha: "tip".into(), parents: Vec::new(), author: String::new(), email: String::new(), time: 0, summary: String::new(), body: String::new() };
+    view.data.commits = vec![sample.clone(); 500];
+    tab.view = Some(view);
+    assert!(tab.wants_more(false, 500));
+    tab.index.insert("checkout".into(), 20);
+    assert!(!tab.wants_more(false, 500));
+    tab.index.clear();
+    tab.shown_query.as_mut().unwrap().solo.push("refs/heads/other".into());
+    assert!(!tab.wants_more(false, 500));
+    tab.shown_query.as_mut().unwrap().solo.clear();
+    tab.view.as_mut().unwrap().data.commits.resize(1_000, sample);
+    assert!(!tab.wants_more(false, 500));
+}
+
+#[cfg(test)]
+#[test]
 fn merge_parent_switch_preserves_the_open_file() {
     let target = DiffTarget {
         source: DiffSource::Commit("merge".into()),
@@ -619,10 +651,7 @@ impl RepoTab {
         {
             return;
         }
-        let can_page = self.shown_query.as_ref().is_some_and(|query| {
-            !query.filter.is_active() && query.solo.is_empty()
-                && data.head_branch.as_ref().is_none_or(|name| !query.hidden.contains(&format!("refs/heads/{name}")))
-        });
+        let can_page = self.checkout_outside_loaded_history(view);
         if can_page || self.index.contains_key(&data.head_sha) {
             self.ui.select(Selection::Commit(data.head_sha.clone()));
             self.ui.reveal_center = true;
@@ -630,12 +659,21 @@ impl RepoTab {
         }
     }
 
-    /// Whether more history is to be paged in: the initial amount (or all), and back to the depth
-    /// a commit selected before a full read was found at.
+    pub(super) fn checkout_outside_loaded_history(&self, view: &RepoView) -> bool {
+        !view.data.head_sha.is_empty() && !self.index.contains_key(&view.data.head_sha)
+            && self.shown_query.as_ref().is_some_and(|query| {
+                !query.filter.is_active() && query.solo.is_empty()
+                    && view.data.head_branch.as_ref().is_none_or(|head| !query.hidden.contains(&format!("refs/heads/{head}")))
+            })
+    }
+
+    /// Load the requested history, restore prior selections, and spend at most one extra
+    /// initial-sized window looking for the checkout in the ordinary graph.
     fn wants_more(&self, show_all: bool, initial: usize) -> bool {
         let Some(v) = &self.view else { return false };
         let len = v.data.commits.len();
-        v.history_cursor.is_some() && (show_all || len < initial || self.restore.as_ref().is_some_and(|(_, depth)| len < *depth))
+        let seek_checkout = len < initial.saturating_mul(2) && self.checkout_outside_loaded_history(v);
+        v.history_cursor.is_some() && (show_all || len < initial || seek_checkout || self.restore.as_ref().is_some_and(|(_, depth)| len < *depth))
     }
 
     /// A selection being paged back to: kept once its commit is loaded, given up when the
