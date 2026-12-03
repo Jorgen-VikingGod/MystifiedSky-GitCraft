@@ -203,9 +203,10 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
-- The graph loads one extra window of history when needed to find the checked-out commit. Older checkouts can be reached directly from the graph. ([#163](https://github.com/ThyMystifiedSky/GitCraft/pull/163))
+- Discarding an unstaged edit preserves a staged rename and keeps an Undo backup. Stashing the file saves both sides of the rename before removing them from the working tree. ([#161](https://github.com/ThyMystifiedSky/GitCraft/pull/161))
 - Applying an individual stashed file leaves the restored change unstaged. If there are staged changes, GitCraft asks you to commit or unstage them first. ([#153](https://github.com/ThyMystifiedSky/GitCraft/pull/153))
 - Narrowing a single-lane graph keeps the lane visible without a dark overflow shadow. ([#159](https://github.com/ThyMystifiedSky/GitCraft/pull/159))
+- The graph loads one extra window of history when needed to find the checked-out commit. Older checkouts can be reached directly from the graph. ([#163](https://github.com/ThyMystifiedSky/GitCraft/pull/163))
 - Build Linux AppImages with a launcher that all users can run. ([#148](https://github.com/ThyMystifiedSky/GitCraft/pull/148))
 - On Windows laptops with two GPUs, the window no longer flickers while it repaints on a monitor wired to the discrete GPU. GitCraft now draws on the GPU of the display it opens on, and keeps using the power-saving GPU on the laptop's own screen. ([#146](https://github.com/MystifiedSky/GitCraft/pull/146))
 - Verify workspace repository remotes before bulk Fetch or Pull, and leave HTTP credentials out of workspace exports. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
@@ -323,6 +324,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Blame falls back to an ordinary blame when the repository's ignored-revisions list contains an invalid entry.
 - Keep executable permissions when staging or committing in repositories stored inside WSL.
 - Open a drive root from the Explorer "Open in GitCraft" menu.
+- Unstaging a rename clears both paths from staging and keeps the renamed file in the working tree. ([#154](https://github.com/ThyMystifiedSky/GitCraft/pull/154))
 
 ### Security
 
