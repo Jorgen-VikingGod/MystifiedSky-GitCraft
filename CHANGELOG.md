@@ -6,7 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
-- The Activity Log shows how long Git commands took, including failed commands, and highlights commands that took at least two seconds.
+- The Activity Log shows how long Git commands took, including failed commands, and highlights commands that took at least two seconds. ([#158](https://github.com/ThyMystifiedSky/GitCraft/pull/158))
 - Select several adjacent commits on the checked-out branch and choose “Squash N commits” from their context menu to combine them into the oldest one. The option stays disabled when the selection skips a commit or leaves the branch. ([#150](https://github.com/ThyMystifiedSky/GitCraft/pull/150))
 - When pushing a branch from its menu is rejected because the remote has other commits, Force Push is offered for that branch without checking it out. It uses the same review and lease as the toolbar's Force Push and refuses if the branch, destination or remote tip changed. ([#145](https://github.com/MystifiedSky/GitCraft/pull/145))
 - Open a left panel row's menu with a “⋮” button that appears on hover, instead of right-clicking. It covers branches and remote branches, remotes, worktrees, Gitflow branches, LFS patterns and locks, stashes, tags, submodules, pull requests and issues, and stays visible on the current branch and main worktree. ([#142](https://github.com/MystifiedSky/GitCraft/pull/142))
