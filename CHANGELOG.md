@@ -225,6 +225,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 - Show only the actual line changes in inline and split diffs when Git normalizes CRLF line endings in tracked working files. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 
+- Undo returns to the previous checkout before deleting a branch you just created and checked out. Redo creates and checks it out again. ([#157](https://github.com/ThyMystifiedSky/GitCraft/pull/157))
 - Force Push in the Push rejected dialog works again instead of failing with “Review the branch and destination again before forcing a push.” The dialog names the branch and destination it will force push to. ([#115](https://github.com/MystifiedSky/GitCraft/pull/115))
 - Cherry-picking a selection opens a review plan. If the selection includes merge commits, GitCraft lets you review the other commits together and explains how to pick each merge individually. ([#155](https://github.com/ThyMystifiedSky/GitCraft/pull/155))
 - Keep branch and tag forms open with their entered values when Git rejects the operation, and flag duplicate tag names before submission. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
