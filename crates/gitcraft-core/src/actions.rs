@@ -2409,9 +2409,22 @@ impl Engine {
                 }
             }
             Action::CherryPickMany { shas } => {
-                let mut a = vec!["cherry-pick"];
-                a.extend(shas.iter().map(|s| s.as_str()));
-                done(self.git(dir, &a), &format!("Cherry picked {} commits", shas.len()))
+                if shas.is_empty() {
+                    return done(git::GitOut::failed("Select commits to cherry-pick."), "");
+                }
+                let mut inspect = vec!["rev-list", "--no-walk=unsorted", "--parents", "--end-of-options"];
+                inspect.extend(shas.iter().map(String::as_str));
+                inspect.push("--");
+                let commits = self.git(dir, &inspect);
+                if !commits.ok {
+                    return done(commits, "");
+                }
+                if commits.stdout.lines().any(|line| line.split_whitespace().nth(2).is_some()) {
+                    return done(git::GitOut::failed("This selection includes a merge commit. Cherry-pick it individually to choose its mainline parent."), "");
+                }
+                let mut args = vec!["cherry-pick", "--"];
+                args.extend(shas.iter().map(String::as_str));
+                done(self.git(dir, &args), &format!("Cherry picked {} commits", shas.len()))
             }
             Action::Undo => self.undo(repo, dir),
             Action::Redo => self.redo(repo, dir),
@@ -3891,6 +3904,47 @@ mod tests {
         let _ = fs::remove_dir_all(&bare);
     }
 
+
+    #[test]
+    fn multi_cherry_pick_rejects_merge_before_applying_any_commits() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let run = |args: &[&str]| {
+            let result = git::run(dir, args);
+            assert!(result.ok, "{args:?}: {}", result.message());
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "GitCraft Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["commit", "--allow-empty", "-m", "base"]);
+        let base = head(dir);
+        run(&["switch", "-c", "topic"]);
+        fs::write(dir.join("topic.txt"), "topic").unwrap();
+        run(&["add", "topic.txt"]);
+        run(&["commit", "-m", "topic change"]);
+        let topic = head(dir);
+        run(&["switch", "main"]);
+        fs::write(dir.join("main.txt"), "main").unwrap();
+        run(&["add", "main.txt"]);
+        run(&["commit", "-m", "main change"]);
+        let main = head(dir);
+        run(&["merge", "--no-ff", "topic", "-m", "merge topic"]);
+        let merge = head(dir);
+        run(&["switch", "-c", "target", &base]);
+
+        let engine = Engine::default();
+        let repo = dir.to_str().unwrap();
+        let result = engine.perform(repo, Action::CherryPickMany { shas: vec![topic.clone(), main.clone(), merge] });
+        assert!(!result.ok && result.message.contains("mainline parent"), "{}", result.message);
+        assert_eq!(head(dir), base);
+        assert!(!dir.join(".git/sequencer").exists());
+        assert!(!dir.join("topic.txt").exists());
+
+        let result = engine.perform(repo, Action::CherryPickMany { shas: vec![topic, main] });
+        assert!(result.ok, "{}", result.message);
+        assert!(dir.join("topic.txt").is_file());
+        assert!(dir.join("main.txt").is_file());
+    }
 
     #[test]
     fn stash_files_take_from_stash_revert_hunk_squash_merge() {
