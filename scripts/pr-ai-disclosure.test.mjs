@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { disclosureError } from "./pr-ai-disclosure.mjs";
+import { disclosureError, isDependabot } from "./pr-ai-disclosure.mjs";
 
 const template = readFileSync(new URL("../.github/pull_request_template.md", import.meta.url), "utf8");
+
+test("only GitHub's Dependabot author is exempt from disclosure", () => {
+  assert.equal(isDependabot({ user: { login: "dependabot[bot]", type: "Bot" } }), true);
+  assert.equal(isDependabot({ user: { login: "dependabot[bot]", type: "User" } }), false);
+  assert.equal(isDependabot({ user: { login: "other[bot]", type: "Bot" } }), false);
+  assert.equal(isDependabot({ title: "Dependabot update", head: { ref: "dependabot/update" } }), false);
+});
 
 test("a missing section and an untouched template fail", () => {
   assert.match(disclosureError(null), /Add the AI disclosure/);
