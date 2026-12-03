@@ -202,6 +202,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Applying an individual stashed file leaves the restored change unstaged. If there are staged changes, GitCraft asks you to commit or unstage them first. ([#153](https://github.com/ThyMystifiedSky/GitCraft/pull/153))
 - Build Linux AppImages with a launcher that all users can run. ([#148](https://github.com/ThyMystifiedSky/GitCraft/pull/148))
 - On Windows laptops with two GPUs, the window no longer flickers while it repaints on a monitor wired to the discrete GPU. GitCraft now draws on the GPU of the display it opens on, and keeps using the power-saving GPU on the laptop's own screen. ([#146](https://github.com/MystifiedSky/GitCraft/pull/146))
 - Verify workspace repository remotes before bulk Fetch or Pull, and leave HTTP credentials out of workspace exports. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
