@@ -464,7 +464,7 @@ struct Layout {
     graph: f32,
     msg: f32,
     extras: Vec<(Col, f32)>,
-    lanes_w: f32,
+    lane_overflow: bool,
 }
 
 impl Layout {
@@ -533,7 +533,7 @@ fn layout(cols: &Columns, widths: &HashMap<String, f32>, lanes: u16, pane: f32) 
         wanted.min(limit.max(graph_min)).max(graph_min)
     };
     let msg = sized(Col::Message, msg_min.max(primary_w - refs - graph));
-    Layout { refs, graph, msg, extras, lanes_w }
+    Layout { refs, graph, msg, extras, lane_overflow: lanes > 1 && graph < lanes_w }
 }
 
 /// The selection moved by the keyboard (j/k, arrows, Home/End; with Shift along the history).
@@ -710,6 +710,18 @@ impl App {
 
     fn graph_inner(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, v: &RepoView, later: &mut Vec<Later>) {
         let c = p();
+        if v.history_cursor.is_some() && r.checkout_outside_loaded_history(v)
+            && !r.loading && !r.page_loading && !r.ui.reveal_more
+        {
+            ui.horizontal(|ui| {
+                ui.label("The checked-out commit is outside the loaded history.");
+                if widgets::small(ui, Kind::Default, "Go to Checked-out Commit").clicked() {
+                    r.ui.select(Selection::Commit(v.data.head_sha.clone()));
+                    r.ui.reveal_more = true;
+                    r.ui.reveal_center = true;
+                }
+            });
+        }
         let open_prs = (!v.data.remotes.is_empty()).then(|| self.graph_open_prs(tab, ui, later)).flatten();
         let open_pr = |reference: &GitRef, paired: Option<&GitRef>| {
             open_prs.and_then(|prs| prs.for_ref(v, reference).or_else(|| paired.and_then(|r| prs.for_ref(v, r))))
@@ -1257,9 +1269,10 @@ impl App {
                     clicked_row = Some((d, click_modifiers(ui, &resp)));
                 }
                 let commit_for_menu = commit.clone();
+                let selected_for_menu = if multi.contains(commit.sha.as_str()) { r.ui.multi.clone() } else { Vec::new() };
                 match stash_of.get(commit.sha.as_str()) {
                     Some(st) => ctxmenu::attach(&resp, later, || self.stash_menu(tab, st)),
-                    None => ctxmenu::attach(&resp, later, || self.commit_menu(tab, v, &commit_for_menu)),
+                    None => ctxmenu::attach(&resp, later, || self.commit_menu(tab, v, &commit_for_menu, &selected_for_menu)),
                 }
                 // Timeline line and label.
                 if d > 0 && (!cols.date || !q.is_empty())
@@ -1652,8 +1665,8 @@ impl App {
                         line(&pts, Stroke::new(2.0, lane_color(s.color as usize)), dashed_at(i, s.from, false));
                     }
                 }
-                // The graph slides under the next column when it is narrower than its lanes.
-                if lay.graph < lay.lanes_w {
+                // A single lane compresses into view. Extra lanes can still run under the next column.
+                if lay.lane_overflow {
                     let shadow = 16.0_f32.min(lay.graph / 2.0);
                     let steps = shadow.ceil() as usize;
                     for i in 0..steps {
@@ -2324,7 +2337,8 @@ mod tests {
         widths.insert("graph".into(), 34.0);
         let lay = layout(&Columns::default(), &widths, 6, 1000.0);
         assert_eq!(lay.graph, 34.0);
-        assert!(lay.graph < lay.lanes_w);
+        assert!(lay.lane_overflow);
+        assert!(!layout(&Columns::default(), &widths, 1, 1000.0).lane_overflow);
         assert!(lay.msg >= m::MESSAGE_ZONE_MIN_WIDTH as f32);
         widths.insert("graph".into(), 1.0);
         assert_eq!(layout(&Columns::default(), &widths, 6, 1000.0).graph, m::GRAPH_ZONE_MIN_WIDTH as f32);

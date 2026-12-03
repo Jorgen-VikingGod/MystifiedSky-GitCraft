@@ -171,6 +171,16 @@ fn write_todo(folder: &Path, items: &[TodoItem], skip_hooks: bool) -> Result<Pat
 /// Interactive cherry pick: replay the listed commits onto HEAD in order.
 pub fn interactive_cherry_pick(dir: &Path, items: &[TodoItem], skip_hooks: bool) -> git::GitOut {
     if items.iter().all(|item| item.action == Step::Drop) { return git::GitOut { ok: true, stdout: String::new(), stderr: String::new() }; }
+    let mut inspect = vec!["rev-list", "--no-walk=unsorted", "--parents", "--end-of-options"];
+    inspect.extend(items.iter().filter(|item| !matches!(item.action, Step::Drop | Step::Exec)).map(|item| item.sha.as_str()));
+    if inspect.len() > 4 {
+        inspect.push("--");
+        let commits = git::run(dir, &inspect);
+        if !commits.ok { return commits; }
+        if commits.stdout.lines().any(|line| line.split_whitespace().nth(2).is_some()) {
+            return git::GitOut::failed("The replay plan contains a merge commit. Cherry-pick it individually to choose a parent.");
+        }
+    }
     let head = git::run(dir, &["rev-parse", "--verify", "HEAD"]);
     if !head.ok { return head; }
     let head = head.stdout.trim();

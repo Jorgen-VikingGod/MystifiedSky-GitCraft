@@ -5,7 +5,7 @@
 use super::App;
 use super::dialogs::{Body, Dialog, fit_button_label};
 use super::icons::{self, Icon};
-use super::rebase::{base_for, head_line};
+use super::rebase::{adjacent_on_line, base_for, head_line};
 use super::theme::{ACCENT, p};
 use super::widgets::{self, Kind, REMOVED, Tip};
 use gitcraft_core::actions::Action;
@@ -570,7 +570,8 @@ impl App {
         off(sub(label, children), enabled)
     }
 
-    pub(crate) fn commit_menu(&self, tab: u64, repo: &RepoView, c: &Commit) -> Vec<Entry> {
+    /// `selected`: the commits selected together with this one (empty unless it is part of a multi-selection).
+    pub(crate) fn commit_menu(&self, tab: u64, repo: &RepoView, c: &Commit, selected: &[String]) -> Vec<Entry> {
         let head = repo.data.head_branch.clone().unwrap_or_else(|| "HEAD".into());
         let is_head = c.sha == repo.data.head_sha;
         let line = head_line(repo);
@@ -600,6 +601,14 @@ impl App {
             _ => {}
         }
         let mut items = Vec::new();
+        if selected.len() > 1 && selected.contains(&c.sha) {
+            let shas = selected.to_vec();
+            let enabled = repo.data.head_branch.is_some() && adjacent_on_line(&line, &shas);
+            let cherries = shas.clone();
+            items.push(off(item(format!("Squash {} commits", shas.len()), move |app| app.squash_selected(tab, shas)), enabled));
+            items.push(item(format!("Cherry pick {} commits", cherries.len()), move |app| app.open_cherry_pick(tab, &cherries)));
+            items.push(Entry::Separator);
+        }
         let checkout: Vec<Entry> = refs
             .iter()
             .map(|r| {
@@ -767,8 +776,14 @@ impl App {
                 items.push(item("Stage", move |app| app.act_quiet(tab, Action::Stage { paths: vec![f2] }, true)));
                 items.push(item("Stash file", act(tab, Action::StashFiles { paths: vec![f.clone()], message: String::new() })));
                 let f2 = f.clone();
+                let staged_rename = repo.data.status.staged.iter().any(|entry| entry.status == 'R' && entry.path == f2);
                 items.push(danger("Discard changes", move |app| {
-                    app.confirm_act(tab, "Discard changes?", &format!("Discard all changes to {f2}? You can undo this."), "Discard", Action::Discard { paths: vec![f2.clone()] })
+                    let prompt = if staged_rename {
+                        format!("Discard unstaged changes to {f2}? The rename will stay staged. You can undo this.")
+                    } else {
+                        format!("Discard all changes to {f2}? You can undo this.")
+                    };
+                    app.confirm_act(tab, "Discard changes?", &prompt, "Discard", Action::Discard { paths: vec![f2.clone()] })
                 }));
             }
             items.push(Entry::Separator);

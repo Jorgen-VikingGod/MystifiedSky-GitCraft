@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+export function isDependabot(pullRequest) {
+  return pullRequest.user?.login === "dependabot[bot]" && pullRequest.user?.type === "Bot";
+}
+
 function markdownHeading(line) {
   const marker = line.match(/^ {0,3}(#{1,6})[ \t]+/);
   if (marker) return { level: marker[1].length, text: line.slice(marker[0].length).trimEnd() };
@@ -57,11 +61,15 @@ export function disclosureError(body) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const pullRequest = JSON.parse(readFileSync(0, "utf8"));
-  const error = disclosureError(pullRequest.body);
-  if (error) {
-    console.error(error);
-    process.exitCode = 1;
+  if (isDependabot(pullRequest)) {
+    console.log("Dependabot pull requests are exempt from AI disclosure.");
   } else {
-    console.log("AI disclosure is complete.");
+    const error = disclosureError(pullRequest.body);
+    if (error) {
+      console.error(error);
+      process.exitCode = 1;
+    } else {
+      console.log("AI disclosure is complete.");
+    }
   }
 }

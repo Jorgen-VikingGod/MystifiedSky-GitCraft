@@ -337,6 +337,8 @@ impl App {
         let matches = |n: &str| f.is_empty() || n.to_lowercase().contains(&f);
         let open_id = ui.scope_id().with(("left_open", tab));
         let focus_id = ui.scope_id().with(("left_focus", tab));
+        let selection_id = ui.scope_id().with(("left_selection", tab));
+        let mut selected_row: Option<egui::Id> = ui.data(|data| data.get_temp(selection_id));
         let sections = self.visible_sidebar_sections(Some(tab), Some(r));
         let focus: Option<FocusSection> = ui.data(|d| d.get_temp(focus_id))
             .filter(|focus| sections.iter().any(|section| section.focus() == Some(*focus)));
@@ -397,7 +399,7 @@ impl App {
                             section_contents(ui, FocusSection::Local, focus, focus_height, |ui| {
                                 ui.push_id("local_branches", |ui| {
                                     tree.draw(ui, 1, !f.is_empty(), &mut |ui, depth, label, branch| {
-                                        self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
+                                        self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha, &mut selected_row);
                                     });
                                 });
                             });
@@ -441,7 +443,7 @@ impl App {
                                 let tree = BranchFolder::from_refs(refs.iter().map(|r| (r.name.strip_prefix(&prefix).unwrap_or(&r.name), *r)));
                                 ui.push_id(("remote_branches", rem), |ui| {
                                     tree.draw(ui, 2, !f.is_empty(), &mut |ui, depth, label, branch| {
-                                        self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha);
+                                        self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha, &mut selected_row);
                                     });
                                 });
                             });
@@ -462,13 +464,18 @@ impl App {
                                 let is_main = Some(&w.path) == main.as_ref();
                                 let label = if w.branch.is_empty() { w.path.clone() } else { w.branch.clone() };
                                 let note = if is_main { "main worktree".to_owned() } else { w.path.clone() };
-                                let rr = row(ui, 1, if is_main { Icon::Check } else { Icon::Folder }, &label, Some(&note), false, if is_main { Some(GOOD) } else { None }).tip(&w.path);
+                                let id = egui::Id::unique(("worktree", &w.path));
+                                let selected = selected_row == Some(id);
+                                let rr = selectable_row(ui, 1, if is_main { Icon::Check } else { Icon::Folder }, &label, Some(&note), false, is_main.then_some(GOOD), selected).tip(&w.path);
+                                if rr.clicked() {
+                                    selected_row = Some(id);
+                                }
                                 if rr.double_clicked() {
                                     let p2 = w.path.clone();
                                     later.push(Box::new(move |app| app.open_repo(&p2)));
                                 }
                                 let (wp, locked, wb) = (w.path.clone(), w.locked, w.branch.clone());
-                                ctxmenu::attach_row(ui, &rr, is_main, later, || {
+                                ctxmenu::attach_row(ui, &rr, is_main || selected, later, || {
                                     let p1 = wp.clone();
                                     let mut items = vec![item("Open worktree", move |app| app.open_repo(&p1))];
                                     if !is_main {
@@ -567,8 +574,11 @@ impl App {
                             }
                             if is_open("stashes", &open) {
                                 for st in &stashes {
-                                    let resp = row(ui, 1, Icon::Archive, st.display_message(), None, false, None).tip(&st.message);
+                                    let id = egui::Id::unique(("stash", &st.sha, st.index));
+                                    let selected = selected_row == Some(id);
+                                    let resp = selectable_row(ui, 1, Icon::Archive, st.display_message(), None, false, None, selected).tip(&st.message);
                                     if resp.clicked() {
+                                        selected_row = Some(id);
                                         select_sha = Some(st.sha.clone());
                                     }
                                     if resp.double_clicked() {
@@ -576,7 +586,7 @@ impl App {
                                         later.push(Box::new(move |app| app.act(tab, Action::StashApply { index: i, expected: Some(s), without_index: false })));
                                     }
                                     let st2 = (*st).clone();
-                                    ctxmenu::attach_row(ui, &resp, false, later, || self.stash_menu(tab, &st2));
+                                    ctxmenu::attach_row(ui, &resp, selected, later, || self.stash_menu(tab, &st2));
                                 }
                             }
                         }
@@ -687,14 +697,17 @@ impl App {
                             self.hide_all_menu(&resp.1, tab, v, &tag_full, "tags", later);
                             if is_open("tags", &open) {
                                 for t in &tags {
-                                    let resp = row(ui, 1, Icon::Tag, &t.name, None, false, None);
+                                    let id = egui::Id::unique(("ref", &t.full));
+                                    let selected = selected_row == Some(id);
+                                    let resp = selectable_row(ui, 1, Icon::Tag, &t.name, None, false, None, selected);
                                     // An annotated tag shows its message under the pointer.
                                     let resp = if resp.hovered() && let Some(note) = tag_annotation(ui.ctx(), &v.path, &t.full) { resp.on_hover_text(note) } else { resp };
                                     if resp.clicked() {
+                                        selected_row = Some(id);
                                         select_sha = Some(t.sha.clone());
                                     }
                                     let t2 = (*t).clone();
-                                    ctxmenu::attach_row(ui, &resp, false, later, || self.branch_menu(tab, v, &t2));
+                                    ctxmenu::attach_row(ui, &resp, selected, later, || self.branch_menu(tab, v, &t2));
                                 }
                             }
                         }
@@ -758,6 +771,9 @@ impl App {
         }
         ui.data_mut(|d| {
             d.insert_temp(open_id, open);
+            if let Some(row) = selected_row {
+                d.insert_temp(selection_id, row);
+            }
             if let Some(next) = next_focus {
                 d.insert_temp(focus_id, next);
             } else {
@@ -774,9 +790,11 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn branch_row(&self, ui: &mut Ui, tab: u64, v: &RepoView, r: &GitRef, indent: usize, label: &str, hidden: &[String], solo: &[String], head: Option<&str>, later: &mut Vec<Later>, select: &mut Option<String>) {
+    fn branch_row(&self, ui: &mut Ui, tab: u64, v: &RepoView, r: &GitRef, indent: usize, label: &str, hidden: &[String], solo: &[String], head: Option<&str>, later: &mut Vec<Later>, select: &mut Option<String>, selected_row: &mut Option<egui::Id>) {
         let c = p();
         let is_head = r.kind == RefKind::Local && Some(r.name.as_str()) == head;
+        let id = egui::Id::unique(("ref", &r.full));
+        let selected = *selected_row == Some(id);
         let is_hidden = hidden.contains(&r.full);
         let width = ui.available_width();
         // Branches drag onto each other, or onto branch labels in the graph, for the same actions as there (see
@@ -787,6 +805,8 @@ impl App {
         }
         if is_head {
             ui.painter().rect_filled(rect, CornerRadius::ZERO, GOOD.gamma_multiply(0.2));
+        } else if selected {
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, c.selrow);
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::ZERO, c.hoverrow);
         }
@@ -838,6 +858,7 @@ impl App {
             let full = r.full.clone();
             later.push(Box::new(move |app| app.toggle_ref_list(tab, "hidden", &full)));
         } else if resp.clicked() {
+            *selected_row = Some(id);
             *select = Some(r.sha.clone());
         }
         let resp = if r.upstream_gone {
@@ -856,7 +877,7 @@ impl App {
             later.push(Box::new(move |app| app.checkout_ref(tab, &target)));
         }
         let r2 = r.clone();
-        ctxmenu::attach_row(ui, &resp, is_head, later, || self.branch_menu(tab, v, &r2));
+        ctxmenu::attach_row(ui, &resp, is_head || selected, later, || self.branch_menu(tab, v, &r2));
     }
 
     fn hide_all_entries(&self, tab: u64, v: &RepoView, refs: &[GitRef], what: &str) -> Vec<Entry> {
@@ -1126,11 +1147,16 @@ fn section_inner(ui: &mut Ui, title: &str, icon: Icon, count: Option<usize>, ope
 
 /// A 24 px row in a section.
 fn row(ui: &mut Ui, indent: usize, icon: Icon, label: &str, note: Option<&str>, bold: bool, icon_color: Option<Color32>) -> egui::Response {
+    selectable_row(ui, indent, icon, label, note, bold, icon_color, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn selectable_row(ui: &mut Ui, indent: usize, icon: Icon, label: &str, note: Option<&str>, bold: bool, icon_color: Option<Color32>, selected: bool) -> egui::Response {
     let c = p();
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, c.hoverrow);
+    if selected || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, if selected { c.selrow } else { c.hoverrow });
     }
     let mut x = rect.left() + 12.0 + indent as f32 * 16.0;
     icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), icon, 13.0, icon_color.unwrap_or(c.fg.gamma_multiply(0.6)));

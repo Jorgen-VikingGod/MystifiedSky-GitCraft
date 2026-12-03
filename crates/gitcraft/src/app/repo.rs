@@ -461,6 +461,38 @@ impl Draft {
 
 #[cfg(test)]
 #[test]
+fn initial_history_seeks_checkout_within_one_extra_window() {
+    use gitcraft_core::{graph, session::HistoryCursor};
+    let mut tab = RepoTab::new("example");
+    tab.shown_query = Some(RefView::default());
+    let mut view = RepoView {
+        path: "example".into(),
+        name: "Example".into(),
+        data: git::RepoData { head_branch: Some("main".into()), head_sha: "checkout".into(), ..Default::default() },
+        graph: graph::layout(&[]),
+        undo: Default::default(),
+        history_cursor: Some(HistoryCursor {
+            revs: vec!["tip".into()], offset: 0,
+            layout: graph::LayoutCursor::new(None), filter: Default::default(),
+            stashes: Vec::new(), date_order: true, seen: Default::default(),
+        }),
+    };
+    let sample = Commit { sha: "tip".into(), parents: Vec::new(), author: String::new(), email: String::new(), time: 0, summary: String::new(), body: String::new() };
+    view.data.commits = vec![sample.clone(); 500];
+    tab.view = Some(view);
+    assert!(tab.wants_more(false, 500));
+    tab.index.insert("checkout".into(), 20);
+    assert!(!tab.wants_more(false, 500));
+    tab.index.clear();
+    tab.shown_query.as_mut().unwrap().solo.push("refs/heads/other".into());
+    assert!(!tab.wants_more(false, 500));
+    tab.shown_query.as_mut().unwrap().solo.clear();
+    tab.view.as_mut().unwrap().data.commits.resize(1_000, sample);
+    assert!(!tab.wants_more(false, 500));
+}
+
+#[cfg(test)]
+#[test]
 fn merge_parent_switch_preserves_the_open_file() {
     let target = DiffTarget {
         source: DiffSource::Commit("merge".into()),
@@ -523,6 +555,8 @@ pub struct RepoTab {
     pub running: Option<String>,
     /// A change the watcher saw while an action ran (true: a full read).
     action_change: Option<bool>,
+    /// Reveal the new HEAD from the full read that follows a successful checkout.
+    reveal_checkout: bool,
     /// Which toolbar buttons spin: "fetch", "pull", "push", "stash", "pop".
     pub spinning: Option<&'static str>,
     pub work: super::right::WorkUi,
@@ -580,6 +614,7 @@ impl RepoTab {
             queue: VecDeque::new(),
             running: None,
             action_change: None,
+            reveal_checkout: false,
             spinning: None,
             work: Default::default(),
             side: Default::default(),
@@ -603,12 +638,42 @@ impl RepoTab {
         true
     }
 
-    /// Whether more history is to be paged in: the initial amount (or all), and back to the depth
-    /// a commit selected before a full read was found at.
+    fn reveal_clean_checkout(&mut self) {
+        if self.again || self.running.is_some() || !std::mem::take(&mut self.reveal_checkout)
+            || self.ui.selection != Some(Selection::Wip)
+        {
+            return;
+        }
+        let Some(view) = &self.view else { return };
+        let data = &view.data;
+        if data.head_sha.is_empty() || data.state_note.is_some() || data.status.conflicted
+            || !data.status.staged.is_empty() || !data.status.unstaged.is_empty()
+        {
+            return;
+        }
+        let can_page = self.checkout_outside_loaded_history(view);
+        if can_page || self.index.contains_key(&data.head_sha) {
+            self.ui.select(Selection::Commit(data.head_sha.clone()));
+            self.ui.reveal_center = true;
+            self.ui.reveal_more = can_page;
+        }
+    }
+
+    pub(super) fn checkout_outside_loaded_history(&self, view: &RepoView) -> bool {
+        !view.data.head_sha.is_empty() && !self.index.contains_key(&view.data.head_sha)
+            && self.shown_query.as_ref().is_some_and(|query| {
+                !query.filter.is_active() && query.solo.is_empty()
+                    && view.data.head_branch.as_ref().is_none_or(|head| !query.hidden.contains(&format!("refs/heads/{head}")))
+            })
+    }
+
+    /// Load the requested history, restore prior selections, and spend at most one extra
+    /// initial-sized window looking for the checkout in the ordinary graph.
     fn wants_more(&self, show_all: bool, initial: usize) -> bool {
         let Some(v) = &self.view else { return false };
         let len = v.data.commits.len();
-        v.history_cursor.is_some() && (show_all || len < initial || self.restore.as_ref().is_some_and(|(_, depth)| len < *depth))
+        let seek_checkout = len < initial.saturating_mul(2) && self.checkout_outside_loaded_history(v);
+        v.history_cursor.is_some() && (show_all || len < initial || seek_checkout || self.restore.as_ref().is_some_and(|(_, depth)| len < *depth))
     }
 
     /// A selection being paged back to: kept once its commit is loaded, given up when the
@@ -930,7 +995,9 @@ impl App {
                         // The working folder may have changed: comparisons against it are read again.
                         r.range_files.retain(|(_, to), _| to != git::WORKDIR);
                         r.reindex();
-                        if let Some(Selection::Commit(sha)) = r.ui.selection.clone()
+                        r.reveal_clean_checkout();
+                        if !r.ui.reveal_more
+                            && let Some(Selection::Commit(sha)) = r.ui.selection.clone()
                             && !r.index.contains_key(&sha)
                             && !r.view.as_ref().is_some_and(|v| v.data.stashes.iter().any(|s| s.sha == sha))
                         {
@@ -940,7 +1007,10 @@ impl App {
                             r.settle_restore(false);
                         }
                     }
-                    Err(e) => r.error = Some(e),
+                    Err(e) => {
+                        r.reveal_checkout = false;
+                        r.error = Some(e);
+                    }
                 }
             }
             let again = r.again;
@@ -1343,6 +1413,13 @@ impl App {
         let Some(r) = self.repo_mut(tab) else { return };
         let full = r.action_change.take().unwrap_or(false);
         r.running = None;
+        if result.ok {
+            r.reveal_checkout = matches!(action,
+                Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::CheckoutPullRequest { .. });
+            if r.reveal_checkout {
+                r.ui.select(Selection::Wip);
+            }
+        }
         if result.ok && !super::guard::file_dirty(&r.diff_ui)
             && let Some(target) = r.ui.diff.as_mut()
         {

@@ -72,6 +72,14 @@ pub fn head_line(repo: &RepoView) -> Vec<String> {
 }
 
 /// What a rebase that rewrites `sha` and everything after it replays onto.
+/// True when there are at least two `shas`, all on the checked-out branch's first-parent `line`, with no other commit between them.
+pub fn adjacent_on_line(line: &[String], shas: &[String]) -> bool {
+    let mut at: Vec<usize> = shas.iter().filter_map(|s| line.iter().position(|l| l == s)).collect();
+    at.sort_unstable();
+    at.dedup();
+    shas.len() > 1 && at.len() == shas.len() && at.windows(2).all(|w| w[1] == w[0] + 1)
+}
+
 pub fn base_for(repo: &RepoView, sha: &str) -> String {
     repo.data.commits.iter().find(|c| c.sha == sha).and_then(|c| c.parents.first().cloned()).unwrap_or_else(|| "--root".into())
 }
@@ -169,14 +177,37 @@ impl App {
 
     /// The Interactive Cherry Pick panel for the picked commits.
     pub(crate) fn open_cherry_pick(&mut self, tab: u64, shas: &[String]) {
-        let Some(r) = self.repo_mut(tab) else { return };
-        let Some(v) = &r.view else { return };
-        let items: Vec<RebaseItem> = v.data.commits.iter().filter(|c| shas.contains(&c.sha)).map(to_item).collect();
-        let onto = v.data.head_branch.clone().unwrap_or_else(|| v.data.head_sha.chars().take(6).collect());
-        r.ui.rebase = Some(RebasePlan { expected: None, mode: PlanMode::Cherry, base: String::new(), onto, original: items.clone(), items, focus: 0, editing: None, skip_hooks: false });
-        r.ui.diff = None;
-        r.ui.history = None;
-        r.ui.conflict = None;
+        let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
+        let (merges, regular): (Vec<_>, Vec<_>) = v.data.commits.iter()
+            .filter(|commit| shas.contains(&commit.sha))
+            .partition(|commit| commit.parents.len() > 1);
+        if regular.len() + merges.len() != shas.len() {
+            self.toast(false, "Some selected commits are no longer in the graph. Select them again.");
+            return;
+        }
+        let head = &v.data.head_sha;
+        let onto = v.data.head_branch.clone().unwrap_or_else(|| head.chars().take(7).collect());
+        let expected = PlanState {
+            head: head.clone(),
+            branch: v.data.head_branch.as_ref().map(|name| format!("refs/heads/{name}")).unwrap_or_default(),
+            base: head.clone(),
+        };
+        let items: Vec<RebaseItem> = regular.into_iter().map(to_item).collect();
+        let count = items.len();
+        if count == 0 {
+            self.show_dialog(Dialog::info("No commits to review", "Cherry-pick a merge commit individually to choose the parent to compare it with."));
+            return;
+        }
+        let plan = RebasePlan { expected: Some(expected), mode: PlanMode::Cherry, base: String::new(), onto, original: items.clone(), items, focus: 0, editing: None, skip_hooks: false };
+        if merges.is_empty() {
+            self.plan_ready(tab, Ok(plan));
+        } else {
+            let names = merges.iter().take(4).map(|commit| format!("{}  {}", &commit.sha[..7], commit.summary)).collect::<Vec<_>>().join("\n");
+            let remaining = if merges.len() > 4 { format!("\nAnd {} more.", merges.len() - 4) } else { String::new() };
+            let prompt = format!("Merge commits need an individual cherry-pick to choose a parent. Review the other selected commits?\n\nExcluded from the plan\n{names}{remaining}");
+            let label = if count == 1 { "Review 1 Commit".into() } else { format!("Review {count} Commits") };
+            self.show_dialog(Dialog::confirm_with("Review selected commits", &prompt, &label, false, move |app, _| app.plan_ready(tab, Ok(plan))));
+        }
     }
 
     pub(crate) fn run_plan(&mut self, tab: u64) {
@@ -189,7 +220,7 @@ impl App {
                 Some(expected) => Action::InteractiveRebase { base: plan.base, items, expected, skip_hooks: plan.skip_hooks },
                 None => return,
             },
-            PlanMode::Cherry => Action::InteractiveCherryPick { items: items.into_iter().filter(|i| i.action != Step::Drop).collect(), skip_hooks: plan.skip_hooks },
+            PlanMode::Cherry => Action::InteractiveCherryPick { items, skip_hooks: plan.skip_hooks, expected: plan.expected },
         };
         self.act(tab, action);
     }
@@ -278,6 +309,28 @@ impl App {
         });
     }
 
+    /// Squash the selected commits into the oldest of them, keeping its place in the branch.
+    pub(crate) fn squash_selected(&mut self, tab: u64, shas: Vec<String>) {
+        let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
+        if !adjacent_on_line(&head_line(v), &shas) {
+            return self.toast(false, "Pick commits next to each other on the checked-out branch to squash them.");
+        }
+        let Some(old) = Self::oldest(v, &shas) else { return };
+        let base = base_for(v, &old);
+        self.quick(tab, base, Box::new(move |items| {
+            // Every selected commit must be in the plan, or the branch moved since the selection.
+            if shas.iter().any(|s| !items.iter().any(|i| i.sha == *s)) {
+                return None;
+            }
+            Some(items.into_iter().map(|mut i| {
+                if i.sha != old && shas.contains(&i.sha) {
+                    i.action = Step::Squash;
+                }
+                i
+            }).collect())
+        }));
+    }
+
     /// Squash the picked commits into the commit just below the oldest of them.
     pub(crate) fn squash_commits(&mut self, tab: u64, shas: Vec<String>) {
         let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) else { return };
@@ -326,6 +379,19 @@ mod tests {
 
     fn item(sha: &str, summary: &str) -> RebaseItem {
         RebaseItem { action: Step::Pick, command: String::new(), sha: sha.into(), author: String::new(), email: String::new(), summary: summary.into(), message: summary.into() }
+    }
+
+    #[test]
+    fn only_adjacent_commits_on_the_branch_can_be_squashed_together() {
+        let line: Vec<String> = ["d", "c", "b", "a"].map(String::from).to_vec();
+        let pick = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(adjacent_on_line(&line, &pick(&["c", "b"])));
+        assert!(adjacent_on_line(&line, &pick(&["b", "d", "c"])));
+        assert!(adjacent_on_line(&line, &pick(&["b", "a"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d", "b"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d", "x"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d", "d"])));
     }
 
     #[test]
@@ -613,6 +679,11 @@ impl App {
         ui.painter().galley(pos2(foot.left() + 12.0, foot.center().y - g.size().y / 2.0), g, c.fg3);
         if close {
             r.ui.rebase = None;
+        } else if cherry && let Some(item) = plan.items.get(plan.focus) {
+            let selection = super::repo::Selection::Commit(item.sha.clone());
+            if r.ui.selection() != selection || !r.ui.multi.is_empty() {
+                r.ui.select(selection);
+            }
         }
     }
 }
