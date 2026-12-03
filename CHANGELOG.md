@@ -203,7 +203,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
-- The graph loads one extra window of history when needed to find the checked-out commit. Older checkouts can be reached directly from the graph.
+- The graph loads one extra window of history when needed to find the checked-out commit. Older checkouts can be reached directly from the graph. ([#163](https://github.com/ThyMystifiedSky/GitCraft/pull/163))
 - Applying an individual stashed file leaves the restored change unstaged. If there are staged changes, GitCraft asks you to commit or unstage them first. ([#153](https://github.com/ThyMystifiedSky/GitCraft/pull/153))
 - Narrowing a single-lane graph keeps the lane visible without a dark overflow shadow. ([#159](https://github.com/ThyMystifiedSky/GitCraft/pull/159))
 - Build Linux AppImages with a launcher that all users can run. ([#148](https://github.com/ThyMystifiedSky/GitCraft/pull/148))
