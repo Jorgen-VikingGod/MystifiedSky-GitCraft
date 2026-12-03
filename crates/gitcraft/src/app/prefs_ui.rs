@@ -47,6 +47,7 @@ pub struct PrefsUi {
     pub lfs: Option<gitcraft_core::manage::LfsInfo>,
     pub sparse: Option<gitcraft_core::manage::SparseInfo>,
     pub submodules: Option<Vec<gitcraft_core::manage::Submodule>>,
+    credential_presence: Option<Loaded<gitcraft_core::credential_status::Presence>>,
     theme_preview: Option<super::theme::Theme>,
 }
 
@@ -645,6 +646,7 @@ impl App {
             });
             // Edits in the section left are saved, as a click elsewhere would save them.
             if pui.section != section_before {
+                pui.credential_presence = None;
                 self.save_pending(&mut pui);
             }
             let body = Rect::from_min_max(pos2(nav.right() + 1.0, area.top()), area.max);
@@ -996,15 +998,7 @@ impl App {
                         self.profile_preference_details(ui, "pullMode", pull_mode_label(&key));
                     });
                 });
-                row(ui, "Forget all Usernames and Passwords", "Asks Git Credential Manager to forget what it saved for the connected services.", None, None, false, |ui| {
-                    if pbutton(ui, "Forget All", Kind::Default, true) {
-                        let i: Value = self.settings.get("integrations").unwrap_or_default();
-                        let hosts: Vec<String> = ["github.com", "gitlab.com", "bitbucket.org", "dev.azure.com"].iter().map(|s| s.to_string()).chain(["githubEnterpriseHost", "gitlabHost", "bitbucketServerHost", "forgejoHost", "giteaHost"].iter().filter_map(|k| i.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))).collect();
-                        self.prefs_task("forget", move || Ok(gitcraft_core::prefs::forget_credentials(&hosts)), |app, n| {
-                            app.toast(true, if n > 0 { format!("Forgot saved credentials for {n} host{}", if n == 1 { "" } else { "s" }) } else { "GitCraft has no stored user/pass credentials to remove".into() })
-                        });
-                    }
-                });
+                self.credential_cleanup(ui, pui);
                 row(ui, "Usage data and bug reports", "GitCraft doesn't send usage data or bug reports anywhere.", None, None, false, |ui| {
                     ui.label(egui::RichText::new("Nothing is sent").size(12.5).color(c.fg3));
                 });
@@ -1290,6 +1284,53 @@ impl App {
                 });
             }
         }
+    }
+
+    fn credential_cleanup(&mut self, ui: &mut Ui, prefs: &mut PrefsUi) {
+        use gitcraft_core::credential_status::{self, Presence};
+
+        let hosts = |settings: &crate::settings::Store| {
+            let integrations: Value = settings.get("integrations").unwrap_or_default();
+            ["github.com", "gitlab.com", "bitbucket.org", "dev.azure.com"].into_iter().map(str::to_owned)
+                .chain(["githubEnterpriseHost", "gitlabHost", "bitbucketServerHost", "forgejoHost", "giteaHost"].iter()
+                    .filter_map(|key| integrations.get(*key).and_then(Value::as_str))
+                    .filter(|host| !host.is_empty()).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        if prefs.credential_presence.is_none() {
+            let requested_hosts = hosts(&self.settings);
+            prefs.credential_presence = Some(Loaded::Loading);
+            self.spawn(move || {
+                let presence = credential_status::for_hosts(&requested_hosts);
+                super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if let Some(prefs) = app.prefs.as_mut() {
+                        prefs.credential_presence = Some(Loaded::Ready(presence));
+                    }
+                }))
+            });
+        }
+        let busy = self.prefs_data.busy.iter().any(|job| job == "forget");
+        let (enabled, help) = match prefs.credential_presence.as_ref() {
+            Some(Loaded::Ready(Presence::Present)) => (true, "Asks the configured Git credential helper to forget saved HTTPS credentials for the services listed in Integrations."),
+            Some(Loaded::Ready(Presence::Empty)) => (false, "There are no saved HTTPS credentials to remove for these services."),
+            Some(Loaded::Ready(Presence::Unknown) | Loaded::Failed(_)) => (true, "GitCraft couldn't check your configured credential store. You can still ask Git to forget credentials for these services."),
+            _ => (false, "Checking for saved HTTPS credentials?"),
+        };
+        row(ui, "Forget all Usernames and Passwords", help, None, None, false, |ui| {
+            if pbutton(ui, if busy { "Forgetting?" } else { "Forget All" }, Kind::Default, enabled && !busy) {
+                let hosts = hosts(&self.settings);
+                self.prefs_task("forget", move || Ok(gitcraft_core::prefs::forget_credentials(&hosts)), |app, processed| {
+                    if let Some(prefs) = app.prefs.as_mut() {
+                        prefs.credential_presence = None;
+                    }
+                    if processed == 0 {
+                        app.toast(false, "Git could not process the credential removal request.");
+                    } else {
+                        app.toast(true, format!("Asked Git to forget credentials for {processed} host{}.", if processed == 1 { "" } else { "s" }));
+                    }
+                });
+            }
+        });
     }
 
     fn profiles_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {
