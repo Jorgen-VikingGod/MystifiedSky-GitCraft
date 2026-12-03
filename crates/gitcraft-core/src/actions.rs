@@ -2055,16 +2055,16 @@ impl Engine {
             }
             Action::StashTakeFile { index, path, .. } => {
                 // Tracked files are in the stash commit; new files are in its third parent.
-                let status = git::run(dir, &["status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--", &path]);
+                let status = git::run(dir, &["--literal-pathspecs", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--", &path]);
                 if !status.ok { return done(status, ""); }
                 if !status.stdout.is_empty() {
                     return ActionResult { ok: false, message: format!("Stash or commit the current changes to {path} before applying its stashed version.") };
                 }
                 let stash = format!("stash@{{{index}}}");
-                let mut o = self.git(dir, &["checkout", &stash, "--", &path]);
+                let mut o = self.git(dir, &["restore", "--source", &stash, "--worktree", "--overlay", "--", &path]);
                 if !o.ok {
                     let untracked = format!("{stash}^3");
-                    let o2 = self.git(dir, &["checkout", &untracked, "--", &path]);
+                    let o2 = self.git(dir, &["restore", "--source", &untracked, "--worktree", "--overlay", "--", &path]);
                     if o2.ok {
                         o = o2;
                     }
@@ -3915,7 +3915,17 @@ mod tests {
         // Take a.txt back out of the stash without applying the rest.
         assert!(e.perform(&repo, Action::StashTakeFile { index: 0, path: "a.txt".into(), expected: None }).ok);
         assert!(rd(d.join("a.txt")).ends_with("ten\n"));
+        assert_eq!(git::run(&d, &["status", "--porcelain=v1", "--", "a.txt"]).stdout.trim_end(), " M a.txt");
+        assert_eq!(git::run(&d, &["stash", "list"]).stdout.lines().count(), 1);
         commit("two changes");
+
+        fs::write(d.join("new.txt"), "new file\n").unwrap();
+        assert!(e.perform(&repo, Action::Stash { message: "new file".into() }).ok);
+        let result = e.perform(&repo, Action::StashTakeFile { index: 0, path: "new.txt".into(), expected: None });
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(rd(d.join("new.txt")), "new file\n");
+        assert_eq!(git::run(&d, &["status", "--porcelain=v1", "--", "new.txt"]).stdout.trim_end(), "?? new.txt");
+        fs::remove_file(d.join("new.txt")).unwrap();
 
         // Revert the first hunk of a commit with two hunks, keeping the second.
         fs::write(d.join("a.txt"), "one\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n").unwrap();
