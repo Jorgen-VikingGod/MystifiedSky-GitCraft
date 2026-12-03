@@ -2376,17 +2376,11 @@ impl Engine {
                     done(self.git(dir, &["branch", &format!("--set-upstream-to={up}"), &branch]), &format!("{branch} now tracks {up}"))
                 }
             }
-            Action::StashRename { index, message, .. } => {
-                // git has no rename: drop the entry and store the same stash commit with the new message.
-                let sha = self.rev(dir, &format!("stash@{{{index}}}"));
-                if sha.is_empty() {
-                    return ActionResult { ok: false, message: "That stash no longer exists".into() };
+            Action::StashRename { index, message, expected } => {
+                match crate::stash_log::rename_stash(dir, index, expected.as_deref(), &message) {
+                    Ok(()) => ActionResult { ok: true, message: "Stash message updated".into() },
+                    Err(message) => ActionResult { ok: false, message },
                 }
-                let o = self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]);
-                if !o.ok {
-                    return done(o, "");
-                }
-                done(self.git(dir, &["stash", "store", "-m", message.trim(), &sha]), "Stash message updated")
             }
             Action::AddRemote { name, url } => done(self.git(dir, &["remote", "add", name.trim(), url.trim()]), "Remote added"),
             Action::Patch { file, untracked, op, hunk, lines, expected } => {
