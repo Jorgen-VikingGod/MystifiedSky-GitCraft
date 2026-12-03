@@ -774,8 +774,14 @@ impl App {
                 items.push(item("Stage", move |app| app.act_quiet(tab, Action::Stage { paths: vec![f2] }, true)));
                 items.push(item("Stash file", act(tab, Action::StashFiles { paths: vec![f.clone()], message: String::new() })));
                 let f2 = f.clone();
+                let staged_rename = repo.data.status.staged.iter().any(|entry| entry.status == 'R' && entry.path == f2);
                 items.push(danger("Discard changes", move |app| {
-                    app.confirm_act(tab, "Discard changes?", &format!("Discard all changes to {f2}? You can undo this."), "Discard", Action::Discard { paths: vec![f2.clone()] })
+                    let prompt = if staged_rename {
+                        format!("Discard unstaged changes to {f2}? The rename will stay staged. You can undo this.")
+                    } else {
+                        format!("Discard all changes to {f2}? You can undo this.")
+                    };
+                    app.confirm_act(tab, "Discard changes?", &prompt, "Discard", Action::Discard { paths: vec![f2.clone()] })
                 }));
             }
             items.push(Entry::Separator);
