@@ -5,7 +5,7 @@
 use super::App;
 use super::dialogs::{Body, Dialog, fit_button_label};
 use super::icons::{self, Icon};
-use super::rebase::{base_for, head_line};
+use super::rebase::{adjacent_on_line, base_for, head_line};
 use super::theme::{ACCENT, p};
 use super::widgets::{self, Kind, REMOVED, Tip};
 use gitcraft_core::actions::Action;
@@ -570,7 +570,8 @@ impl App {
         off(sub(label, children), enabled)
     }
 
-    pub(crate) fn commit_menu(&self, tab: u64, repo: &RepoView, c: &Commit) -> Vec<Entry> {
+    /// `selected`: the commits selected together with this one (empty unless it is part of a multi-selection).
+    pub(crate) fn commit_menu(&self, tab: u64, repo: &RepoView, c: &Commit, selected: &[String]) -> Vec<Entry> {
         let head = repo.data.head_branch.clone().unwrap_or_else(|| "HEAD".into());
         let is_head = c.sha == repo.data.head_sha;
         let line = head_line(repo);
@@ -600,6 +601,12 @@ impl App {
             _ => {}
         }
         let mut items = Vec::new();
+        if selected.len() > 1 && selected.contains(&c.sha) {
+            let shas = selected.to_vec();
+            let enabled = repo.data.head_branch.is_some() && adjacent_on_line(&line, &shas);
+            items.push(off(item(format!("Squash {} commits", shas.len()), move |app| app.squash_selected(tab, shas)), enabled));
+            items.push(Entry::Separator);
+        }
         let checkout: Vec<Entry> = refs
             .iter()
             .map(|r| {

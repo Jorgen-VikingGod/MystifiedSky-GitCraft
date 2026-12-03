@@ -1257,9 +1257,10 @@ impl App {
                     clicked_row = Some((d, click_modifiers(ui, &resp)));
                 }
                 let commit_for_menu = commit.clone();
+                let selected_for_menu = if multi.contains(commit.sha.as_str()) { r.ui.multi.clone() } else { Vec::new() };
                 match stash_of.get(commit.sha.as_str()) {
                     Some(st) => ctxmenu::attach(&resp, later, || self.stash_menu(tab, st)),
-                    None => ctxmenu::attach(&resp, later, || self.commit_menu(tab, v, &commit_for_menu)),
+                    None => ctxmenu::attach(&resp, later, || self.commit_menu(tab, v, &commit_for_menu, &selected_for_menu)),
                 }
                 // Timeline line and label.
                 if d > 0 && (!cols.date || !q.is_empty())
