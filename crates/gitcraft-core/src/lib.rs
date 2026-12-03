@@ -26,6 +26,7 @@ pub mod metrics;
 pub mod operation;
 pub mod pagination;
 pub mod prefs;
+pub mod credential_status;
 pub mod process_tree;
 pub mod publishing;
 pub mod read_jobs;
