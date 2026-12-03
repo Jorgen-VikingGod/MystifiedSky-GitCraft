@@ -205,6 +205,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Build the two halves of the universal macOS installer on separate Apple Silicon and Intel runner pools, so both builds no longer compete for the same Apple Silicon runner capacity. ([#168](https://github.com/ThyMystifiedSky/GitCraft/pull/168))
+
 - Discarding an unstaged edit preserves a staged rename and keeps an Undo backup. Stashing the file saves both sides of the rename before removing them from the working tree. ([#161](https://github.com/ThyMystifiedSky/GitCraft/pull/161))
 - Applying an individual stashed file leaves the restored change unstaged. If there are staged changes, GitCraft asks you to commit or unstage them first. ([#153](https://github.com/ThyMystifiedSky/GitCraft/pull/153))
 - Editing a stash message keeps it in its original position in repositories with file-backed refs. ([#162](https://github.com/ThyMystifiedSky/GitCraft/pull/162))
