@@ -322,6 +322,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Blame falls back to an ordinary blame when the repository's ignored-revisions list contains an invalid entry.
 - Keep executable permissions when staging or committing in repositories stored inside WSL.
 - Open a drive root from the Explorer "Open in GitCraft" menu.
+- Unstaging a rename clears both paths from staging and keeps the renamed file in the working tree. ([#154](https://github.com/ThyMystifiedSky/GitCraft/pull/154))
 
 ### Security
 

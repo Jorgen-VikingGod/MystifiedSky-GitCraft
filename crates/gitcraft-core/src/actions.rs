@@ -1173,8 +1173,19 @@ impl Engine {
             }
             Action::Unstage { paths } => {
                 let has_head = !self.rev(dir, "HEAD").is_empty();
+                let status = match git::try_status(dir) {
+                    Ok(status) => status,
+                    Err(error) => return done(git::GitOut::failed(&error), ""),
+                };
                 let mut a: Vec<&str> = if has_head { vec!["reset", "-q", "HEAD", "--"] } else { vec!["rm", "--cached", "-f", "-q", "--"] };
-                a.extend(paths.iter().map(|s| s.as_str()));
+                a.extend(paths.iter().map(String::as_str));
+                a.extend(status.staged.iter().filter_map(|change| {
+                    if change.status == 'R' && paths.contains(&change.path) {
+                        change.original_path.as_deref()
+                    } else {
+                        None
+                    }
+                }));
                 done(self.git(dir, &a), "Unstaged")
             }
             Action::StageAll => done(self.git(dir, &["add", "-A"]), "Staged all changes"),
@@ -3915,6 +3926,31 @@ mod tests {
         let _ = fs::remove_dir_all(&bare);
     }
 
+
+    #[test]
+    fn unstaging_a_rename_resets_both_paths_and_keeps_other_files_staged() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let run = |args: &[&str]| {
+            let result = git::run(dir, args);
+            assert!(result.ok, "{args:?}: {}", result.message());
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "GitCraft Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        fs::write(dir.join("old.txt"), "renamed content").unwrap();
+        run(&["add", "old.txt"]);
+        run(&["commit", "-m", "base"]);
+        run(&["mv", "old.txt", "new.txt"]);
+        fs::write(dir.join("other.txt"), "unrelated").unwrap();
+        run(&["add", "other.txt"]);
+
+        let result = Engine::default().perform(dir.to_str().unwrap(), Action::Unstage { paths: vec!["new.txt".into()] });
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(git::run(dir, &["diff", "--cached", "--name-only"]).stdout.trim(), "other.txt");
+        assert!(!dir.join("old.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "renamed content");
+    }
 
     #[test]
     fn activity_records_elapsed_time_for_success_and_failure() {
