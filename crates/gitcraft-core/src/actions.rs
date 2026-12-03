@@ -684,16 +684,18 @@ impl Engine {
             literal = std::iter::once("--literal-pathspecs").chain(args.iter().copied()).collect::<Vec<_>>();
             literal.as_slice()
         } else { args };
+        let started = std::time::Instant::now();
         let o = git::run(dir, args);
-        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
+        self.record_timed(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o, started);
         o
     }
 
     /// Run a long git command as a cancellable job ("<repo>|<kind>"), logged like any other.
     pub fn job(&self, repo: &str, kind: &str, dir: &Path, args: &[&str]) -> git::GitOut {
+        let started = std::time::Instant::now();
         let o = self.jobs.run(&format!("{repo}|{kind}"), dir, args);
         let o = if !o.ok && o.stderr.trim().is_empty() { git::GitOut { ok: false, stdout: o.stdout, stderr: "Cancelled".into() } } else { o };
-        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
+        self.record_timed(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o, started);
         o
     }
 
@@ -712,7 +714,17 @@ impl Engine {
     }
 
     fn record(&self, dir: Option<&Path>, operation: &'static str, command: &str, o: &git::GitOut) {
+        self.record_entry(dir, operation, command, o, None);
+    }
+
+    fn record_timed(&self, dir: Option<&Path>, operation: &'static str, command: &str, output: &git::GitOut, started: std::time::Instant) {
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.record_entry(dir, operation, command, output, Some(duration_ms));
+    }
+
+    fn record_entry(&self, dir: Option<&Path>, operation: &'static str, command: &str, o: &git::GitOut, duration_ms: Option<u64>) {
         self.append_log(LogEntry {
+            duration_ms,
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
             command: command.to_owned(), ok: o.ok, output: log_output(o), pull: None,
             repository: dir.map(|path| path.to_string_lossy().into_owned()), operation,
@@ -1486,8 +1498,9 @@ impl Engine {
                     let refspec=format!("{}:{}",review.head,review.remote_ref);
                     // Push the reviewed object and URL even if an external process changes HEAD/config
                     // after validation. An explicit remote lease also protects the final network race.
+                    let started = std::time::Instant::now();
                     let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                    self.record(Some(dir), "Push", &format!("git push --force-with-lease {} {}",review.remote,review.remote_ref), &out);
+                    self.record_timed(Some(dir), "Push", &format!("git push --force-with-lease {} {}",review.remote,review.remote_ref), &out, started);
                     return done(out,"Pushed the reviewed commit");
                 }
                 let branch = git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim().strip_prefix("refs/heads/").unwrap_or_default().to_string();
@@ -1515,8 +1528,9 @@ impl Engine {
                 if current != review {return done(git::GitOut::failed("The branch, commit, push destination or remote tip changed after confirmation. Review the push again."), "");}
                 let guard=format!("--force-with-lease={}:{}",review.remote_ref,review.remote_oid);
                 let refspec=format!("{}:{}",review.head,review.remote_ref);
+                let started = std::time::Instant::now();
                 let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                self.record(Some(dir), "Push", &format!("git push --force-with-lease {} {}:{}",review.remote,review.branch,review.remote_ref), &out);
+                self.record_timed(Some(dir), "Push", &format!("git push --force-with-lease {} {}:{}",review.remote,review.branch,review.remote_ref), &out, started);
                 let name=review.branch.strip_prefix("refs/heads/").unwrap_or(&review.branch);
                 return done(out,&format!("Force pushed {name}"));
             }
@@ -2124,21 +2138,23 @@ impl Engine {
             Action::LfsUntrack { pattern } => done(self.git(dir, &["lfs", "untrack", pattern.trim()]), &format!("LFS no longer tracks {}", pattern.trim())),
             Action::LfsPull => done(self.git(dir, &["lfs", "pull"]), "LFS files downloaded"),
             Action::LfsFetchObject { file, revision, oid } => {
+                let started = std::time::Instant::now();
                 let result = crate::lfs_preview::fetch(dir, &revision, &file, &oid);
                 let output = match result {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record(Some(dir), "Git LFS", "Download LFS object", &output);
+                self.record_timed(Some(dir), "Git LFS", "Download LFS object", &output, started);
                 done(output, "LFS object downloaded to the local cache")
             }
             Action::LfsCheckoutObject { file, oid } => {
+                let started = std::time::Instant::now();
                 let result = crate::lfs_preview::checkout(dir, &file, &oid);
                 let output = match result {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record(Some(dir), "Git LFS", "Restore LFS file", &output);
+                self.record_timed(Some(dir), "Git LFS", "Restore LFS file", &output, started);
                 done(output, "Restored the LFS working file")
             }
             Action::LfsPrune { preview } => {
@@ -2216,8 +2232,9 @@ impl Engine {
                     return done(git::GitOut::failed("The branch, tip, or base changed after this plan was prepared. Reopen the planner and review the current history."), "");
                 }
                 let before = self.rev(dir, "HEAD");
+                let started = std::time::Instant::now();
                 let o = crate::rewrite::interactive_rebase(dir, &expected.base, &items, skip_hooks);
-                self.record(Some(dir), "Rebase", &format!("git rebase -i {base} ({} steps)", items.len()), &o);
+                self.record_timed(Some(dir), "Rebase", &format!("git rebase -i {base} ({} steps)", items.len()), &o, started);
                 if o.ok && crate::rewrite::edit_stop(dir) {
                     ActionResult { ok: true, message: "Rebase paused. Amend or split the commit, then choose Continue Rebase.".into() }
                 } else if o.ok {
@@ -2449,9 +2466,10 @@ impl Engine {
         if prune { args.push("--prune"); }
         let mut command = git::git_command(dir, &args);
         command.env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
+        let started = std::time::Instant::now();
         let output = crate::read_jobs::run_bounded(command, None, std::time::Duration::from_secs(30),
             "Auto-fetch timed out. Fetch manually to retry.");
-        self.record(Some(dir), "Fetch", &format!("git {}", args.join(" ")), &output);
+        self.record_timed(Some(dir), "Fetch", &format!("git {}", args.join(" ")), &output, started);
         // With multiple remotes, a fetch can update refs even if another remote failed.
         let after = read_refs();
         let refs_changed = !before.ok || !after.ok || before.stdout != after.stdout;
@@ -2603,6 +2621,7 @@ impl Engine {
         }
         self.append_log(LogEntry {
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            duration_ms: None,
             command: format!("Pull · {}", link.branch),
             ok: out.ok && !link.conflicted,
             output: steps.join("\n"),
@@ -3931,6 +3950,19 @@ mod tests {
         assert_eq!(git::run(dir, &["diff", "--cached", "--name-only"]).stdout.trim(), "other.txt");
         assert!(!dir.join("old.txt").exists());
         assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "renamed content");
+    }
+
+    #[test]
+    fn activity_records_elapsed_time_for_success_and_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::default();
+        assert!(engine.git(dir.path(), &["init"]).ok);
+        assert!(!engine.job("activity-test", "failed", dir.path(), &["rev-parse", "--verify", "missing"]).ok);
+        let log = engine.log.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert!(log[0].ok);
+        assert!(!log[1].ok);
+        assert!(log.iter().all(|entry| entry.duration_ms.is_some()));
     }
 
     #[test]
