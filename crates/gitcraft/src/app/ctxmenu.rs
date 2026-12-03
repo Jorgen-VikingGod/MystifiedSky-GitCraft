@@ -604,7 +604,9 @@ impl App {
         if selected.len() > 1 && selected.contains(&c.sha) {
             let shas = selected.to_vec();
             let enabled = repo.data.head_branch.is_some() && adjacent_on_line(&line, &shas);
+            let cherries = shas.clone();
             items.push(off(item(format!("Squash {} commits", shas.len()), move |app| app.squash_selected(tab, shas)), enabled));
+            items.push(item(format!("Cherry pick {} commits", cherries.len()), move |app| app.open_cherry_pick(tab, &cherries)));
             items.push(Entry::Separator);
         }
         let checkout: Vec<Entry> = refs
