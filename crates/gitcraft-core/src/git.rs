@@ -259,6 +259,7 @@ fn bisect_recognizes_completion_in_old_and_new_git_logs() {
 #[derive(Clone, Debug, Serialize)]
 pub struct LogEntry {
     pub time: String,
+    pub duration_ms: Option<u64>,
     pub command: String,
     pub ok: bool,
     pub output: String,
