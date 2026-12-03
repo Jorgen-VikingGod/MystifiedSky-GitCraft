@@ -208,6 +208,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Narrowing a single-lane graph keeps the lane visible without a dark overflow shadow. ([#159](https://github.com/ThyMystifiedSky/GitCraft/pull/159))
 - Build Linux AppImages with a launcher that all users can run. ([#148](https://github.com/ThyMystifiedSky/GitCraft/pull/148))
 - On Windows laptops with two GPUs, the window no longer flickers while it repaints on a monitor wired to the discrete GPU. GitCraft now draws on the GPU of the display it opens on, and keeps using the power-saving GPU on the laptop's own screen. ([#146](https://github.com/MystifiedSky/GitCraft/pull/146))
+- Checking out a branch in a clean working tree scrolls the graph to its tip and highlights the commit, even if older history needs to load.
 - Verify workspace repository remotes before bulk Fetch or Pull, and leave HTTP credentials out of workspace exports. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - The hosted repository picker keeps its Add button visible with long repository lists, shows the last list at once while refreshing it, and checks saved accounts without an extra sign-in request. ([#138](https://github.com/MystifiedSky/GitCraft/pull/138))
 - Branches with an open Bitbucket Cloud pull request show the graph's pull request mark and their menu's pull request items. Bitbucket lists the source repository without clone links and abbreviates the source commit. ([#139](https://github.com/MystifiedSky/GitCraft/pull/139))
