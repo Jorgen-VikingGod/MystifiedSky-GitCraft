@@ -2054,6 +2054,11 @@ impl Engine {
                 done(self.git(dir, &args), &format!("Stashed {n} file{}", if n == 1 { "" } else { "s" }))
             }
             Action::StashTakeFile { index, path, .. } => {
+                let staged = git::run(dir, &["diff", "--cached", "--name-only", "--no-ext-diff", "-z"]);
+                if !staged.ok { return done(staged, ""); }
+                if !staged.stdout.is_empty() {
+                    return done(git::GitOut::failed("Commit or unstage your staged changes before applying a stashed file."), "");
+                }
                 // Tracked files are in the stash commit; new files are in its third parent.
                 let status = git::run(dir, &["--literal-pathspecs", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--", &path]);
                 if !status.ok { return done(status, ""); }
@@ -3912,8 +3917,21 @@ mod tests {
         // A file without changes stops the stash, like libgit2.
         let r = e.perform(&repo, Action::StashFiles { paths: vec!["a.txt".into()], message: String::new() });
         assert!(!r.ok && r.message.contains("does not have any changes to stash"), "{}", r.message);
-        // Take a.txt back out of the stash without applying the rest.
-        assert!(e.perform(&repo, Action::StashTakeFile { index: 0, path: "a.txt".into(), expected: None }).ok);
+        let take = || e.perform(&repo, Action::StashTakeFile { index: 0, path: "a.txt".into(), expected: None });
+        // The index may hold a different version of this file or unrelated staged work.
+        for file in ["a.txt", "b.txt"] {
+            let previous = rd(d.join(file));
+            fs::write(d.join(file), "staged content\n").unwrap();
+            assert!(git::run(&d, &["add", "--", file]).ok);
+            let result = take();
+            assert!(!result.ok && result.message.contains("staged changes"), "{}", result.message);
+            assert_eq!(rd(d.join(file)), "staged content\n");
+            assert_eq!(git::run(&d, &["show", &format!(":{file}")]).stdout.trim_end(), "staged content");
+            assert!(git::run(&d, &["reset", "-q", "HEAD", "--", file]).ok);
+            fs::write(d.join(file), previous).unwrap();
+        }
+        // Take a.txt back without applying the rest, after clearing the index.
+        assert!(take().ok);
         assert!(rd(d.join("a.txt")).ends_with("ten\n"));
         assert_eq!(git::run(&d, &["status", "--porcelain=v1", "--", "a.txt"]).stdout.trim_end(), " M a.txt");
         assert_eq!(git::run(&d, &["stash", "list"]).stdout.lines().count(), 1);
