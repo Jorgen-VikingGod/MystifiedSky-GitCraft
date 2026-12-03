@@ -38,6 +38,8 @@ pub struct PrefsUi {
     /// Preferences close, as they would be when the field loses focus.
     pub pending: HashMap<String, (Target, Pending)>,
     pub versions: Option<Loaded<gitcraft_core::prefs::Versions>>,
+    #[cfg(windows)]
+    git_installations: Option<Loaded<Vec<String>>>,
     pub service: String,
     pub models: Option<(String, Loaded<Vec<gitcraft_core::ai_models::Model>>)>,
     pub test: Option<(String, bool, String)>,
@@ -78,7 +80,7 @@ struct PrefSection {
 }
 
 const GENERAL_SECTIONS: [PrefSection; 14] = [
-    PrefSection { id: "general", label: "General", icon: Icon::Cog, tasks: "Auto-fetch interval, prune deleted branches, default clone folder and branch, submodules, long paths and line-ending defaults, updates, language, dates" },
+    PrefSection { id: "general", label: "General", icon: Icon::Cog, tasks: "Auto-fetch interval, prune deleted branches, default clone folder and branch, submodules, Git executable, long paths and line-ending defaults, updates, language, dates" },
     PrefSection { id: "profiles", label: "Profiles", icon: Icon::Users, tasks: "Profile preferences, Git author name and email, global .gitconfig sync, accounts" },
     PrefSection { id: "ssh", label: "SSH", icon: Icon::ShieldCheck, tasks: "SSH agent, SSH keys, authentication, private and public keys" },
     PrefSection { id: "integrations", label: "Integrations", icon: Icon::Plug, tasks: "Connect a hosting account, GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo, Codeberg, Jira, Trello" },
@@ -953,6 +955,35 @@ impl App {
         }
     }
 
+    #[cfg(windows)]
+    fn git_installation_picker(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {
+        if pui.git_installations.is_none() {
+            pui.git_installations = Some(Loaded::Loading);
+            self.spawn(|| {
+                let installations = gitcraft_core::prefs::windows_git_installations();
+                super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if let Some(prefs) = app.prefs.as_mut() {
+                        prefs.git_installations = Some(Loaded::Ready(installations));
+                    }
+                }))
+            });
+        }
+
+        let mut options = vec![("", "Use Git on PATH")];
+        if let Some(Loaded::Ready(installations)) = &pui.git_installations {
+            options.extend(installations.iter().map(|path| (path.as_str(), path.as_str())));
+        }
+        row(ui, "Git Executable", "Choose an installed Git or browse to git.exe. For shell-based hooks, choose the full Git for Windows installation that supplies sh.exe.", None, None, false, |ui| {
+            let target = Target::Setting("gitPath".into());
+            let dropdown_w = (ui.available_width() - 100.0).max(60.0);
+            ui.allocate_ui(vec2(dropdown_w, 28.0), |ui| self.select(ui, target.clone(), &options));
+            if widgets::button(ui, Kind::Default, Some(Icon::FolderOpen), "Browse", 28.0, true).clicked() {
+                let dialog = craft_dialogs::FileDialog::open().title("Git executable").filter("Executable", &["exe"]);
+                self.pickers.ask(dialog, super::dialogs::Pick::Pref(target));
+            }
+        });
+    }
+
     fn general_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi, section: &str) {
         let s = |k: &str| Target::Setting(k.into());
         let c = p();
@@ -972,6 +1003,8 @@ impl App {
                 let bad = b.chars().any(|ch| ch.is_whitespace() || "~^:?*[\\".contains(ch)).then_some("That isn't a valid branch name.");
                 row(ui, "Default Branch Name", "Sets the default branch name when initializing new repositories.", None, bad, false, |ui| self.text(ui, pui, s("defaultBranch"), "main", false));
                 row(ui, "Delete \".orig\" files after merging", "", None, None, false, |ui| self.toggle(ui, s("deleteOrigAfterMerge"), true));
+                #[cfg(windows)]
+                self.git_installation_picker(ui, pui);
                 row(ui, "Git Config Default: core.autocrlf", "Sets core.autocrlf in your global Git Config.", None, None, false, |ui| self.select(ui, Target::Config("global".into(), None, "core.autocrlf".into()), &[("", "(not set)"), ("true", "true"), ("input", "input"), ("false", "false")]));
                 if cfg!(windows) {
                     row(ui, "Longpaths", "Sets core.longpaths in your global Git Config. By default, Windows only supports file paths less than 260 characters. Enable support for longer file paths.", None, None, false, |ui| self.toggle(ui, Target::Config("global".into(), None, "core.longpaths".into()), true));

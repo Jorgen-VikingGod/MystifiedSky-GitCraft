@@ -132,6 +132,30 @@ pub fn versions(gpg_program: &str) -> Versions {
     }
 }
 
+/// Find Windows Git executables on PATH and in the standard installer locations.
+#[cfg(windows)]
+pub fn windows_git_installations() -> Vec<String> {
+    let on_path = std::env::var_os("PATH").into_iter()
+        .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+        .map(|dir| dir.join("git.exe"));
+    let installed = [
+        ("ProgramW6432", "Git"),
+        ("ProgramFiles", "Git"),
+        ("ProgramFiles(x86)", "Git"),
+        ("LOCALAPPDATA", "Programs/Git"),
+    ].into_iter().filter_map(|(var, relative)| {
+        std::env::var_os(var).map(|root| PathBuf::from(root).join(relative).join("cmd/git.exe"))
+    });
+    let mut choices: Vec<String> = Vec::new();
+    for path in on_path.chain(installed).filter(|path| path.is_absolute() && path.is_file()) {
+        let Some(path_string) = path.to_str() else { continue };
+        if !choices.iter().any(|choice| same_path(&path, choice)) {
+            choices.push(path_string.to_owned());
+        }
+    }
+    choices
+}
+
 /// Read several Git config values at once (scope "global" or "local").
 pub fn config_get(dir: Option<&Path>, scope: &str, keys: &[String]) -> HashMap<String, String> {
     let d = dir.map(|p| p.to_path_buf()).unwrap_or_else(std::env::temp_dir);
