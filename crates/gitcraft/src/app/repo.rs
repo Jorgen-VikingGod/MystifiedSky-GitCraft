@@ -555,6 +555,8 @@ pub struct RepoTab {
     pub running: Option<String>,
     /// A change the watcher saw while an action ran (true: a full read).
     action_change: Option<bool>,
+    /// Reveal the new HEAD from the full read that follows a successful checkout.
+    reveal_checkout: bool,
     /// Which toolbar buttons spin: "fetch", "pull", "push", "stash", "pop".
     pub spinning: Option<&'static str>,
     pub work: super::right::WorkUi,
@@ -612,6 +614,7 @@ impl RepoTab {
             queue: VecDeque::new(),
             running: None,
             action_change: None,
+            reveal_checkout: false,
             spinning: None,
             work: Default::default(),
             side: Default::default(),
@@ -633,6 +636,27 @@ impl RepoTab {
         }
         self.queue.push_back((action, quiet, dialog_token));
         true
+    }
+
+    fn reveal_clean_checkout(&mut self) {
+        if self.again || self.running.is_some() || !std::mem::take(&mut self.reveal_checkout)
+            || self.ui.selection != Some(Selection::Wip)
+        {
+            return;
+        }
+        let Some(view) = &self.view else { return };
+        let data = &view.data;
+        if data.head_sha.is_empty() || data.state_note.is_some() || data.status.conflicted
+            || !data.status.staged.is_empty() || !data.status.unstaged.is_empty()
+        {
+            return;
+        }
+        let can_page = self.checkout_outside_loaded_history(view);
+        if can_page || self.index.contains_key(&data.head_sha) {
+            self.ui.select(Selection::Commit(data.head_sha.clone()));
+            self.ui.reveal_center = true;
+            self.ui.reveal_more = can_page;
+        }
     }
 
     pub(super) fn checkout_outside_loaded_history(&self, view: &RepoView) -> bool {
@@ -971,7 +995,9 @@ impl App {
                         // The working folder may have changed: comparisons against it are read again.
                         r.range_files.retain(|(_, to), _| to != git::WORKDIR);
                         r.reindex();
-                        if let Some(Selection::Commit(sha)) = r.ui.selection.clone()
+                        r.reveal_clean_checkout();
+                        if !r.ui.reveal_more
+                            && let Some(Selection::Commit(sha)) = r.ui.selection.clone()
                             && !r.index.contains_key(&sha)
                             && !r.view.as_ref().is_some_and(|v| v.data.stashes.iter().any(|s| s.sha == sha))
                         {
@@ -981,7 +1007,10 @@ impl App {
                             r.settle_restore(false);
                         }
                     }
-                    Err(e) => r.error = Some(e),
+                    Err(e) => {
+                        r.reveal_checkout = false;
+                        r.error = Some(e);
+                    }
                 }
             }
             let again = r.again;
@@ -1384,6 +1413,13 @@ impl App {
         let Some(r) = self.repo_mut(tab) else { return };
         let full = r.action_change.take().unwrap_or(false);
         r.running = None;
+        if result.ok {
+            r.reveal_checkout = matches!(action,
+                Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::CheckoutPullRequest { .. });
+            if r.reveal_checkout {
+                r.ui.select(Selection::Wip);
+            }
+        }
         if result.ok && !super::guard::file_dirty(&r.diff_ui)
             && let Some(target) = r.ui.diff.as_mut()
         {

@@ -1176,9 +1176,9 @@ impl App {
                 if matches!(*action, Action::Reset { .. }) {
                     self.recompose_reset_done(tab, result.ok);
                 }
-                // A checkout, merge, rebase or squash merge shows the working changes they leave behind.
+                // A merge, rebase or squash merge shows the working changes it leaves behind.
                 if result.ok
-                    && matches!(*action, Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. })
+                    && matches!(*action, Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. })
                     && let Some(r) = self.repo_mut(tab)
                 {
                     r.ui.select(repo::Selection::Wip);
