@@ -418,7 +418,7 @@ enum UndoRec {
     Commit { before: String, after: String, label: String, branch: String },
     InitialCommit { after: String, branch: String, label: String },
     Checkout { from: String, to: String },
-    CreateBranch { name: String, sha: String },
+    CreateBranch { name: String, sha: String, #[serde(default)] from: Option<String> },
     RenameBranch { from: String, to: String, sha: String },
     DeleteBranch { name: String, sha: String, config: Vec<(String,String)> },
     Reset { before: String, after: String, mode: String, branch: String },
@@ -541,7 +541,8 @@ impl UndoRec {
             Self::Commit { before, after, .. } | Self::Reset { before, after, .. } | Self::Rewrite { before, after, .. } | Self::UpdateRef { before, after, .. } => [Some(before), Some(after)],
             Self::Checkout { from, to } => [Some(from), Some(to)],
             Self::InitialCommit { after, .. } => [Some(after), None],
-            Self::CreateBranch { sha, .. } | Self::RenameBranch { sha, .. } | Self::DeleteBranch { sha, .. }
+            Self::CreateBranch { sha, from, .. } => [Some(sha), from.as_deref()],
+            Self::RenameBranch { sha, .. } | Self::DeleteBranch { sha, .. }
                 | Self::CreateTag { sha, .. } | Self::DeleteTag { sha, .. } => [Some(sha), None],
             Self::Discard { stash, .. } => [Some(stash), None],
             Self::Patch { .. } => [None, None],
@@ -734,6 +735,11 @@ impl Engine {
 
     fn branch_ref(&self, dir: &Path) -> String {
         git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim().to_owned()
+    }
+
+    fn checkout_location(&self, dir: &Path) -> String {
+        let branch = self.branch_ref(dir);
+        if branch.is_empty() { self.rev(dir, "HEAD") } else { branch }
     }
 
     fn head_name(&self, dir: &Path) -> String {
@@ -1286,19 +1292,21 @@ impl Engine {
                         return done(git::GitOut::failed(&error), "");
                     }
                 }
+                let from = checkout.then(|| self.checkout_location(dir));
                 let o = self.git(dir, &["branch", "--", &name, &at]);
                 if !o.ok {
                     return done(o, "");
                 }
                 let sha = self.rev(dir, &format!("refs/heads/{name}"));
-                self.push_undo(repo, UndoRec::CreateBranch { name: name.clone(), sha });
                 if checkout {
                     let o = self.git(dir, &["switch", "-q", "--no-guess", "--no-overwrite-ignore", "--", &name]);
+                    self.push_undo(repo, UndoRec::CreateBranch { name: name.clone(), sha, from: if o.ok { from } else { None } });
                     if !o.ok {
                         return ActionResult { ok: false, message: format!("Created branch {name}, but could not check it out.\n\n{}", o.message()) };
                     }
                     return done(o, &format!("Created and checked out {name}"));
                 }
+                self.push_undo(repo, UndoRec::CreateBranch { name: name.clone(), sha, from: None });
                 ActionResult { ok: true, message: format!("Created branch {name}") }
             }
             Action::DeleteBranch { ref name } | Action::DeleteMergedLocal { ref name, .. } => {
@@ -2749,14 +2757,35 @@ impl Engine {
                 }
                 self.git(dir, &["branch", "-m", "--", current, target])
             }
-            (UndoRec::CreateBranch { name, sha }, true) => {
-                if self.rev(dir, &format!("refs/heads/{name}")) != *sha {
+            (UndoRec::CreateBranch { name, sha, from }, true) => {
+                let created = format!("refs/heads/{name}");
+                if self.rev(dir, &created) != *sha {
                     return git::GitOut::failed("This branch has changed since the recorded action; refusing to delete its new commits.");
                 }
-                self.git(dir, &["branch", "-D", name])
+                if let Some(from) = from {
+                    let current = self.checkout_location(dir);
+                    if current == created {
+                        let result = if let Some(branch) = from.strip_prefix("refs/heads/") {
+                            self.git(dir, &["switch", "-q", "--no-guess", "--no-overwrite-ignore", "--", branch])
+                        } else {
+                            self.git(dir, &["switch", "-q", "--detach", "--no-overwrite-ignore", "--", from])
+                        };
+                        if !result.ok { return result; }
+                    } else if current != *from {
+                        return git::GitOut::failed("Return to the created branch before undoing its creation.");
+                    }
+                }
+                self.git(dir, &["branch", "-D", "--", name])
             }
-            (UndoRec::CreateBranch { name, sha }, false) => {
-                self.git(dir, &["branch", name, sha])
+            (UndoRec::CreateBranch { name, sha, from }, false) => {
+                if let Some(from) = from {
+                    if self.checkout_location(dir) != *from {
+                        return git::GitOut::failed("Return to the original checkout before redoing branch creation.");
+                    }
+                    self.git(dir, &["switch", "-q", "--no-overwrite-ignore", "-c", name, "--", sha])
+                } else {
+                    self.git(dir, &["branch", "--", name, sha])
+                }
             }
             (UndoRec::Reset { before, after, mode, branch }, undo) => {
                 let current_branch = git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim().to_string();
@@ -3891,6 +3920,37 @@ mod tests {
         let _ = fs::remove_dir_all(&bare);
     }
 
+
+    #[test]
+    fn undo_and_redo_branch_creation_restore_the_checkout() {
+        let dir = temp_repo("undo-created-branch");
+        let repo = dir.to_str().unwrap();
+        let engine = Engine::default();
+        assert!(git::run(&dir, &["commit", "--allow-empty", "-m", "base"]).ok);
+        let original = engine.checkout_location(&dir);
+        let create = || engine.perform(repo, Action::CreateBranch { name: "topic".into(), at: None, checkout: true });
+        let verify = |action| {
+            let result = engine.perform(repo, action);
+            assert!(result.ok, "{}", result.message);
+        };
+
+        assert!(create().ok);
+        verify(Action::Undo);
+        assert_eq!(engine.checkout_location(&dir), original);
+        assert!(engine.rev(&dir, "refs/heads/topic").is_empty());
+        verify(Action::Redo);
+        assert_eq!(engine.checkout_location(&dir), "refs/heads/topic");
+        verify(Action::Undo);
+
+        assert!(git::run(&dir, &["switch", "--detach", "HEAD"]).ok);
+        let detached = head(&dir);
+        assert!(create().ok);
+        verify(Action::Undo);
+        assert_eq!(engine.checkout_location(&dir), detached);
+        verify(Action::Redo);
+        assert_eq!(engine.checkout_location(&dir), "refs/heads/topic");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn stash_files_take_from_stash_revert_hunk_squash_merge() {
