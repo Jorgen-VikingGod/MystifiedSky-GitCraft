@@ -257,7 +257,7 @@ pub enum Action {
     CreateFixup { target: String },
     InteractiveRebase { base: String, items: Vec<crate::rewrite::TodoItem>, expected: crate::rewrite::PlanState, #[serde(default)] skip_hooks: bool },
     /// Interactive cherry pick of the listed commits onto HEAD.
-    InteractiveCherryPick { items: Vec<crate::rewrite::TodoItem>, #[serde(default)] skip_hooks: bool },
+    InteractiveCherryPick { items: Vec<crate::rewrite::TodoItem>, #[serde(default)] skip_hooks: bool, #[serde(default)] expected: Option<crate::rewrite::PlanState> },
     /// Conflicts: take "ours" (current) or "theirs" (incoming) for whole files.
     TakeSide { paths: Vec<String>, side: String },
     /// Put these files back as they were in commit `sha` (working folder and index). Changes they had are kept as a
@@ -2277,7 +2277,10 @@ impl Engine {
                     ActionResult { ok: false, message: o.message() }
                 }
             }
-            Action::InteractiveCherryPick { items, skip_hooks } => {
+            Action::InteractiveCherryPick { items, skip_hooks, expected } => {
+                if expected.as_ref().is_some_and(|plan| crate::rewrite::plan_state(dir, &plan.base).ok().as_ref() != Some(plan)) {
+                    return done(git::GitOut::failed("The cherry-pick target changed. Review the selected commits again."), "");
+                }
                 let before = self.rev(dir, "HEAD");
                 let o = crate::rewrite::interactive_cherry_pick(dir, &items, skip_hooks);
                 let after = self.rev(dir, "HEAD");
@@ -2466,9 +2469,22 @@ impl Engine {
                 }
             }
             Action::CherryPickMany { shas } => {
-                let mut a = vec!["cherry-pick"];
-                a.extend(shas.iter().map(|s| s.as_str()));
-                done(self.git(dir, &a), &format!("Cherry picked {} commits", shas.len()))
+                if shas.is_empty() {
+                    return done(git::GitOut::failed("Select commits to cherry-pick."), "");
+                }
+                let mut inspect = vec!["rev-list", "--no-walk=unsorted", "--parents", "--end-of-options"];
+                inspect.extend(shas.iter().map(String::as_str));
+                inspect.push("--");
+                let commits = self.git(dir, &inspect);
+                if !commits.ok {
+                    return done(commits, "");
+                }
+                if commits.stdout.lines().any(|line| line.split_whitespace().nth(2).is_some()) {
+                    return done(git::GitOut::failed("This selection includes a merge commit. Cherry-pick it individually to choose its mainline parent."), "");
+                }
+                let mut args = vec!["cherry-pick", "--"];
+                args.extend(shas.iter().map(String::as_str));
+                done(self.git(dir, &args), &format!("Cherry picked {} commits", shas.len()))
             }
             Action::Undo => self.undo(repo, dir),
             Action::Redo => self.redo(repo, dir),
@@ -3859,7 +3875,7 @@ mod tests {
             TodoItem { action: Step::Pick, sha: c2.clone(), message: None },
             TodoItem { action: Step::Reword, sha: c3.clone(), message: Some("three!".into()) },
         ];
-        let r = e.perform(&repo, Action::InteractiveCherryPick { items, skip_hooks: false });
+        let r = e.perform(&repo, Action::InteractiveCherryPick { items, skip_hooks: false, expected: None });
         assert!(r.ok, "{}", r.message);
         let log = git::run(&d, &["log", "--reverse", "--format=%s", &format!("{base}..HEAD")]).stdout;
         assert_eq!(log.lines().collect::<Vec<_>>(), vec!["two", "three!"]);
@@ -4226,6 +4242,69 @@ mod tests {
         assert_eq!(head(&d), before);
         assert!(git::status(&d).staged.iter().any(|f| f.path == "c.txt"));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn multi_cherry_pick_rejects_merge_before_applying_any_commits() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let run = |args: &[&str]| {
+            let result = git::run(dir, args);
+            assert!(result.ok, "{args:?}: {}", result.message());
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "GitCraft Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["commit", "--allow-empty", "-m", "base"]);
+        let base = head(dir);
+        run(&["switch", "-c", "topic"]);
+        fs::write(dir.join("topic.txt"), "topic").unwrap();
+        run(&["add", "topic.txt"]);
+        run(&["commit", "-m", "topic change"]);
+        let topic = head(dir);
+        run(&["switch", "main"]);
+        fs::write(dir.join("main.txt"), "main").unwrap();
+        run(&["add", "main.txt"]);
+        run(&["commit", "-m", "main change"]);
+        let main = head(dir);
+        run(&["merge", "--no-ff", "topic", "-m", "merge topic"]);
+        let merge = head(dir);
+        run(&["switch", "-c", "target", &base]);
+
+        let engine = Engine::default();
+        let repo = dir.to_str().unwrap();
+        let result = engine.perform(repo, Action::CherryPickMany { shas: vec![topic.clone(), main.clone(), merge.clone()] });
+        assert!(!result.ok && result.message.contains("mainline parent"), "{}", result.message);
+        assert_eq!(head(dir), base);
+        assert!(!dir.join(".git/sequencer").exists());
+        assert!(!dir.join("topic.txt").exists());
+
+        let pick = |sha: String| crate::rewrite::TodoItem { action: crate::rewrite::Step::Pick, sha, message: None };
+        let expected = crate::rewrite::plan_state(dir, &base).unwrap();
+        let valid_items = vec![pick(topic), pick(main)];
+        let result = engine.perform(repo, Action::InteractiveCherryPick {
+            items: valid_items.iter().cloned().chain([pick(merge)]).collect(),
+            skip_hooks: false,
+            expected: Some(expected.clone()),
+        });
+        assert!(!result.ok && result.message.contains("merge commit"), "{}", result.message);
+        assert_eq!(head(dir), base);
+        assert!(!dir.join(".git/rebase-merge").exists());
+
+        run(&["switch", "-c", "other-target"]);
+        let result = engine.perform(repo, Action::InteractiveCherryPick {
+            items: valid_items.clone(), skip_hooks: false, expected: Some(expected.clone()),
+        });
+        assert!(!result.ok && result.message.contains("target changed"), "{}", result.message);
+        assert_eq!(head(dir), base);
+        run(&["switch", "target"]);
+
+        let result = engine.perform(repo, Action::InteractiveCherryPick {
+            items: valid_items, skip_hooks: false, expected: Some(expected),
+        });
+        assert!(result.ok, "{}", result.message);
+        assert!(dir.join("topic.txt").is_file());
+        assert!(dir.join("main.txt").is_file());
     }
 
     #[test]

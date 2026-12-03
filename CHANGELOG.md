@@ -226,6 +226,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 - Show only the actual line changes in inline and split diffs when Git normalizes CRLF line endings in tracked working files. ([#118](https://github.com/MystifiedSky/GitCraft/pull/118))
 
 - Force Push in the Push rejected dialog works again instead of failing with “Review the branch and destination again before forcing a push.” The dialog names the branch and destination it will force push to. ([#115](https://github.com/MystifiedSky/GitCraft/pull/115))
+- Cherry-picking a selection opens a review plan. If the selection includes merge commits, GitCraft lets you review the other commits together and explains how to pick each merge individually. ([#155](https://github.com/ThyMystifiedSky/GitCraft/pull/155))
 - Keep branch and tag forms open with their entered values when Git rejects the operation, and flag duplicate tag names before submission. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
 - Edit profile names and icons from the Profiles table, including the default profile on a fresh installation. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
 - Clear Git's prefilled message after aborting a merge, even when refreshing the repository takes longer. Keep changes made to the draft. ([#114](https://github.com/MystifiedSky/GitCraft/pull/114))
