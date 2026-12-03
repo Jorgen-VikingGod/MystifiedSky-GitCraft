@@ -684,16 +684,18 @@ impl Engine {
             literal = std::iter::once("--literal-pathspecs").chain(args.iter().copied()).collect::<Vec<_>>();
             literal.as_slice()
         } else { args };
+        let started = std::time::Instant::now();
         let o = git::run(dir, args);
-        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
+        self.record_timed(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o, started);
         o
     }
 
     /// Run a long git command as a cancellable job ("<repo>|<kind>"), logged like any other.
     pub fn job(&self, repo: &str, kind: &str, dir: &Path, args: &[&str]) -> git::GitOut {
+        let started = std::time::Instant::now();
         let o = self.jobs.run(&format!("{repo}|{kind}"), dir, args);
         let o = if !o.ok && o.stderr.trim().is_empty() { git::GitOut { ok: false, stdout: o.stdout, stderr: "Cancelled".into() } } else { o };
-        self.record(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o);
+        self.record_timed(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o, started);
         o
     }
 
@@ -712,7 +714,17 @@ impl Engine {
     }
 
     fn record(&self, dir: Option<&Path>, operation: &'static str, command: &str, o: &git::GitOut) {
+        self.record_entry(dir, operation, command, o, None);
+    }
+
+    fn record_timed(&self, dir: Option<&Path>, operation: &'static str, command: &str, output: &git::GitOut, started: std::time::Instant) {
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.record_entry(dir, operation, command, output, Some(duration_ms));
+    }
+
+    fn record_entry(&self, dir: Option<&Path>, operation: &'static str, command: &str, o: &git::GitOut, duration_ms: Option<u64>) {
         self.append_log(LogEntry {
+            duration_ms,
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
             command: command.to_owned(), ok: o.ok, output: log_output(o), pull: None,
             repository: dir.map(|path| path.to_string_lossy().into_owned()), operation,
@@ -1161,8 +1173,19 @@ impl Engine {
             }
             Action::Unstage { paths } => {
                 let has_head = !self.rev(dir, "HEAD").is_empty();
+                let status = match git::try_status(dir) {
+                    Ok(status) => status,
+                    Err(error) => return done(git::GitOut::failed(&error), ""),
+                };
                 let mut a: Vec<&str> = if has_head { vec!["reset", "-q", "HEAD", "--"] } else { vec!["rm", "--cached", "-f", "-q", "--"] };
-                a.extend(paths.iter().map(|s| s.as_str()));
+                a.extend(paths.iter().map(String::as_str));
+                a.extend(status.staged.iter().filter_map(|change| {
+                    if change.status == 'R' && paths.contains(&change.path) {
+                        change.original_path.as_deref()
+                    } else {
+                        None
+                    }
+                }));
                 done(self.git(dir, &a), "Unstaged")
             }
             Action::StageAll => done(self.git(dir, &["add", "-A"]), "Staged all changes"),
@@ -1475,8 +1498,9 @@ impl Engine {
                     let refspec=format!("{}:{}",review.head,review.remote_ref);
                     // Push the reviewed object and URL even if an external process changes HEAD/config
                     // after validation. An explicit remote lease also protects the final network race.
+                    let started = std::time::Instant::now();
                     let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                    self.record(Some(dir), "Push", &format!("git push --force-with-lease {} {}",review.remote,review.remote_ref), &out);
+                    self.record_timed(Some(dir), "Push", &format!("git push --force-with-lease {} {}",review.remote,review.remote_ref), &out, started);
                     return done(out,"Pushed the reviewed commit");
                 }
                 let branch = git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim().strip_prefix("refs/heads/").unwrap_or_default().to_string();
@@ -1504,8 +1528,9 @@ impl Engine {
                 if current != review {return done(git::GitOut::failed("The branch, commit, push destination or remote tip changed after confirmation. Review the push again."), "");}
                 let guard=format!("--force-with-lease={}:{}",review.remote_ref,review.remote_oid);
                 let refspec=format!("{}:{}",review.head,review.remote_ref);
+                let started = std::time::Instant::now();
                 let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                self.record(Some(dir), "Push", &format!("git push --force-with-lease {} {}:{}",review.remote,review.branch,review.remote_ref), &out);
+                self.record_timed(Some(dir), "Push", &format!("git push --force-with-lease {} {}:{}",review.remote,review.branch,review.remote_ref), &out, started);
                 let name=review.branch.strip_prefix("refs/heads/").unwrap_or(&review.branch);
                 return done(out,&format!("Force pushed {name}"));
             }
@@ -1600,6 +1625,9 @@ impl Engine {
                 }
                 let name = name.trim().replace(' ', "-");
                 let stash = format!("stash@{{{index}}}");
+                if let Err(error) = self.check_rename_stash_index(dir, &self.rev(dir, &stash)) {
+                    return done(error, "");
+                }
                 let out = self.git(dir, &["stash", "branch", &name, &stash]);
                 if !out.ok && self.has_unmerged_files(dir) {
                     return ActionResult { ok: false, message: format!("{STASH_CONFLICTS}\n{}", out.message()) };
@@ -2037,6 +2065,21 @@ impl Engine {
                 ActionResult { ok: true, message: format!("Created {} commits", commits.len()) }
             }
             Action::StashFiles { paths, message } => {
+                let status = match git::try_status(dir) {
+                    Ok(status) => status,
+                    Err(error) => return done(git::GitOut::failed(&error), ""),
+                };
+                let rename = status.staged.iter()
+                    .filter(|entry| entry.status == 'R' && paths.contains(&entry.path))
+                    .find_map(|entry| entry.original_path.as_deref().map(|original| (original, &entry.path)));
+                if let Some((original, destination)) = rename {
+                    if paths.len() != 1 {
+                        return done(git::GitOut::failed("Stash the selected rename by itself."), "");
+                    }
+                    if let Err(error) = self.check_stash_allowed(dir) { return done(error, ""); }
+                    let title = if message.trim().is_empty() { format!("Stashed rename to {destination}") } else { message.trim().to_owned() };
+                    return done(crate::files::stash_renamed_file(dir, original, destination, false, &title), "Stashed 1 file");
+                }
                 // A stash is refused as a whole if any chosen file is unchanged.
                 for p in &paths {
                     if git::run(dir, &["status", "--porcelain", "--untracked-files=all", "--", p]).stdout.trim().is_empty() {
@@ -2054,17 +2097,22 @@ impl Engine {
                 done(self.git(dir, &args), &format!("Stashed {n} file{}", if n == 1 { "" } else { "s" }))
             }
             Action::StashTakeFile { index, path, .. } => {
+                let staged = git::run(dir, &["diff", "--cached", "--name-only", "--no-ext-diff", "-z"]);
+                if !staged.ok { return done(staged, ""); }
+                if !staged.stdout.is_empty() {
+                    return done(git::GitOut::failed("Commit or unstage your staged changes before applying a stashed file."), "");
+                }
                 // Tracked files are in the stash commit; new files are in its third parent.
-                let status = git::run(dir, &["status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--", &path]);
+                let status = git::run(dir, &["--literal-pathspecs", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--", &path]);
                 if !status.ok { return done(status, ""); }
                 if !status.stdout.is_empty() {
                     return ActionResult { ok: false, message: format!("Stash or commit the current changes to {path} before applying its stashed version.") };
                 }
                 let stash = format!("stash@{{{index}}}");
-                let mut o = self.git(dir, &["checkout", &stash, "--", &path]);
+                let mut o = self.git(dir, &["restore", "--source", &stash, "--worktree", "--overlay", "--", &path]);
                 if !o.ok {
                     let untracked = format!("{stash}^3");
-                    let o2 = self.git(dir, &["checkout", &untracked, "--", &path]);
+                    let o2 = self.git(dir, &["restore", "--source", &untracked, "--worktree", "--overlay", "--", &path]);
                     if o2.ok {
                         o = o2;
                     }
@@ -2108,21 +2156,23 @@ impl Engine {
             Action::LfsUntrack { pattern } => done(self.git(dir, &["lfs", "untrack", pattern.trim()]), &format!("LFS no longer tracks {}", pattern.trim())),
             Action::LfsPull => done(self.git(dir, &["lfs", "pull"]), "LFS files downloaded"),
             Action::LfsFetchObject { file, revision, oid } => {
+                let started = std::time::Instant::now();
                 let result = crate::lfs_preview::fetch(dir, &revision, &file, &oid);
                 let output = match result {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record(Some(dir), "Git LFS", "Download LFS object", &output);
+                self.record_timed(Some(dir), "Git LFS", "Download LFS object", &output, started);
                 done(output, "LFS object downloaded to the local cache")
             }
             Action::LfsCheckoutObject { file, oid } => {
+                let started = std::time::Instant::now();
                 let result = crate::lfs_preview::checkout(dir, &file, &oid);
                 let output = match result {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(error) => git::GitOut::failed(&error),
                 };
-                self.record(Some(dir), "Git LFS", "Restore LFS file", &output);
+                self.record_timed(Some(dir), "Git LFS", "Restore LFS file", &output, started);
                 done(output, "Restored the LFS working file")
             }
             Action::LfsPrune { preview } => {
@@ -2200,8 +2250,9 @@ impl Engine {
                     return done(git::GitOut::failed("The branch, tip, or base changed after this plan was prepared. Reopen the planner and review the current history."), "");
                 }
                 let before = self.rev(dir, "HEAD");
+                let started = std::time::Instant::now();
                 let o = crate::rewrite::interactive_rebase(dir, &expected.base, &items, skip_hooks);
-                self.record(Some(dir), "Rebase", &format!("git rebase -i {base} ({} steps)", items.len()), &o);
+                self.record_timed(Some(dir), "Rebase", &format!("git rebase -i {base} ({} steps)", items.len()), &o, started);
                 if o.ok && crate::rewrite::edit_stop(dir) {
                     ActionResult { ok: true, message: "Rebase paused. Amend or split the commit, then choose Continue Rebase.".into() }
                 } else if o.ok {
@@ -2433,9 +2484,10 @@ impl Engine {
         if prune { args.push("--prune"); }
         let mut command = git::git_command(dir, &args);
         command.env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
+        let started = std::time::Instant::now();
         let output = crate::read_jobs::run_bounded(command, None, std::time::Duration::from_secs(30),
             "Auto-fetch timed out. Fetch manually to retry.");
-        self.record(Some(dir), "Fetch", &format!("git {}", args.join(" ")), &output);
+        self.record_timed(Some(dir), "Fetch", &format!("git {}", args.join(" ")), &output, started);
         // With multiple remotes, a fetch can update refs even if another remote failed.
         let after = read_refs();
         let refs_changed = !before.ok || !after.ok || before.stdout != after.stdout;
@@ -2587,6 +2639,7 @@ impl Engine {
         }
         self.append_log(LogEntry {
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            duration_ms: None,
             command: format!("Pull · {}", link.branch),
             ok: out.ok && !link.conflicted,
             output: steps.join("\n"),
@@ -2596,12 +2649,29 @@ impl Engine {
         });
     }
 
+    fn check_rename_stash_index(&self, dir: &Path, selected: &str) -> Result<(), git::GitOut> {
+        if !selected.is_empty()
+            && git::run(dir, &["show", "-s", "--format=%s", selected]).stdout.trim_end() == crate::files::RENAME_STASH_SUBJECT
+        {
+            let staged = git::run(dir, &["diff", "--cached", "--name-only", "-z"]);
+            if !staged.ok { return Err(staged); }
+            if !staged.stdout.is_empty() {
+                return Err(git::GitOut::failed("Commit or unstage your staged changes before restoring this stashed rename."));
+            }
+        }
+        Ok(())
+    }
+
     fn restore_stash(&self, dir: &Path, action: &str, success: &str, index: usize, without_index: bool) -> ActionResult {
         if self.has_unmerged_files(dir) {
             return ActionResult { ok: false, message: "Resolve the existing conflicts before restoring another stash.".into() };
         }
         let stash = format!("stash@{{{index}}}");
-        let sha = if without_index { String::new() } else { self.rev(dir, &stash) };
+        let selected = self.rev(dir, &stash);
+        if let Err(error) = self.check_rename_stash_index(dir, &selected) {
+            return ActionResult { ok: false, message: error.message() };
+        }
+        let sha = if without_index { String::new() } else { selected };
         let run = |mode| self.git(dir, &["stash", action, "-q", mode, &stash]);
         let mut out = run(if without_index { "--no-index" } else { "--index" });
         // This particular refusal happens before Git attempts the worktree merge. Other
@@ -2669,7 +2739,19 @@ impl Engine {
             a.extend(p.iter().copied());
         }
         let previous = self.rev(dir, "stash@{0}");
-        let o = self.git(dir, &a);
+        let o = if let Some([path]) = paths {
+            let status = git::try_status(dir).map_err(|error| git::GitOut::failed(&error))?;
+            if let Some(original) = status.staged.iter().find(|entry| entry.status == 'R' && entry.path == *path)
+                .and_then(|entry| entry.original_path.as_deref())
+            {
+                self.check_stash_allowed(dir)?;
+                crate::files::stash_renamed_file(dir, original, path, true, subject)
+            } else {
+                self.git(dir, &a)
+            }
+        } else {
+            self.git(dir, &a)
+        };
         let sha = self.rev(dir, "stash@{0}");
         if !o.ok {
             if !sha.is_empty() && sha != previous {
@@ -3893,6 +3975,104 @@ mod tests {
 
 
     #[test]
+    fn renamed_file_discard_and_stash_preserve_the_index_and_worktree() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let repo = dir.to_str().unwrap();
+        let run = |args: &[&str]| {
+            let out = git::run(dir, args);
+            assert!(out.ok, "{args:?}: {}", out.message());
+            out.stdout
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "GitCraft Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        fs::write(dir.join("old.txt"), "original\n").unwrap();
+        fs::write(dir.join("other.txt"), "unrelated\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "base"]);
+        run(&["mv", "old.txt", "new.txt"]);
+        fs::write(dir.join("new.txt"), "original\nworking edit\n").unwrap();
+        fs::write(dir.join("other.txt"), "staged unrelated\n").unwrap();
+        run(&["add", "other.txt"]);
+        let before = run(&["status", "--short"]);
+        assert!(before.contains("RM old.txt -> new.txt"));
+
+        let engine = Engine::default();
+        let perform = |action| {
+            let result = engine.perform(repo, action);
+            assert!(result.ok, "{}", result.message);
+        };
+        perform(Action::Discard { paths: vec!["new.txt".into()] });
+        assert!(run(&["status", "--short"]).contains("R  old.txt -> new.txt"));
+        assert_eq!(run(&["show", ":other.txt"]), "staged unrelated\n");
+        assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap().trim_end(), "original");
+        perform(Action::Undo);
+        assert_eq!(run(&["status", "--short"]), before);
+        perform(Action::Redo);
+        let backup = crate::discard_backups::list(dir).unwrap().remove(0).reference;
+        perform(Action::RestoreDiscard { reference: backup });
+        assert_eq!(run(&["status", "--short"]), before);
+
+        perform(Action::StashFiles { paths: vec!["new.txt".into()], message: "Save rename".into() });
+        assert!(!dir.join("new.txt").exists());
+        assert!(dir.join("old.txt").exists());
+        assert_eq!(run(&["status", "--short"]).trim_end(), "M  other.txt");
+        let pop = || Action::StashPop { index: 0, expected: None, without_index: false };
+        let blocked = engine.perform(repo, pop());
+        assert!(!blocked.ok);
+        let blocked = engine.perform(repo, Action::StashBranch {
+            index: 0, expected: None, name: "from-rename-stash".into(),
+        });
+        assert!(!blocked.ok);
+        assert_eq!(run(&["branch", "--show-current"]).trim_end(), "main");
+        assert_eq!(run(&["status", "--short"]).trim_end(), "M  other.txt");
+        run(&["commit", "-m", "other changes"]);
+        perform(pop());
+        assert_eq!(run(&["status", "--short"]).trim_end(), "RM old.txt -> new.txt");
+        assert_eq!(run(&["show", ":new.txt"]).trim_end(), "original");
+        assert!(fs::read_to_string(dir.join("new.txt")).unwrap().contains("working edit"));
+    }
+
+    #[test]
+    fn unstaging_a_rename_resets_both_paths_and_keeps_other_files_staged() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        let run = |args: &[&str]| {
+            let result = git::run(dir, args);
+            assert!(result.ok, "{args:?}: {}", result.message());
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "GitCraft Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        fs::write(dir.join("old.txt"), "renamed content").unwrap();
+        run(&["add", "old.txt"]);
+        run(&["commit", "-m", "base"]);
+        run(&["mv", "old.txt", "new.txt"]);
+        fs::write(dir.join("other.txt"), "unrelated").unwrap();
+        run(&["add", "other.txt"]);
+
+        let result = Engine::default().perform(dir.to_str().unwrap(), Action::Unstage { paths: vec!["new.txt".into()] });
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(git::run(dir, &["diff", "--cached", "--name-only"]).stdout.trim(), "other.txt");
+        assert!(!dir.join("old.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "renamed content");
+    }
+
+    #[test]
+    fn activity_records_elapsed_time_for_success_and_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::default();
+        assert!(engine.git(dir.path(), &["init"]).ok);
+        assert!(!engine.job("activity-test", "failed", dir.path(), &["rev-parse", "--verify", "missing"]).ok);
+        let log = engine.log.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert!(log[0].ok);
+        assert!(!log[1].ok);
+        assert!(log.iter().all(|entry| entry.duration_ms.is_some()));
+    }
+
+    #[test]
     fn stash_files_take_from_stash_revert_hunk_squash_merge() {
         let d = temp_repo("gaps");
         let repo = d.to_string_lossy().to_string();
@@ -3912,10 +4092,33 @@ mod tests {
         // A file without changes stops the stash, like libgit2.
         let r = e.perform(&repo, Action::StashFiles { paths: vec!["a.txt".into()], message: String::new() });
         assert!(!r.ok && r.message.contains("does not have any changes to stash"), "{}", r.message);
-        // Take a.txt back out of the stash without applying the rest.
-        assert!(e.perform(&repo, Action::StashTakeFile { index: 0, path: "a.txt".into(), expected: None }).ok);
+        let take = || e.perform(&repo, Action::StashTakeFile { index: 0, path: "a.txt".into(), expected: None });
+        // The index may hold a different version of this file or unrelated staged work.
+        for file in ["a.txt", "b.txt"] {
+            let previous = rd(d.join(file));
+            fs::write(d.join(file), "staged content\n").unwrap();
+            assert!(git::run(&d, &["add", "--", file]).ok);
+            let result = take();
+            assert!(!result.ok && result.message.contains("staged changes"), "{}", result.message);
+            assert_eq!(rd(d.join(file)), "staged content\n");
+            assert_eq!(git::run(&d, &["show", &format!(":{file}")]).stdout.trim_end(), "staged content");
+            assert!(git::run(&d, &["reset", "-q", "HEAD", "--", file]).ok);
+            fs::write(d.join(file), previous).unwrap();
+        }
+        // Take a.txt back without applying the rest, after clearing the index.
+        assert!(take().ok);
         assert!(rd(d.join("a.txt")).ends_with("ten\n"));
+        assert_eq!(git::run(&d, &["status", "--porcelain=v1", "--", "a.txt"]).stdout.trim_end(), " M a.txt");
+        assert_eq!(git::run(&d, &["stash", "list"]).stdout.lines().count(), 1);
         commit("two changes");
+
+        fs::write(d.join("new.txt"), "new file\n").unwrap();
+        assert!(e.perform(&repo, Action::Stash { message: "new file".into() }).ok);
+        let result = e.perform(&repo, Action::StashTakeFile { index: 0, path: "new.txt".into(), expected: None });
+        assert!(result.ok, "{}", result.message);
+        assert_eq!(rd(d.join("new.txt")), "new file\n");
+        assert_eq!(git::run(&d, &["status", "--porcelain=v1", "--", "new.txt"]).stdout.trim_end(), "?? new.txt");
+        fs::remove_file(d.join("new.txt")).unwrap();
 
         // Revert the first hunk of a commit with two hunks, keeping the second.
         fs::write(d.join("a.txt"), "one\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n").unwrap();

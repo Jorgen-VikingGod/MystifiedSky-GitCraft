@@ -81,6 +81,7 @@ fn shareable_activity(rows: &[&gitcraft_core::git::LogEntry]) -> String {
 fn shareable_activity_excludes_commands_output_and_repository_paths() {
     let entry = gitcraft_core::git::LogEntry {
         time: "10:20:30".into(),
+        duration_ms: Some(321),
         command: "git push https://user:secret@example.test".into(),
         ok: false,
         output: "private commit message or network error".into(),
@@ -971,7 +972,16 @@ impl App {
                     let title = format!("{}  {}", entry.time, entry.command);
                     let color = if entry.ok { c.fg } else { REMOVED };
                     if ui.push_id(index, |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(title).strong().size(12.5).color(color)).wrap());
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(ms) = entry.duration_ms {
+                                let duration = if ms < 1_000 { format!("{ms} ms") } else { format!("{:.1} s", ms as f64 / 1_000.0) };
+                                let slow = ms >= 2_000;
+                                ui.label(egui::RichText::new(duration).monospace().size(12.0)
+                                    .color(if slow { WARN } else { c.fg2 }).strong())
+                                    .tip(if slow { "Command took at least 2 seconds" } else { "Command duration" });
+                            }
+                            ui.add(egui::Label::new(egui::RichText::new(title).strong().size(12.5).color(color)).wrap());
+                        });
                         if let Some(repo) = &entry.repository {
                             ui.add(egui::Label::new(egui::RichText::new(activity_repo_label(repo)).size(11.5).color(c.fg3)).truncate()).tip(repo);
                         }
