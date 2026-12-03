@@ -203,6 +203,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Discarding an unstaged edit preserves a staged rename and keeps an Undo backup. Stashing the file saves both sides of the rename before removing them from the working tree. ([#161](https://github.com/ThyMystifiedSky/GitCraft/pull/161))
 - Applying an individual stashed file leaves the restored change unstaged. If there are staged changes, GitCraft asks you to commit or unstage them first. ([#153](https://github.com/ThyMystifiedSky/GitCraft/pull/153))
 - Narrowing a single-lane graph keeps the lane visible without a dark overflow shadow. ([#159](https://github.com/ThyMystifiedSky/GitCraft/pull/159))
 - Build Linux AppImages with a launcher that all users can run. ([#148](https://github.com/ThyMystifiedSky/GitCraft/pull/148))

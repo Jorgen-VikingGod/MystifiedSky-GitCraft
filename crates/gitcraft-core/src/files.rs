@@ -471,6 +471,73 @@ fn with_head_index(dir: &Path, action: impl FnOnce(&Path, &str) -> git::GitOut) 
     if result.ok { action(folder.path(), index) } else { result }
 }
 
+pub(crate) const RENAME_STASH_SUBJECT: &str = "GitCraft snapshot of selected rename";
+
+/// Capture a staged rename without asking Git to stash a deletion by path.
+/// For discard, the staged rename is the base and only its working edit is saved.
+pub(crate) fn stash_renamed_file(dir: &Path, original: &str, file: &str, keep_index: bool, message: &str) -> git::GitOut {
+    let head = git::run(dir, &["rev-parse", "--verify", "HEAD"]);
+    if !head.ok { return head; }
+    let head = head.stdout.trim();
+    if !keep_index {
+        let path = dir.join(original);
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return git::GitOut::failed("The original path already exists. Move it before stashing the rename."),
+        }
+    }
+    let snapshot = with_head_index(dir, |folder, index| {
+        let env = [("GIT_INDEX_FILE", index)];
+        let patch = folder.join("rename.patch");
+        let Some(patch) = patch.to_str() else { return git::GitOut::failed("Could not open a temporary rename patch."); };
+        let output = format!("--output={patch}");
+        let cached = git::run(dir, &["--literal-pathspecs", "diff", "--cached", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", &output, head, "--", original, file]);
+        if !cached.ok { return cached; }
+        let patched = git::run_env(dir, &["apply", "--cached", "--whitespace=nowarn", patch], &env);
+        if !patched.ok { return patched; }
+        let stage = git::run_env(dir, &["write-tree"], &env);
+        if !stage.ok { return stage; }
+        let stage = stage.stdout.trim();
+        let added = git::run_env(dir, &["--literal-pathspecs", "add", "-u", "--", file], &env);
+        if !added.ok { return added; }
+        let work = git::run_env(dir, &["write-tree"], &env);
+        if !work.ok { return work; }
+        let mut base = head;
+        let staged_base;
+        if keep_index {
+            if work.stdout.trim() == stage {
+                return git::GitOut::failed("There are no unstaged changes to discard.");
+            }
+            staged_base = git::run(dir, &["commit-tree", "--no-gpg-sign", stage, "-p", head, "-m", "Staged rename before discard"]);
+            if !staged_base.ok { return staged_base; }
+            base = staged_base.stdout.trim();
+        }
+        let saved_index = git::run(dir, &["commit-tree", "--no-gpg-sign", stage, "-p", base, "-m", "Index before selected rename operation"]);
+        if !saved_index.ok { return saved_index; }
+        let subject = if keep_index { message } else { RENAME_STASH_SUBJECT };
+        git::run(dir, &["commit-tree", "--no-gpg-sign", work.stdout.trim(), "-p", base, "-p", saved_index.stdout.trim(), "-m", subject])
+    });
+    if !snapshot.ok { return snapshot; }
+    let oid = snapshot.stdout.trim();
+    let index = format!("{oid}^2");
+    if !git::run(dir, &["--literal-pathspecs", "diff", "--quiet", "--cached", "--no-ext-diff", &index, "--", original, file]).ok
+        || !git::run(dir, &["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", oid, "--", file]).ok
+    {
+        return git::GitOut::failed("The rename or its working file changed. Refresh and try again.");
+    }
+    let saved = git::run(dir, &["stash", "store", "-m", message, oid]);
+    if !saved.ok { return saved; }
+    let restore = if keep_index {
+        git::run(dir, &["--literal-pathspecs", "restore", "--worktree", "--", file])
+    } else {
+        git::run(dir, &["--literal-pathspecs", "restore", "--source", head, "--staged", "--worktree", "--", original, file])
+    };
+    if !restore.ok {
+        return git::GitOut::failed(&format!("Git kept the snapshot in Stashes before cleanup failed. {}", restore.message()));
+    }
+    saved
+}
+
 pub fn stash_untracked(dir: &Path, message: &str) -> git::GitOut {
     let untracked = git::run_limited(dir, &["ls-files", "--others", "--exclude-standard", "-z"], 8 * 1024 * 1024);
     if !untracked.ok { return untracked; }
