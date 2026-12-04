@@ -65,6 +65,14 @@ fn reveal_offset(top: f32, y: f32, view_h: f32, center: bool) -> Option<f32> {
 
 #[cfg(test)]
 #[test]
+fn author_tip_shows_name_and_email() {
+    assert_eq!(author_tip("Dan Rozenberg", "dan@example.com"), "Dan Rozenberg <dan@example.com>");
+    assert_eq!(author_tip(" Dan ", ""), "Dan");
+    assert_eq!(author_tip("", "dan@example.com"), "dan@example.com");
+}
+
+#[cfg(test)]
+#[test]
 fn reveal_offset_centres_jumps_and_nudges_keyboard_moves() {
     let view = ROW * 20.0;
     // Already visible: nothing moves, centred or not.
@@ -1708,6 +1716,18 @@ impl App {
                                 gp.text(center, Align2::CENTER_CENTER, widgets::initials(&commit.author), FontId::proportional(7.5), Color32::WHITE.gamma_multiply(fade));
                             }
                         }
+                        // Hovering the picture names its author, as the initials alone often don't.
+                        let node = Rect::from_center_size(center, Vec2::splat(NODE));
+                        if ui.rect_contains_pointer(node) && ui.ctx().dragged_id().is_none() {
+                            let id = ui.scope_id().with(("author_tip", &commit.sha));
+                            let mut tip = egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), id, node);
+                            tip.popup = tip.popup.align(egui::RectAlign::TOP).frame(widgets::tooltip_frame());
+                            let text = author_tip(&commit.author, &commit.email);
+                            tip.show(|ui| {
+                                ui.style_mut().visuals.override_text_color = Some(Color32::WHITE);
+                                ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+                            });
+                        }
                     }
                 }
             }
@@ -1943,6 +1963,15 @@ fn commit_search_traverses_loaded_and_older_matches() {
     assert_eq!(search_match(&hits, Some(8), true, false), Some(2));
     assert_eq!(search_match(&hits, Some(8), false, false), Some(5));
     assert_eq!(search_match(&[], None, true, false), None);
+}
+
+/// The author tooltip of a graph avatar: `Name <email>`, or whichever of the two the commit has.
+fn author_tip(name: &str, email: &str) -> String {
+    match (name.trim(), email.trim()) {
+        (name, "") => name.to_owned(),
+        ("", email) => email.to_owned(),
+        (name, email) => format!("{name} <{email}>"),
+    }
 }
 
 /// The tooltip's mention of a branch's open pull request.
