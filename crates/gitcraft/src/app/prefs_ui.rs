@@ -166,7 +166,7 @@ pub const SERVICES: [Service; 14] = [
     Service { id: "azure", label: "Azure DevOps", hosting: true, browser: true, gh: false, fields: &[("azureOrg", "Azure Organization", "mycompany", "")], needs: &["azureOrg"], token_help: "A personal access token with Code (read, write & manage), Work Items (read & write), Project and Team (read), Identity (read)." },
     Service { id: "azure-server", label: "Azure DevOps Server 2022", hosting: true, browser: false, gh: false, fields: &[("azureServerCollection", "Collection URL", "https://dev.example.com/tfs/DefaultCollection", "")], needs: &["azureServerCollection"], token_help: "A collection personal access token with Code and Project permissions." },
     Service { id: "gitea", label: "Gitea", hosting: true, browser: false, gh: false, fields: &[("giteaHost", "HTTPS host", "git.example.com", ""), ("giteaUser", "Username", "", "Used for Git over HTTPS.")], needs: &["giteaHost"], token_help: "A personal access token with repository, issue, user and organization permissions for the operations you need." },
-    Service { id: "forgejo", label: "Forgejo", hosting: true, browser: false, gh: false, fields: &[("forgejoHost", "HTTPS host", "git.example.com", ""), ("forgejoUser", "Username", "", "Used for Git over HTTPS.")], needs: &["forgejoHost"], token_help: "A personal access token with repository, issue, user and organization permissions for the operations you need." },
+    Service { id: "forgejo", label: "Forgejo (Self-Hosted)", hosting: true, browser: false, gh: false, fields: &[("forgejoHost", "Instance URL", "https://git.example.com/forgejo", "Enter your instance's public HTTPS URL, including its port or path if it has one."), ("forgejoUser", "Username", "", "Used for Git over HTTPS.")], needs: &["forgejoHost"], token_help: "A personal access token with repository, issue, user and organization permissions for the operations you need." },
     Service { id: "codeberg", label: "Codeberg", hosting: true, browser: false, gh: false, fields: &[("codebergUser", "Username", "", "Used for Git over HTTPS.")], needs: &[], token_help: "A personal access token with repository, issue, user and organization permissions for the operations you need." },
     Service { id: "jira", label: "Jira Cloud", hosting: false, browser: false, gh: false, fields: &[("jiraSite", "Site", "mycompany.atlassian.net", ""), ("jiraEmail", "Account email", "", "")], needs: &["jiraSite", "jiraEmail"], token_help: "An Atlassian API token for the email above." },
     Service { id: "jira-server", label: "Jira Data Center", hosting: false, browser: false, gh: false, fields: &[("jiraServerHost", "Host Domain", "jira.mycompany.com", "")], needs: &["jiraServerHost"], token_help: "A personal access token (Profile > Personal Access Tokens)." },
@@ -190,7 +190,8 @@ pub fn token_url(id: &str, i: &Value) -> String {
         "azure" => format!("https://dev.azure.com/{}/_usersSettings/tokens", g("azureOrg").trim()),
         "azure-server" => format!("https://{}/_usersSettings/tokens", host(&g("azureServerCollection"))),
         "gitea" => format!("https://{}/user/settings/applications", host(&g("giteaHost"))),
-        "forgejo" => format!("https://{}/user/settings/applications", host(&g("forgejoHost"))),
+        "forgejo" => gitcraft_core::hosting::forgejo_base_url(&g("forgejoHost"))
+            .map(|base| format!("{base}/user/settings/applications")).unwrap_or_default(),
         "codeberg" => "https://codeberg.org/user/settings/applications".into(),
         "jira" | "jira-server" if id == "jira" => "https://id.atlassian.com/manage-profile/security/api-tokens".into(),
         "jira-server" => format!("https://{}/secure/ViewProfile.jspa", host(&g("jiraServerHost"))),
@@ -1513,15 +1514,20 @@ impl App {
                 let svc = SERVICES.iter().find(|s| s.id == pui.service).unwrap_or(&SERVICES[0]);
                 let st = statuses.iter().find(|x| x.id == svc.id).cloned();
                 let integrations: Value = self.settings.get("integrations").unwrap_or_default();
-                let ready = svc.needs.iter().all(|k| !integrations.get(*k).and_then(Value::as_str).unwrap_or("").trim().is_empty());
-                ui.horizontal(|ui| {
+                let forgejo_address = integrations.get("forgejoHost").and_then(Value::as_str).unwrap_or("");
+                let invalid_forgejo_address = svc.id == "forgejo" && !forgejo_address.trim().is_empty()
+                    && gitcraft_core::hosting::forgejo_base_url(forgejo_address).is_none();
+                let ready = !invalid_forgejo_address
+                    && svc.needs.iter().all(|k| !integrations.get(*k).and_then(Value::as_str).unwrap_or("").trim().is_empty());
+                let connection_error = st.as_ref().and_then(|status| status.error.as_deref());
+                ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(svc.label).font(super::fonts::semibold(16.0)).color(c.white(1.0)));
+                    if connection_error.is_some() { return; }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (t, color) = if loading {
                             ("Checking…".to_owned(), c.fg3)
                         } else {
                             match &st {
-                                Some(x) if x.error.is_some() => (x.error.clone().unwrap_or_default(), WARN),
                                 Some(x) if x.connected => (format!("Connected{}", x.account.as_ref().map(|a| format!(" as {a}")).unwrap_or_default()), GOOD),
                                 _ => (format!("{} is not connected", svc.label), c.fg3),
                             }
@@ -1529,9 +1535,13 @@ impl App {
                         ui.label(egui::RichText::new(t).size(12.0).color(color));
                     });
                 });
+                if let Some(error) = connection_error {
+                    ui.label(egui::RichText::new(error).size(12.0).color(WARN));
+                }
                 ui.add_space(12.0);
                 for (k, label, placeholder, help) in svc.fields {
-                    row(ui, label, help, None, None, false, |ui| self.text(ui, pui, Target::Integration(k.to_string()), placeholder, false));
+                    let error = (*k == "forgejoHost" && invalid_forgejo_address).then_some("Enter an HTTPS URL without credentials, a query, or a fragment.");
+                    row(ui, label, help, None, error, false, |ui| self.text(ui, pui, Target::Integration(k.to_string()), placeholder, false));
                 }
                 let connected = st.as_ref().is_some_and(|x| x.connected);
                 let busy = !self.prefs_data.busy.is_empty();
@@ -1633,7 +1643,12 @@ impl App {
     fn set_token(&mut self, id: &'static str, token: String, ok: &str) {
         let ok = ok.to_owned();
         let gitlab = self.settings.string("gitlabHost", "");
+        let integrations: Value = self.settings.get("integrations").unwrap_or_default();
+        let forgejo_address = integrations["forgejoHost"].as_str().unwrap_or_default().to_owned();
         self.prefs_task("token", move || {
+            if id == "forgejo" && !token.trim().is_empty() {
+                gitcraft_core::hosting::verify_forgejo_token(&forgejo_address, token.trim())?;
+            }
             gitcraft_core::hosting::save_secret_manually(&gitcraft_core::hosting::secret_name(id), token.trim())?;
             gitcraft_core::hosting::sync_git_credentials(&gitlab);
             Ok(())

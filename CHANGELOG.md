@@ -6,6 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Connect to self-hosted Forgejo instances using their full HTTPS URL, including a reverse-proxy path. Repository and branch links use the configured instance. ([#171](https://github.com/ThyMystifiedSky/GitCraft/pull/171))
 - Windows Preferences list detected Git installations and let you browse to another executable. ([#166](https://github.com/ThyMystifiedSky/GitCraft/pull/166))
 - The Activity Log shows how long Git commands took, including failed commands, and highlights commands that took at least two seconds. ([#158](https://github.com/ThyMystifiedSky/GitCraft/pull/158))
 - Select several adjacent commits on the checked-out branch and choose “Squash N commits” from their context menu to combine them into the oldest one. The option stays disabled when the selection skips a commit or leaves the branch. ([#150](https://github.com/ThyMystifiedSky/GitCraft/pull/150))
@@ -343,6 +344,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Security
 
+- Verify Forgejo tokens before saving them and keep credentials out of hosting authentication errors. ([#171](https://github.com/ThyMystifiedSky/GitCraft/pull/171))
 - Update the Rust cookie and URL libraries to address two new security advisories.
 - Limit GitCraft hosting credentials to explicit network commands and refuse editor saves that resolve outside the repository.
 

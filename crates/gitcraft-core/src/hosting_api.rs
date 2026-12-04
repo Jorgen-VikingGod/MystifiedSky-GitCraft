@@ -1,7 +1,7 @@
 //! Pull requests, issues, comments, Launchpad, repositories to clone and SSH keys for every integration
 //! (see hosting.rs for connections, sign-in and remotes).
 
-use crate::hosting::{api_base, auth, config, host_of, http, label, secret_get, secret_name, Auth, RemoteRepo};
+use crate::hosting::{api_base, auth, config, forgejo_base_url, host_of, http, label, secret_get, secret_name, Auth, RemoteRepo};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -48,8 +48,17 @@ pub struct Comment {
     pub created: String,
 }
 
+fn collect(id: &str, url: &str) -> Result<Value, String> {
+    crate::pagination::collect(url, |next| {
+        if id == "forgejo" && !crate::hosting::forgejo_api_url(&config().forgejo_host, next) {
+            return Err("The repository service returned a URL outside the configured Forgejo API path.".into());
+        }
+        crate::hosting::http_page("GET", next, &auth(id)?, None)
+    })
+}
+
 fn get(id: &str, path: &str) -> Result<Value, String> {
-    crate::pagination::collect(&format!("{}{path}", api_base(id)), |url| crate::hosting::http_page("GET", url, &auth(id)?, None))
+    collect(id, &format!("{}{path}", api_base(id)))
 }
 
 fn send(id: &str, method: &str, path: &str, body: Value) -> Result<Value, String> {
@@ -393,7 +402,7 @@ fn bbs_path(r: &RemoteRepo) -> String {
 }
 
 fn rget(r: &RemoteRepo, url: &str) -> Result<Value, String> {
-    crate::pagination::collect(url, |next| crate::hosting::http_page("GET", next, &auth(&r.service)?, None))
+    collect(&r.service, url)
 }
 
 fn rsend(r: &RemoteRepo, method: &str, url: &str, body: Value) -> Result<Value, String> {
@@ -1913,6 +1922,7 @@ pub fn ssh_keys_page(id: &str) -> String {
         "bitbucket" => "https://bitbucket.org/account/settings/ssh-keys/".into(),
         "bitbucket-server" => format!("https://{h}/plugins/servlet/ssh/account/keys"),
         "azure" => format!("https://dev.azure.com/{}/_usersSettings/keys", config().azure_org.trim()),
+        "forgejo" => forgejo_base_url(&config().forgejo_host).map(|base| format!("{base}/user/settings/keys")).unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -1921,7 +1931,7 @@ pub fn ssh_keys_page(id: &str) -> String {
 pub fn add_ssh_key(id: &str, title: &str, key: &str) -> Result<(), String> {
     let key = key.trim();
     match id {
-        "github" | "github-enterprise" | "gitlab" | "gitlab-self" => send(id, "POST", "/user/keys", json!({ "title": title, "key": key })).map(|_| ()),
+        "github" | "github-enterprise" | "gitlab" | "gitlab-self" | "forgejo" => send(id, "POST", "/user/keys", json!({ "title": title, "key": key })).map(|_| ()),
         "bitbucket" => {
             let uuid = s(&get(id, "/user")?["uuid"]);
             send(id, "POST", &format!("/users/{}/ssh-keys", q(&uuid)), json!({ "key": key, "label": title })).map(|_| ())
