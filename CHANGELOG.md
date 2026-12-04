@@ -6,7 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
-- Hovering an author picture or initials in the graph shows the author's name and email.
+- Hovering an author picture or initials in the graph shows the author's name and email. ([#172](https://github.com/ThyMystifiedSky/GitCraft/pull/172))
 - Connect to self-hosted Forgejo instances using their full HTTPS URL, including a reverse-proxy path. Repository and branch links use the configured instance. ([#171](https://github.com/ThyMystifiedSky/GitCraft/pull/171))
 - Windows Preferences list detected Git installations and let you browse to another executable. ([#166](https://github.com/ThyMystifiedSky/GitCraft/pull/166))
 - The Activity Log shows how long Git commands took, including failed commands, and highlights commands that took at least two seconds. ([#158](https://github.com/ThyMystifiedSky/GitCraft/pull/158))
