@@ -16,6 +16,8 @@ Report security vulnerabilities privately using the process in [SECURITY.md](SEC
 
 Choose a [good first issue](https://github.com/MystifiedSky/GitCraft/labels/good%20first%20issue) or propose a focused improvement. Docs, translations, and reproducible test cases all help. Comment on the issue when you start so others can coordinate. Open an issue before investing in a large feature or architectural change. See the [roadmap](docs/ROADMAP.md) for current priorities and the [code map](docs/ARCHITECTURE.md) for where to start.
 
+Follow the [architecture and dependency policy](docs/ARCHITECTURE_POLICY.md) when changing a core workflow or adding a dependency. For a core subsystem replacement, document the alternatives and include the write-up in your PR. A maintainer must approve the change there before merge. The policy applies equally to human and AI-assisted contributions.
+
 ## Build and check a change
 
 Install Git and stable Rust, and Node.js 22.12 or later for the release-script tests. On Windows, also install Visual Studio Build Tools with the **Desktop development with C++** workload and a Windows SDK. See [TESTING.md](TESTING.md) for Linux and macOS prerequisites. From the directory containing `Cargo.toml`:
@@ -39,7 +41,7 @@ See [TESTING.md](TESTING.md) for Ubuntu/WSL and macOS setup and the desktop smok
 - Include before and after screenshots for visible changes, using sample data.
 - For bug fixes, include a regression test or repeatable manual steps. Use the [test selection guide](TESTING.md#choose-the-right-checks) to find the closest coverage.
 - Document notable changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). Use the existing categories and describe what users will notice. After opening the PR, append its link to the relevant bullet so the GitHub release can link to the review and credit you. See the [release guide](RELEASING.md#changelog) for the format. Leave published release sections and comparison links alone.
-- Keep dependency lockfiles in sync and explain dependency changes.
+- Keep `Cargo.lock` in sync and explain dependency changes. For significant additions or updates, include the review evidence described in the [architecture and dependency policy](docs/ARCHITECTURE_POLICY.md).
 
 Contributions are distributed under the project's [GPL-3.0-only license](LICENSE). For third-party code, icons, fonts, or other assets, include the source and license and retain the original notices. Use original work, public specifications, or suitably licensed material. AI assistance is allowed and must be disclosed in every pull request except automated updates opened by GitHub Dependabot. Select the applicable option in the PR template. If you used AI, name the tools and any known models, explain what they helped with, and describe how you verified the result. You are responsible for the submitted changes.
 

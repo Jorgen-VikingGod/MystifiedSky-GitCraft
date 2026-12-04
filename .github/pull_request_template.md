@@ -6,6 +6,10 @@
 
 <!-- Link relevant issues when they exist. Use “Closes #…” only when this PR completes the issue. -->
 
+## Architecture and dependencies
+
+<!-- See the architecture and dependency policy at https://github.com/ThyMystifiedSky/GitCraft/blob/main/docs/ARCHITECTURE_POLICY.md. For a significant architectural change or subsystem replacement, include or link to the decision write-up. Summarize why the existing implementation or an optional integration is insufficient, the tradeoffs, and the migration and rollback plans. A maintainer must approve the change in this PR before merge. For a new dependency, explain its purpose and scope. For a significant addition or update, include the security, licensing, compatibility, performance, and maintenance review, including relevant transitive and build-time changes. Delete this section when it does not apply. -->
+
 ## Verification
 
 <!-- List the checks you ran and their results. For a bug fix, point to the regression test or give repeatable manual steps. Include the platform, Git version, or package format when relevant. Use a disposable repository to verify effects on refs, the staging area, and working files. -->

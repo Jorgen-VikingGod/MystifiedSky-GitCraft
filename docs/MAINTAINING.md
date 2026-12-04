@@ -12,6 +12,7 @@ Use these review practices as responsibilities are shared across more contributo
 
 ## Review a pull request
 
+- Apply the [architecture and dependency policy](ARCHITECTURE_POLICY.md) to significant architectural and dependency changes. Check the recorded decision and approval where required, and confirm review of security-sensitive updates on the revision being merged.
 - Check that the PR describes one clear change and includes enough evidence for another person to repeat the relevant checks. Ask for focused revisions or a split when a diff is hard to verify.
 - For changes that write Git state, inspect the success and failure paths. Check the relevant refs, index, and working tree on a disposable repository. For UI changes, ask for before and after screenshots with sample data. For platform changes, identify the native platforms tested and any verification still pending.
 - Separate changes required for correctness from optional suggestions. Record blockers in the PR so the author and later reviewers can see what remains.
