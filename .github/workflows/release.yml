@@ -214,9 +214,8 @@ jobs:
           pattern: release-*
           path: bundles
       - name: Install the update signature verifier
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y minisign
+        timeout-minutes: 8
+        run: bash scripts/install-ci-apt-packages.sh minisign
       - name: Prepare installers and the update manifest
         env:
           VERSION: ${{ needs.version.outputs.number }}
