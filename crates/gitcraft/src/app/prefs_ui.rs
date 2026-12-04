@@ -38,6 +38,8 @@ pub struct PrefsUi {
     /// Preferences close, as they would be when the field loses focus.
     pub pending: HashMap<String, (Target, Pending)>,
     pub versions: Option<Loaded<gitcraft_core::prefs::Versions>>,
+    #[cfg(windows)]
+    git_installations: Option<Loaded<Vec<String>>>,
     pub service: String,
     pub models: Option<(String, Loaded<Vec<gitcraft_core::ai_models::Model>>)>,
     pub test: Option<(String, bool, String)>,
@@ -47,6 +49,7 @@ pub struct PrefsUi {
     pub lfs: Option<gitcraft_core::manage::LfsInfo>,
     pub sparse: Option<gitcraft_core::manage::SparseInfo>,
     pub submodules: Option<Vec<gitcraft_core::manage::Submodule>>,
+    credential_presence: Option<Loaded<gitcraft_core::credential_status::Presence>>,
     theme_preview: Option<super::theme::Theme>,
 }
 
@@ -77,7 +80,7 @@ struct PrefSection {
 }
 
 const GENERAL_SECTIONS: [PrefSection; 14] = [
-    PrefSection { id: "general", label: "General", icon: Icon::Cog, tasks: "Auto-fetch interval, prune deleted branches, default clone folder and branch, submodules, long paths and line-ending defaults, updates, language, dates" },
+    PrefSection { id: "general", label: "General", icon: Icon::Cog, tasks: "Auto-fetch interval, prune deleted branches, default clone folder and branch, submodules, Git executable, long paths and line-ending defaults, updates, language, dates" },
     PrefSection { id: "profiles", label: "Profiles", icon: Icon::Users, tasks: "Profile preferences, Git author name and email, global .gitconfig sync, accounts" },
     PrefSection { id: "ssh", label: "SSH", icon: Icon::ShieldCheck, tasks: "SSH agent, SSH keys, authentication, private and public keys" },
     PrefSection { id: "integrations", label: "Integrations", icon: Icon::Plug, tasks: "Connect a hosting account, GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo, Codeberg, Jira, Trello" },
@@ -645,6 +648,7 @@ impl App {
             });
             // Edits in the section left are saved, as a click elsewhere would save them.
             if pui.section != section_before {
+                pui.credential_presence = None;
                 self.save_pending(&mut pui);
             }
             let body = Rect::from_min_max(pos2(nav.right() + 1.0, area.top()), area.max);
@@ -961,6 +965,35 @@ impl App {
         }
     }
 
+    #[cfg(windows)]
+    fn git_installation_picker(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {
+        if pui.git_installations.is_none() {
+            pui.git_installations = Some(Loaded::Loading);
+            self.spawn(|| {
+                let installations = gitcraft_core::prefs::windows_git_installations();
+                super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if let Some(prefs) = app.prefs.as_mut() {
+                        prefs.git_installations = Some(Loaded::Ready(installations));
+                    }
+                }))
+            });
+        }
+
+        let mut options = vec![("", "Use Git on PATH")];
+        if let Some(Loaded::Ready(installations)) = &pui.git_installations {
+            options.extend(installations.iter().map(|path| (path.as_str(), path.as_str())));
+        }
+        row(ui, "Git Executable", "Choose an installed Git or browse to git.exe. For shell-based hooks, choose the full Git for Windows installation that supplies sh.exe.", None, None, false, |ui| {
+            let target = Target::Setting("gitPath".into());
+            let dropdown_w = (ui.available_width() - 100.0).max(60.0);
+            ui.allocate_ui(vec2(dropdown_w, 28.0), |ui| self.select(ui, target.clone(), &options));
+            if widgets::button(ui, Kind::Default, Some(Icon::FolderOpen), "Browse", 28.0, true).clicked() {
+                let dialog = craft_dialogs::FileDialog::open().title("Git executable").filter("Executable", &["exe"]);
+                self.pickers.ask(dialog, super::dialogs::Pick::Pref(target));
+            }
+        });
+    }
+
     fn general_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi, section: &str) {
         let s = |k: &str| Target::Setting(k.into());
         let c = p();
@@ -981,6 +1014,8 @@ impl App {
                 let bad = b.chars().any(|ch| ch.is_whitespace() || "~^:?*[\\".contains(ch)).then_some("That isn't a valid branch name.");
                 row(ui, "Default Branch Name", "Sets the default branch name when initializing new repositories.", None, bad, false, |ui| self.text(ui, pui, s("defaultBranch"), "main", false));
                 row(ui, "Delete \".orig\" files after merging", "", None, None, false, |ui| self.toggle(ui, s("deleteOrigAfterMerge"), true));
+                #[cfg(windows)]
+                self.git_installation_picker(ui, pui);
                 let autocrlf = |scope: &str| Target::Config(scope.into(), None, "core.autocrlf".into());
                 let autocrlf_help = global_default_help("core.autocrlf", &self.pref(&autocrlf("global")), &self.pref(&autocrlf("system")));
                 row(ui, "Git Config Default: core.autocrlf", &autocrlf_help, None, None, false, |ui| self.select(ui, autocrlf("global"), &[("", "(not set)"), ("true", "true"), ("input", "input"), ("false", "false")]));
@@ -1009,15 +1044,7 @@ impl App {
                         self.profile_preference_details(ui, "pullMode", pull_mode_label(&key));
                     });
                 });
-                row(ui, "Forget all Usernames and Passwords", "Asks Git Credential Manager to forget what it saved for the connected services.", None, None, false, |ui| {
-                    if pbutton(ui, "Forget All", Kind::Default, true) {
-                        let i: Value = self.settings.get("integrations").unwrap_or_default();
-                        let hosts: Vec<String> = ["github.com", "gitlab.com", "bitbucket.org", "dev.azure.com"].iter().map(|s| s.to_string()).chain(["githubEnterpriseHost", "gitlabHost", "bitbucketServerHost", "forgejoHost", "giteaHost"].iter().filter_map(|k| i.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))).collect();
-                        self.prefs_task("forget", move || Ok(gitcraft_core::prefs::forget_credentials(&hosts)), |app, n| {
-                            app.toast(true, if n > 0 { format!("Forgot saved credentials for {n} host{}", if n == 1 { "" } else { "s" }) } else { "GitCraft has no stored user/pass credentials to remove".into() })
-                        });
-                    }
-                });
+                self.credential_cleanup(ui, pui);
                 row(ui, "Usage data and bug reports", "GitCraft doesn't send usage data or bug reports anywhere.", None, None, false, |ui| {
                     ui.label(egui::RichText::new("Nothing is sent").size(12.5).color(c.fg3));
                 });
@@ -1303,6 +1330,53 @@ impl App {
                 });
             }
         }
+    }
+
+    fn credential_cleanup(&mut self, ui: &mut Ui, prefs: &mut PrefsUi) {
+        use gitcraft_core::credential_status::{self, Presence};
+
+        let hosts = |settings: &crate::settings::Store| {
+            let integrations: Value = settings.get("integrations").unwrap_or_default();
+            ["github.com", "gitlab.com", "bitbucket.org", "dev.azure.com"].into_iter().map(str::to_owned)
+                .chain(["githubEnterpriseHost", "gitlabHost", "bitbucketServerHost", "forgejoHost", "giteaHost"].iter()
+                    .filter_map(|key| integrations.get(*key).and_then(Value::as_str))
+                    .filter(|host| !host.is_empty()).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        if prefs.credential_presence.is_none() {
+            let requested_hosts = hosts(&self.settings);
+            prefs.credential_presence = Some(Loaded::Loading);
+            self.spawn(move || {
+                let presence = credential_status::for_hosts(&requested_hosts);
+                super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if let Some(prefs) = app.prefs.as_mut() {
+                        prefs.credential_presence = Some(Loaded::Ready(presence));
+                    }
+                }))
+            });
+        }
+        let busy = self.prefs_data.busy.iter().any(|job| job == "forget");
+        let (enabled, help) = match prefs.credential_presence.as_ref() {
+            Some(Loaded::Ready(Presence::Present)) => (true, "Asks the configured Git credential helper to forget saved HTTPS credentials for the services listed in Integrations."),
+            Some(Loaded::Ready(Presence::Empty)) => (false, "There are no saved HTTPS credentials to remove for these services."),
+            Some(Loaded::Ready(Presence::Unknown) | Loaded::Failed(_)) => (true, "GitCraft couldn't check your configured credential store. You can still ask Git to forget credentials for these services."),
+            _ => (false, "Checking for saved HTTPS credentials?"),
+        };
+        row(ui, "Forget all Usernames and Passwords", help, None, None, false, |ui| {
+            if pbutton(ui, if busy { "Forgetting?" } else { "Forget All" }, Kind::Default, enabled && !busy) {
+                let hosts = hosts(&self.settings);
+                self.prefs_task("forget", move || Ok(gitcraft_core::prefs::forget_credentials(&hosts)), |app, processed| {
+                    if let Some(prefs) = app.prefs.as_mut() {
+                        prefs.credential_presence = None;
+                    }
+                    if processed == 0 {
+                        app.toast(false, "Git could not process the credential removal request.");
+                    } else {
+                        app.toast(true, format!("Asked Git to forget credentials for {processed} host{}.", if processed == 1 { "" } else { "s" }));
+                    }
+                });
+            }
+        });
     }
 
     fn profiles_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {

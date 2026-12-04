@@ -6,6 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Windows Preferences list detected Git installations and let you browse to another executable. ([#166](https://github.com/ThyMystifiedSky/GitCraft/pull/166))
 - The Activity Log shows how long Git commands took, including failed commands, and highlights commands that took at least two seconds. ([#158](https://github.com/ThyMystifiedSky/GitCraft/pull/158))
 - Select several adjacent commits on the checked-out branch and choose “Squash N commits” from their context menu to combine them into the oldest one. The option stays disabled when the selection skips a commit or leaves the branch. ([#150](https://github.com/ThyMystifiedSky/GitCraft/pull/150))
 - When pushing a branch from its menu is rejected because the remote has other commits, Force Push is offered for that branch without checking it out. It uses the same review and lease as the toolbar's Force Push and refuses if the branch, destination or remote tip changed. ([#145](https://github.com/MystifiedSky/GitCraft/pull/145))
@@ -204,12 +205,16 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- On Windows, GitCraft draws on the GPU that Windows gives apps by default, like other apps, instead of asking for the power-saving GPU. On a laptop with two GPUs, a window moved to a monitor wired to the other GPU, or reopened there after an update, no longer flickers. Choose GitCraft's GPU in Windows Settings > System > Display > Graphics. ([#169](https://github.com/ThyMystifiedSky/GitCraft/pull/169))
+- Build the two halves of the universal macOS installer on separate Apple Silicon and Intel runner pools, so both builds no longer compete for the same Apple Silicon runner capacity. ([#168](https://github.com/ThyMystifiedSky/GitCraft/pull/168))
+
 - Discarding an unstaged edit preserves a staged rename and keeps an Undo backup. Stashing the file saves both sides of the rename before removing them from the working tree. ([#161](https://github.com/ThyMystifiedSky/GitCraft/pull/161))
 - Applying an individual stashed file leaves the restored change unstaged. If there are staged changes, GitCraft asks you to commit or unstage them first. ([#153](https://github.com/ThyMystifiedSky/GitCraft/pull/153))
 - Editing a stash message keeps it in its original position in repositories with file-backed refs. ([#162](https://github.com/ThyMystifiedSky/GitCraft/pull/162))
 - Narrowing a single-lane graph keeps the lane visible without a dark overflow shadow. ([#159](https://github.com/ThyMystifiedSky/GitCraft/pull/159))
 - The graph loads one extra window of history when needed to find the checked-out commit. Older checkouts can be reached directly from the graph. ([#163](https://github.com/ThyMystifiedSky/GitCraft/pull/163))
 - Build Linux AppImages with a launcher that all users can run. ([#148](https://github.com/ThyMystifiedSky/GitCraft/pull/148))
+- Preferences disable Forget All when GitCraft can verify there are no saved HTTPS credentials for the supported services. ([#167](https://github.com/ThyMystifiedSky/GitCraft/pull/167))
 - On Windows laptops with two GPUs, the window no longer flickers while it repaints on a monitor wired to the discrete GPU. GitCraft now draws on the GPU of the display it opens on, and keeps using the power-saving GPU on the laptop's own screen. ([#146](https://github.com/MystifiedSky/GitCraft/pull/146))
 - Checking out a branch in a clean working tree scrolls the graph to its tip and highlights the commit, even if older history needs to load. ([#164](https://github.com/ThyMystifiedSky/GitCraft/pull/164))
 - When core.autocrlf isn't set in your global Git config, Preferences > General names the value Git uses from the system config instead of showing only “(not set)”. Git for Windows turns it on there. ([#149](https://github.com/ThyMystifiedSky/GitCraft/pull/149))
