@@ -206,7 +206,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
-- Hovering the first branch or tag label of a commit with several refs no longer shows a tooltip over the stack that lists the others.
+- Hovering the first branch or tag label of a commit with several refs no longer shows a tooltip over the stack that lists the others. ([#173](https://github.com/ThyMystifiedSky/GitCraft/pull/173))
 - Linux CI and release builds use Ubuntu's HTTPS package archives directly, with a separate timeout for package setup when an archive is unavailable. ([#170](https://github.com/ThyMystifiedSky/GitCraft/pull/170))
 
 - On Windows, GitCraft draws on the GPU that Windows gives apps by default, like other apps, instead of asking for the power-saving GPU. On a laptop with two GPUs, a window moved to a monitor wired to the other GPU, or reopened there after an update, no longer flickers. Choose GitCraft's GPU in Windows Settings > System > Display > Graphics. ([#169](https://github.com/ThyMystifiedSky/GitCraft/pull/169))
