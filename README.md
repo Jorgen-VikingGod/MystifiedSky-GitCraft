@@ -74,6 +74,12 @@
 
 **More tools, fewer interruptions.** Git LFS, sparse checkout, tags, patch import and export, early conflict checks, a command palette, four themes, and preferences for your editor, terminal, SSH, and signing. Signed updates download in the background and are ready when you restart.
 
+### Connect a self-hosted Forgejo instance
+
+In **Preferences ? Integrations ? Forgejo (Self-Hosted)**, enter your instance's public HTTPS URL, such as `https://git.example.com/forgejo`. Include the port and reverse-proxy path if your instance uses them. Generate a personal access token under **Settings ? Applications** on your Forgejo instance and save it in GitCraft. Grant the permissions needed for the repositories and actions you use. Enter your Forgejo username for Git operations over HTTPS, or use your existing SSH key for an SSH remote.
+
+Choose **Forgejo (Self-Hosted)** in Clone or Initialize a Repository. GitCraft also recognizes matching remotes in repositories you've already opened and uses the integration for their pull requests and issues.
+
 ## Download
 
 GitCraft is available for **Windows, Linux, and macOS**.

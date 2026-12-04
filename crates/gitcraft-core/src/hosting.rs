@@ -169,6 +169,36 @@ fn url_authority(url: &url::Url) -> &str {
     url.as_str().strip_prefix("https://").unwrap_or_default().split('/').next().unwrap_or_default()
 }
 
+/// The public HTTPS URL of a Forgejo instance, including its reverse-proxy path.
+pub fn forgejo_base_url(address: &str) -> Option<String> {
+    configured_https(address).map(|url| url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Verify a replacement token before it is written to the credential store.
+pub fn verify_forgejo_token(address: &str, token: &str) -> Result<(), String> {
+    forgejo_account(address, &Auth::Header("Authorization", format!("token {token}"))).map(drop)
+}
+
+fn forgejo_account(address: &str, auth: &Auth) -> Result<String, String> {
+    let base = forgejo_base_url(address).ok_or("Enter the public HTTPS URL of your Forgejo instance.")?;
+    let account = http("GET", &format!("{base}/api/v1/user"), auth, None).map_err(|error| {
+        if error.starts_with("401:") {
+            "Forgejo did not accept the token. Generate a personal access token under Settings > Applications on this instance.".into()
+        } else {
+            error
+        }
+    })?;
+    account["login"].as_str().filter(|login| !login.is_empty()).map(str::to_owned)
+        .ok_or_else(|| "The address did not return a Forgejo account. Check the instance URL, including its proxy path.".into())
+}
+
+pub(crate) fn forgejo_api_url(address: &str, endpoint: &str) -> bool {
+    configured_https(address).zip(url::Url::parse(endpoint).ok()).is_some_and(|(base, url)| {
+        url.origin() == base.origin() && url.username().is_empty() && url.password().is_none()
+            && url.path().starts_with(&format!("{}/api/v1/", base.path().trim_end_matches('/')))
+    })
+}
+
 pub fn azure_server_base() -> Option<String> {
     let url = configured_https(&config().azure_server_collection)?;
     if url.path() == "/" { return None; }
@@ -187,7 +217,8 @@ pub fn host_of(id: &str) -> String {
         "bitbucket-server" => clean_host(&c.bitbucket_server_host),
         "azure" => "dev.azure.com".into(),
         "azure-server" => configured_https(&c.azure_server_collection).filter(|url| url.path() != "/").map(|url| url_authority(&url).to_owned()).unwrap_or_default(),
-        "gitea" | "forgejo" => configured_https(if id == "gitea" { &c.gitea_host } else { &c.forgejo_host }).filter(|url| url.path() == "/").map(|url| url_authority(&url).to_owned()).unwrap_or_default(),
+        "gitea" => configured_https(&c.gitea_host).filter(|url| url.path() == "/").map(|url| url_authority(&url).to_owned()).unwrap_or_default(),
+        "forgejo" => configured_https(&c.forgejo_host).map(|url| url_authority(&url).to_owned()).unwrap_or_default(),
         "codeberg" => "codeberg.org".into(),
         "jira" => clean_host(&c.jira_site),
         "jira-server" => clean_host(&c.jira_server_host),
@@ -206,7 +237,8 @@ pub fn api_base(id: &str) -> String {
         "bitbucket-server" => format!("https://{h}/rest/api/1.0"),
         "azure" => format!("https://dev.azure.com/{}", config().azure_org.trim()),
         "azure-server" => azure_server_base().unwrap_or_default(),
-        "gitea" | "forgejo" | "codeberg" => format!("https://{h}/api/v1"),
+        "gitea" | "codeberg" => format!("https://{h}/api/v1"),
+        "forgejo" => forgejo_base_url(&config().forgejo_host).map(|base| format!("{base}/api/v1")).unwrap_or_default(),
         "jira" => format!("https://{h}/rest/api/3"),
         "jira-server" => format!("https://{h}/rest/api/2"),
         "trello" => "https://api.trello.com/1".into(),
@@ -256,7 +288,7 @@ pub fn http(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result
 }
 
 pub fn http_page(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result<HttpPage, String> {
-    let result = if let Auth::Managed(id, token) = auth {
+    if let Auth::Managed(id, token) = auth {
         let can_retry = matches!(method, "GET" | "HEAD");
         let replay = if can_retry { body.clone() } else { None };
         let result = http_page_request(method, url, auth, body);
@@ -267,30 +299,27 @@ pub fn http_page(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> R
                         return Err("The integration sign-in was refreshed. Try the action again.".into());
                     }
                     let updated = Auth::Managed(id.clone(), refreshed);
-                    return redact_http_error(http_page_request(method, url, &updated, replay), &updated);
+                    return http_page_request(method, url, &updated, replay);
                 }
                 Ok(None) => result,
                 Err(error) => return Err(error),
             }
         } else { result }
-    } else { http_page_request(method, url, auth, body) };
-    redact_http_error(result, auth)
+    } else { http_page_request(method, url, auth, body) }
 }
 
-fn redact_http_error(result: Result<HttpPage, String>, auth: &Auth) -> Result<HttpPage, String> {
-    result.map_err(|mut error| {
-        let secrets = match auth {
-            Auth::Managed(id, token) if id == "azure" && !token.starts_with("eyJ") => vec![token.clone(), b64(&format!(":{token}"))],
-            Auth::Header("Authorization", value) if value.starts_with("token ") => vec![value[6..].to_owned(), value.clone()],
-            Auth::Bearer(value) | Auth::Header(_, value) | Auth::Managed(_, value) => vec![value.clone()],
-            Auth::Basic(user, password) => vec![password.clone(), b64(&format!("{user}:{password}"))],
-            Auth::Trello(key, token) => vec![key.clone(), token.clone()],
-        };
-        for secret in secrets.into_iter().filter(|s| !s.is_empty()) {
-            error = error.replace(&crate::hosting_api::q(&secret), "[redacted]").replace(&secret, "[redacted]");
-        }
-        error
-    })
+fn redact_http_error(mut error: String, auth: &Auth) -> String {
+    let secrets = match auth {
+        Auth::Managed(id, token) if id == "azure" && !token.starts_with("eyJ") => vec![token.clone(), b64(&format!(":{token}"))],
+        Auth::Header("Authorization", value) if value.starts_with("token ") => vec![value[6..].to_owned(), value.clone()],
+        Auth::Bearer(value) | Auth::Header(_, value) | Auth::Managed(_, value) => vec![value.clone()],
+        Auth::Basic(user, password) => vec![password.clone(), b64(&format!("{user}:{password}"))],
+        Auth::Trello(key, token) => vec![key.clone(), token.clone()],
+    };
+    for secret in secrets.into_iter().filter(|s| !s.is_empty()) {
+        error = error.replace(&crate::hosting_api::q(&secret), "[redacted]").replace(&secret, "[redacted]");
+    }
+    error
 }
 
 fn http_page_request(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result<HttpPage, String> {
@@ -331,6 +360,10 @@ fn http_page_request(method: &str, url: &str, auth: &Auth, body: Option<Value>) 
             let mut response = request.send().await.map_err(transport_error)?;
             let status = response.status().as_u16();
             if (300..400).contains(&status) { return Err("The hosting service redirected this authenticated request. Update its configured address; credentials were not forwarded.".into()); }
+            // Authentication responses can echo the token or just part of it.
+            if status == 401 {
+                return Err("401: The service did not accept the credentials. Reconnect in Preferences > Integrations.".into());
+            }
             let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
             let link = header("Link"); let next_page = header("X-Next-Page"); let continuation = header("X-MS-ContinuationToken");
             let retry_after = header("Retry-After");
@@ -355,7 +388,9 @@ fn http_page_request(method: &str, url: &str, auth: &Auth, body: Option<Value>) 
                     backoff.lock().unwrap_or_else(|error| error.into_inner()).insert(origin, until);
                     return Err(rate_limit_message(until));
                 }
-                let hint = match status { 401 => " - the token was not accepted; reconnect in Preferences > Integrations", 403 => " - the token may be missing a permission", _ => "" };
+                let hint = if status == 403 { " - the token may be missing a permission" } else { "" };
+                // Redact before truncating, which could leave a partial token in the message.
+                let message = redact_http_error(message.to_owned(), auth);
                 return Err(format!("{status}: {}{hint}", message.chars().take(300).collect::<String>()));
             }
             Ok(HttpPage { value, link, next_page, continuation })
@@ -459,7 +494,8 @@ pub struct ServiceStatus {
 pub fn whoami_id(id: &str) -> Result<String, String> {
     let get = |path: &str| http("GET", &format!("{}{path}", api_base(id)), &auth(id)?, None);
     let v = match id {
-        "github" | "github-enterprise" | "gitea" | "forgejo" | "codeberg" => return get("/user").map(|v| s(&v["login"])),
+        "github" | "github-enterprise" | "gitea" | "codeberg" => return get("/user").map(|v| s(&v["login"])),
+        "forgejo" => return forgejo_account(&config().forgejo_host, &auth(id)?),
         "gitlab" | "gitlab-self" => return get("/user").map(|v| s(&v["username"])),
         "bitbucket" => get("/user")?,
         "bitbucket-server" => {
@@ -588,7 +624,12 @@ pub fn sync_git_credentials(gitlab_host: &str) {
             "codeberg" => c.codeberg_user.trim().to_owned(),
             _ => "gitcraft".to_string(),
         };
-        let credential_scope = if id == "azure-server" { azure_server_base().and_then(|base| base.strip_prefix("https://").map(str::to_owned)).unwrap_or_default() } else { host };
+        let scoped_base = match id {
+            "azure-server" => azure_server_base(),
+            "forgejo" => forgejo_base_url(&c.forgejo_host),
+            _ => None,
+        };
+        let credential_scope = scoped_base.and_then(|base| base.strip_prefix("https://").map(str::to_owned)).unwrap_or(host);
         if !credential_scope.is_empty() && (!matches!(id, "gitea" | "forgejo" | "codeberg") || !user.is_empty()) {
             t.push((credential_scope, user, tok));
         }
@@ -616,6 +657,48 @@ pub struct RemoteRepo {
     /// "owner/repo", "group/sub/project", Bitbucket Data Center "PROJECT/repo", Azure "org/project/repo".
     pub path: String,
     pub web: String,
+}
+
+/// Match the Forgejo instance's web path for HTTPS and its repository path for SSH.
+pub(crate) fn forgejo_remote(address: &str, remote: &str) -> Option<RemoteRepo> {
+    let base = configured_https(address)?;
+    let remote = remote.trim();
+    // Forgejo advertises SCP-style SSH URLs without the HTTP proxy prefix.
+    let parsed = if let Some(scp) = remote.strip_prefix("git@") {
+        let (host, path) = if let Some((host, path)) = scp.split_once("]:") {
+            (format!("{host}]"), path)
+        } else {
+            let (host, path) = scp.split_once(':')?;
+            (host.to_owned(), path)
+        };
+        url::Url::parse(&format!("ssh://git@{host}/{path}")).ok()?
+    } else {
+        url::Url::parse(remote).ok()?
+    };
+    if parsed.query().is_some() || parsed.fragment().is_some() { return None; }
+    let path = match parsed.scheme() {
+        "https" if parsed.origin() == base.origin() => {
+            let prefix = base.path().trim_end_matches('/');
+            parsed.path().strip_prefix(prefix)?.strip_prefix('/')?
+        }
+        "ssh" if parsed.host_str()?.eq_ignore_ascii_case(base.host_str()?) => parsed.path().strip_prefix('/')?,
+        _ => return None,
+    };
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
+    let (owner, repo) = path.split_once('/')?;
+    let encoded = path.to_ascii_lowercase();
+    if owner.is_empty() || repo.is_empty() || repo.contains('/') || repo == "." || repo == ".."
+        || encoded.contains("%2f") || encoded.contains("%5c")
+    {
+        return None;
+    }
+    Some(RemoteRepo {
+        provider: Provider::Gitea,
+        service: "forgejo".into(),
+        host: url_authority(&base).to_owned(),
+        path: path.to_owned(),
+        web: format!("{}/{path}", base.as_str().trim_end_matches('/')),
+    })
 }
 
 /// Understands https://host/owner/repo(.git), git@host:owner/repo(.git), ssh://git@host[:port]/owner/repo, and the
@@ -676,14 +759,15 @@ pub fn parse_remote(url: &str, gitlab_host: &str) -> Option<RemoteRepo> {
     if !gl_self.is_empty() && host == gl_self {
         return simple(Provider::Gitlab, "gitlab-self");
     }
-    for (service, configured) in [("gitea", &c.gitea_host), ("forgejo", &c.forgejo_host)] {
-        if let Some(domain) = configured_https(configured).filter(|domain| domain.path() == "/") {
-            let authority = url_authority(&domain);
-            if (host.eq_ignore_ascii_case(authority) || ((u.starts_with("ssh://") || u.starts_with("git@")) && domain.host_str() == Some(host.as_str())))
-                && path.split_once('/').is_some_and(|(owner, repo)| !owner.is_empty() && !repo.is_empty() && !repo.contains('/')) {
-                    return mk(Provider::Gitea, service, authority, path.clone(), format!("https://{authority}/{path}"));
-                }
+    if let Some(domain) = configured_https(&c.gitea_host).filter(|domain| domain.path() == "/") {
+        let authority = url_authority(&domain);
+        if (host.eq_ignore_ascii_case(authority) || ((u.starts_with("ssh://") || u.starts_with("git@")) && domain.host_str() == Some(host.as_str())))
+            && path.split_once('/').is_some_and(|(owner, repo)| !owner.is_empty() && !repo.is_empty() && !repo.contains('/')) {
+            return mk(Provider::Gitea, "gitea", authority, path.clone(), format!("https://{authority}/{path}"));
         }
+    }
+    if let Some(repo) = forgejo_remote(&c.forgejo_host, url) {
+        return Some(repo);
     }
     let ghe = clean_host(&c.github_enterprise_host);
     if !ghe.is_empty() && host == ghe {
@@ -717,6 +801,11 @@ pub struct RemoteAuth {
 
 pub fn https_url(url: &str) -> Option<String> {
     let u = url.trim();
+    if u.starts_with("git@") || u.starts_with("ssh://") {
+        if let Some(repo) = parse_remote(u, "").filter(|repo| repo.service == "forgejo") {
+            return Some(format!("{}.git", repo.web));
+        }
+    }
     let (host, path) = if let Some(rest) = u.strip_prefix("git@") {
         rest.split_once(':')?
     } else {
@@ -843,6 +932,67 @@ mod tests {
         assert_eq!(ssh_keys_page("github"), "https://github.com/settings/ssh/new");
         set_config(Config::default());
         assert_eq!(secret_name("github"), "github-token");
+    }
+
+    #[test]
+    fn forgejo_remotes_keep_the_proxy_path_and_match_the_configured_instance() {
+        let base = "https://Git.Example.test:8443/services/forgejo/";
+        assert_eq!(forgejo_base_url(base).as_deref(), Some("https://git.example.test:8443/services/forgejo"));
+        for remote in [
+            "https://git.example.test:8443/services/forgejo/team/repo.git",
+            "git@git.example.test:team/repo.git",
+            "ssh://git@git.example.test:2222/team/repo.git",
+        ] {
+            let parsed = forgejo_remote(base, remote).unwrap();
+            assert_eq!(parsed.service, "forgejo");
+            assert_eq!(parsed.host, "git.example.test:8443");
+            assert_eq!(parsed.path, "team/repo");
+            assert_eq!(parsed.web, "https://git.example.test:8443/services/forgejo/team/repo");
+        }
+        assert!(forgejo_remote(base, "https://git.example.test:8443/services/forgejo-other/team/repo").is_none());
+        assert!(forgejo_remote(base, "https://git.example.test:8443/team/repo").is_none());
+        assert!(forgejo_remote(base, "https://git.example.test/services/forgejo/team/repo").is_none());
+        assert!(forgejo_remote(base, "http://git.example.test:8443/services/forgejo/team/repo").is_none());
+        assert!(forgejo_remote(base, "https://git.example.test:8443/services/forgejo/team/repo%2Fnext").is_none());
+        assert!(forgejo_base_url("https://user@foo.test/code").is_none());
+        assert!(forgejo_base_url("http://foo.test/code").is_none());
+        assert!(forgejo_api_url(base, "https://git.example.test:8443/services/forgejo/api/v1/user/repos?page=2"));
+        assert!(!forgejo_api_url(base, "https://git.example.test:8443/services/forgejo-other/api/v1/user/repos"));
+        assert!(!forgejo_api_url(base, "https://git.example.test:8443/services/forgejo/api/v1/../../../other"));
+        assert!(!forgejo_api_url(base, "https://git.example.test/services/forgejo/api/v1/user"));
+        let root = forgejo_remote("git.example.test", "https://git.example.test/team/repo").unwrap();
+        assert_eq!(root.web, "https://git.example.test/team/repo");
+    }
+
+    #[test]
+    fn forgejo_proxy_credentials_are_scoped_to_the_matching_https_path() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let temp = tempfile::tempdir().unwrap();
+        let env = crate::git::credential_env(&[("git.example.test:8443/services/forgejo".into(), "fixture".into(), "fixture-token".into())]);
+        let fill = |host: &str, path: &str| {
+            let mut command = Command::new("git");
+            command.current_dir(temp.path()).args(["credential", "fill"])
+                .envs(env.iter().cloned()).env("GIT_TERMINAL_PROMPT", "0").env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", temp.path().join("empty-config")).env_remove("GIT_ASKPASS").env_remove("SSH_ASKPASS")
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            write!(child.stdin.take().unwrap(), "protocol=https\nhost={host}\npath={path}\n\n").unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let same = fill("git.example.test:8443", "services/forgejo/team/repo.git");
+        assert!(same.status.success(), "{}", String::from_utf8_lossy(&same.stderr));
+        assert!(String::from_utf8_lossy(&same.stdout).contains("password=fixture-token"));
+        for (host, path) in [
+            ("git.example.test:8443", "services/forgejo-other/team/repo.git"),
+            ("git.example.test:8443", "team/repo.git"),
+            ("git.example.test", "services/forgejo/team/repo.git"),
+        ] {
+            let other = fill(host, path);
+            assert!(!other.status.success());
+            assert!(!String::from_utf8_lossy(&other.stdout).contains("fixture-token"));
+        }
     }
 
     #[test]
@@ -983,6 +1133,38 @@ mod http_safety_tests {
         assert!(first.contains("rate limited until"), "{first}");
         assert_eq!(second, first);
         assert!(listener.accept().is_err());
+    }
+
+    #[test]
+    fn forgejo_auth_errors_do_not_echo_tokens_or_truncated_token_prefixes() {
+        let token = "example-credential-never-display";
+        for status in [401, 400] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let worker = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                let message = if status == 401 {
+                    "Forgejo rejected task token example-credential".to_owned()
+                } else {
+                    format!("{} {token}", "x".repeat(285))
+                };
+                let body = serde_json::json!({"message": message}).to_string();
+                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let auth = Auth::Header("Authorization", format!("token {token}"));
+            let error = http("GET", &format!("http://{address}/forgejo/api/v1/user"), &auth, None).err().unwrap();
+            worker.join().unwrap();
+            assert!(error.starts_with(&format!("{status}:")));
+            assert!(!error.contains("example-cred"), "{error}");
+            if status == 401 {
+                assert!(error.contains("Reconnect"));
+                assert!(!error.contains("task token"));
+            } else {
+                assert!(error.contains("[redacted]"));
+            }
+        }
     }
 
     #[test]

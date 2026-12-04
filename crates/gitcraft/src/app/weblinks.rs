@@ -70,6 +70,9 @@ pub fn web_base(remote_url: &str) -> Option<String> {
 }
 
 pub(super) fn issue_base(remote_url: &str) -> Option<String> {
+    if let Some(repo) = gitcraft_core::hosting::parse_remote(remote_url, "").filter(|repo| repo.service == "forgejo") {
+        return Some(format!("{}/issues/", repo.web));
+    }
     let base = web_base(remote_url)?;
     let parsed = url::Url::parse(&base).ok()?;
     let tail = match parsed.host_str()? {
@@ -86,6 +89,15 @@ fn enc(s: &str) -> String {
 
 /// The page for a commit, branch or tag on the remote's site.
 pub fn web_link(remote_url: &str, target: &Target) -> Option<String> {
+    if let Some(repo) = gitcraft_core::hosting::parse_remote(remote_url, "").filter(|repo| repo.service == "forgejo") {
+        let base = repo.web;
+        return Some(match target {
+            Target::Repo => base,
+            Target::Commit(sha) => format!("{base}/commit/{sha}"),
+            Target::Branch(name) => format!("{base}/src/branch/{}", enc(name)),
+            Target::Tag(name) => format!("{base}/src/tag/{}", enc(name)),
+        });
+    }
     let base = web_base(remote_url)?;
     // The site is told by its host name alone: a repository may be named after another site.
     let b = url::Url::parse(&base).ok().and_then(|u| u.host_str().map(str::to_lowercase)).unwrap_or_default();

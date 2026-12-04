@@ -108,6 +108,12 @@ For a bug fix, reproduce the original failure when practical and keep the fixtur
 
 ## Desktop smoke test
 
+### Self-hosted Forgejo
+
+1. In Preferences > Integrations > Forgejo (Self-Hosted), enter a disposable instance's public HTTPS URL with a reverse-proxy path. Generate a token and confirm the token page stays under that path. Save the token and enter the account username for HTTPS Git operations.
+2. Clone a repository from the hosted list and open its pull requests and issues. Verify the repository, branch, and tag links use the same instance path. Repeat with the SSH clone URL if SSH is enabled.
+3. Create a disposable repository under the same integration and verify its HTTPS remote keeps the proxy path.
+
 ### macOS repository tabs and terminal
 
 1. In an installed build, open the sample project and a second repository tab. Try **⌃ Tab** and **⌃ ⇧ Tab** to cycle through the tabs. Also try **⌘ ⇧ ]** and **⌘ ⇧ [**.

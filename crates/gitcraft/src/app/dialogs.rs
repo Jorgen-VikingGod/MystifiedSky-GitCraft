@@ -1708,6 +1708,6 @@ pub const SERVICE_SOURCES: [(&str, &str); 11] = [
     ("azure", "Azure DevOps"),
     ("azure-server", "Azure DevOps Server"),
     ("gitea", "Gitea"),
-    ("forgejo", "Forgejo"),
+    ("forgejo", "Forgejo (Self-Hosted)"),
     ("codeberg", "Codeberg"),
 ];

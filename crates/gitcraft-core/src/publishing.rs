@@ -218,6 +218,9 @@ fn created_url(service: &str, v: &Value) -> Result<String, String> {
     if service == "azure-server" && hosting::azure_server_base().is_none_or(|base| !parsed.as_str().strip_prefix(&base).is_some_and(|path| path.starts_with('/'))) {
         return Err("The created repository belongs to a different Azure collection.".into());
     }
+    if service == "forgejo" && hosting::forgejo_remote(&hosting::config().forgejo_host, parsed.as_str()).is_none() {
+        return Err("The created repository URL is outside the configured Forgejo instance. Check Forgejo's public URL setting.".into());
+    }
     Ok(parsed.into())
 }
 

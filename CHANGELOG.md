@@ -6,6 +6,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Added
 
+- Connect to self-hosted Forgejo instances using their full HTTPS URL, including a reverse-proxy path. Repository and branch links use the configured instance.
 - Windows Preferences list detected Git installations and let you browse to another executable. ([#166](https://github.com/ThyMystifiedSky/GitCraft/pull/166))
 - The Activity Log shows how long Git commands took, including failed commands, and highlights commands that took at least two seconds. ([#158](https://github.com/ThyMystifiedSky/GitCraft/pull/158))
 - Select several adjacent commits on the checked-out branch and choose “Squash N commits” from their context menu to combine them into the oldest one. The option stays disabled when the selection skips a commit or leaves the branch. ([#150](https://github.com/ThyMystifiedSky/GitCraft/pull/150))
@@ -205,6 +206,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Forgejo checks a replacement token before saving it. Hosting errors keep authentication tokens out of error messages.
+
 - On Windows, GitCraft draws on the GPU that Windows gives apps by default, like other apps, instead of asking for the power-saving GPU. On a laptop with two GPUs, a window moved to a monitor wired to the other GPU, or reopened there after an update, no longer flickers. Choose GitCraft's GPU in Windows Settings > System > Display > Graphics. ([#169](https://github.com/ThyMystifiedSky/GitCraft/pull/169))
 - Build the two halves of the universal macOS installer on separate Apple Silicon and Intel runner pools, so both builds no longer compete for the same Apple Silicon runner capacity. ([#168](https://github.com/ThyMystifiedSky/GitCraft/pull/168))
 
@@ -341,6 +344,7 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Security
 
+- Verify Forgejo tokens before saving them and keep credentials out of hosting authentication errors.
 - Update the Rust cookie and URL libraries to address two new security advisories.
 - Limit GitCraft hosting credentials to explicit network commands and refuse editor saves that resolve outside the repository.
 
