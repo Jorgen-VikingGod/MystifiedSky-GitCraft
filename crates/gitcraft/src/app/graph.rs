@@ -1340,6 +1340,11 @@ impl App {
                                 painter.rect_stroke(label_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
                             }
                             lresp.tip("Search branches and tags on this commit")
+                        } else if more > 0 {
+                            // Hovering the label opens the stack of this commit's branches and tags, and each of its
+                            // rows has its own tooltip. A tooltip here would cover that stack.
+                            lresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), describe_ref(first, v)));
+                            lresp
                         } else {
                             lresp.tip(describe_ref(first, v) + &r2.as_ref().map(|r| format!("\n{}", describe_ref(r, v))).unwrap_or_default() + &fetch_note(first, v, &r.fetch_history) + &pr_note(first_pr))
                         };
