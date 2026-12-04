@@ -205,6 +205,8 @@ This file records notable changes to GitCraft. It follows [Keep a Changelog](htt
 
 ### Fixed
 
+- Linux CI and release builds use Ubuntu's HTTPS package archives directly, with a separate timeout for package setup when an archive is unavailable. ([#170](https://github.com/ThyMystifiedSky/GitCraft/pull/170))
+
 - On Windows, GitCraft draws on the GPU that Windows gives apps by default, like other apps, instead of asking for the power-saving GPU. On a laptop with two GPUs, a window moved to a monitor wired to the other GPU, or reopened there after an update, no longer flickers. Choose GitCraft's GPU in Windows Settings > System > Display > Graphics. ([#169](https://github.com/ThyMystifiedSky/GitCraft/pull/169))
 - Build the two halves of the universal macOS installer on separate Apple Silicon and Intel runner pools, so both builds no longer compete for the same Apple Silicon runner capacity. ([#168](https://github.com/ThyMystifiedSky/GitCraft/pull/168))
 
