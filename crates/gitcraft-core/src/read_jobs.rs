@@ -93,14 +93,14 @@ pub fn run_mutation(command: Command, input: Option<Vec<u8>>) -> GitOut {
 
 pub fn run_bounded(command: Command, input: Option<Vec<u8>>, timeout: Duration, timeout_message: &'static str) -> GitOut {
     let context = Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + timeout };
-    let output = execute(command, 64 * 1024 * 1024, input, &context, timeout_message, false);
+    let output = execute(command, 64 * 1024 * 1024, input, None, &context, timeout_message, false);
     GitOut { ok: output.ok, stdout: String::from_utf8_lossy(&output.stdout).into_owned(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
 }
 
 /// Use when Git produces a binary stream whose only useful effect is a local cache write.
 pub(crate) fn run_discarding_stdout(command: Command, input: Vec<u8>, timeout: Duration) -> GitOut {
     let context = Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + timeout };
-    let output = execute(command, 0, Some(input), &context, tr!("core-system-git-command-timed-out-review-the"), true);
+    let output = execute(command, 0, Some(input), None, &context, tr!("core-system-git-command-timed-out-review-the"), true);
     GitOut { ok: output.ok, stdout: String::new(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
 }
 
@@ -108,7 +108,27 @@ pub fn run_bytes(command: Command, limit: usize, input: Option<Vec<u8>>) -> Read
     run_with_budget(command, limit, input, budget())
 }
 
+/// Talks with a Git process that answers requests as they come (such as `cat-file
+/// --batch-command`): `talk` gets its input and output and must bound what it reads. Counts
+/// against the read limit like [`run_bytes`], and stops Git on cancellation or the deadline,
+/// which ends `talk`'s reads. The output's `stdout` is empty.
+pub(crate) fn run_talking(command: Command, talk: Talk) -> ReadOutput {
+    talk_with_budget(command, talk, budget())
+}
+
+/// What [`run_talking`] runs on its own thread with Git's input and output.
+pub(crate) type Talk = Box<dyn FnOnce(std::process::ChildStdin, std::process::ChildStdout) + Send>;
+
 fn run_with_budget(command: Command, limit: usize, input: Option<Vec<u8>>, budget: &ReadBudget) -> ReadOutput {
+    with_permit(budget, |context| execute(command, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false))
+}
+
+fn talk_with_budget(command: Command, talk: Talk, budget: &ReadBudget) -> ReadOutput {
+    with_permit(budget, |context| execute(command, 0, None, Some(talk), context, tr!("core-system-git-read-cancelled-or-timed-out"), false))
+}
+
+/// Runs `read` once one of the read limit's places is free, in the current request's context.
+fn with_permit(budget: &ReadBudget, read: impl FnOnce(&Context) -> ReadOutput) -> ReadOutput {
     let context = CONTEXT.with(|c| c.borrow().clone()).unwrap_or_else(|| Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + Duration::from_secs(120) });
     let mut count = budget.active.lock().unwrap_or_else(|error| error.into_inner());
     while *count >= 8 && !stopped(&context) { count = budget.changed.wait_timeout(count, Duration::from_millis(20)).unwrap_or_else(|error| error.into_inner()).0; }
@@ -122,13 +142,13 @@ fn run_with_budget(command: Command, limit: usize, input: Option<Vec<u8>>, budge
         }
     }
     let _permit = Permit(budget);
-    execute(command, limit, input, &context, tr!("core-system-git-read-cancelled-or-timed-out"), false)
+    read(&context)
 }
 
-fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, context: &Context, timeout: &'static str, discard_stdout: bool) -> ReadOutput {
+fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool) -> ReadOutput {
     if stopped(context) { return ReadOutput::failed(timeout); }
     command.stdout(if discard_stdout { Stdio::null() } else { Stdio::piped() }).stderr(Stdio::piped());
-    if input.is_some() { command.stdin(Stdio::piped()); } else { command.stdin(Stdio::null()); }
+    if input.is_some() || talk.is_some() { command.stdin(Stdio::piped()); } else { command.stdin(Stdio::null()); }
     let (mut child, tree) = match crate::process_tree::ProcessTree::spawn(&mut command) {
         Ok(process) => process,
         Err(crate::process_tree::StartError::Tree(error)) => return ReadOutput::failed(&error),
@@ -138,9 +158,15 @@ fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, context: 
     fn reader(mut pipe: impl Read + Send + 'static, limit: usize, overflow: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || { let mut bytes = Vec::new(); let _ = (&mut pipe).take(limit as u64 + 1).read_to_end(&mut bytes); if bytes.len() > limit { overflow.store(true, Ordering::Release); bytes.truncate(limit); } bytes })
     }
-    let stdout = child.stdout.take().map(|pipe| reader(pipe, limit, overflow.clone()));
     let stderr = reader(child.stderr.take().unwrap(), 64 * 1024, overflow.clone());
-    let writer = input.map(|input| { let mut stdin = child.stdin.take().unwrap(); std::thread::spawn(move || { use std::io::Write; let _ = stdin.write_all(&input); }) });
+    let (stdout, writer) = match talk {
+        Some(talk) => {
+            let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            (None, Some(std::thread::spawn(move || talk(stdin, stdout))))
+        }
+        None => (child.stdout.take().map(|pipe| reader(pipe, limit, overflow.clone())),
+            input.map(|input| { let mut stdin = child.stdin.take().unwrap(); std::thread::spawn(move || { use std::io::Write; let _ = stdin.write_all(&input); }) })),
+    };
     let mut failure = None;
     let status = loop {
         if stopped(context) || overflow.load(Ordering::Acquire) {

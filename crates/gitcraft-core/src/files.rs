@@ -26,7 +26,7 @@ pub fn contents(dir: &Path, rev: &str, file: &str) -> Option<Vec<u8>> {
 pub const PREVIEW_MAX: usize = 2 * 1024 * 1024;
 pub const LARGE_PREVIEW_MAX: usize = 20 * 1024 * 1024;
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 enum PreviewBytes {
     #[default]
     Missing,
@@ -62,7 +62,7 @@ fn preview_contents(dir: &Path, rev: &str, file: &str, limit: usize) -> PreviewB
         if input.take(limit as u64 + 1).read_to_end(&mut bytes).is_err() { return PreviewBytes::Missing; }
         return if bytes.len() > limit { PreviewBytes::TooLarge(bytes.len() as u64) } else { PreviewBytes::Ready(bytes) };
     }
-    let spec = if rev == ":" { format!(":{file}") } else { format!("{rev}:{file}") };
+    let spec = blob_spec(rev, file);
     let size = run(dir, &["cat-file", "-s", &spec]);
     let Ok(size) = size.stdout.trim().parse::<u64>() else { return PreviewBytes::Missing };
     if size > limit as u64 { return PreviewBytes::TooLarge(size); }
@@ -71,6 +71,94 @@ fn preview_contents(dir: &Path, rev: &str, file: &str, limit: usize) -> PreviewB
     if output.ok { PreviewBytes::Ready(output.stdout) }
     else if String::from_utf8_lossy(&output.stderr).contains("budget") { PreviewBytes::TooLarge(size) }
     else { PreviewBytes::Missing }
+}
+
+/// How Git names `file` at `rev`: a commit, or ":" for the index.
+fn blob_spec(rev: &str, file: &str) -> String {
+    if rev == ":" { format!(":{file}") } else { format!("{rev}:{file}") }
+}
+
+/// Both sides of a diff, as [`preview_contents`] reads them, with the sides stored in Git read by
+/// one `git cat-file --batch` instead of a `cat-file -s` and a `show` each (four Git processes for
+/// a commit's file, two for an unstaged one). `old` is `None` when there is no old side.
+fn preview_sides(dir: &Path, old: Option<(&str, &str)>, new: (&str, &str), limit: usize) -> (PreviewBytes, PreviewBytes) {
+    // One deadline for the batch and any fallback after it, as a single read had: a stalled
+    // batch leaves the fallback no fresh time of its own.
+    if !crate::read_jobs::has_context() {
+        return crate::read_jobs::scope(None, || preview_sides(dir, old, new, limit));
+    }
+    let spec = |(rev, file): (&str, &str)| (rev != WORKDIR).then(|| blob_spec(rev, file));
+    let wanted: Vec<String> = old.and_then(spec).into_iter().chain(spec(new)).collect();
+    let mut batch = preview_batch(dir, &wanted, limit).map(Vec::into_iter);
+    let mut side = |side: Option<(&str, &str)>| match side {
+        None => PreviewBytes::Missing,
+        Some((rev, file)) => match batch.as_mut().filter(|_| rev != WORKDIR) {
+            Some(answers) => answers.next().unwrap_or_default(),
+            None => preview_contents(dir, rev, file, limit),
+        },
+    };
+    let old = side(old);
+    (old, side(Some(new)))
+}
+
+/// The blobs named by `specs`, from one `git cat-file --batch-command` that first gives every
+/// side's type and size and is then asked for the contents of those within `limit`, so Git never
+/// reads the contents of a larger one. `None` whenever its answer could differ from reading each
+/// the usual way, which the caller then does: a name the line-based input can't carry, an object
+/// larger than `limit` or that isn't a blob (a folder), an ambiguous name, or a failed read. A
+/// name the commit doesn't have is `Missing`, as before. Run with the configured Git, which also
+/// reads the contents when they are read one side at a time.
+fn preview_batch(dir: &Path, specs: &[String], limit: usize) -> Option<Vec<PreviewBytes>> {
+    if specs.is_empty() || specs.iter().any(|spec| spec.contains(['\n', '\r', '\0'])) { return None; }
+    let answers = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (found, specs, limit_each) = (answers.clone(), specs.to_vec(), limit);
+    let talk: crate::read_jobs::Talk = Box::new(move |stdin, stdout| {
+        // Room for every side at its limit, and its header, which for a missing side repeats its name.
+        let names: usize = specs.iter().map(String::len).sum();
+        let stdout = std::io::BufReader::new(std::io::Read::take(stdout, (names + specs.len() * (limit_each + 256)) as u64));
+        *found.lock().unwrap_or_else(|error| error.into_inner()) = batch_answers(stdin, stdout, &specs, limit_each);
+    });
+    let mut command = git::git_cmd(dir);
+    command.args(["cat-file", "--batch-command"]);
+    if !crate::read_jobs::run_talking(command, talk).ok { return None; }
+    let answers = answers.lock().unwrap_or_else(|error| error.into_inner()).take();
+    answers
+}
+
+/// The conversation [`preview_batch`] has with `cat-file --batch-command`.
+fn batch_answers(mut input: impl std::io::Write, mut output: impl std::io::BufRead, specs: &[String], limit: usize) -> Option<Vec<PreviewBytes>> {
+    fn header(output: &mut impl std::io::BufRead) -> Option<String> { let mut line = String::new(); output.read_line(&mut line).ok()?; line.strip_suffix('\n').map(str::to_owned) }
+    // "<object id> <type> <size>" for each, or "<name> missing".
+    // One request at a time: a long name echoed back as missing can't fill Git's output while
+    // the next request waits to be read.
+    let mut found = Vec::with_capacity(specs.len());
+    for spec in specs {
+        writeln!(input, "info {spec}").ok()?;
+        input.flush().ok()?;
+        let line = header(&mut output)?;
+        if line.strip_suffix(" missing") == Some(spec.as_str()) {
+            found.push(None);
+            continue;
+        }
+        let mut fields = line.splitn(3, ' ');
+        let (id, kind, size) = (fields.next()?.to_owned(), fields.next()?, fields.next()?.parse::<usize>().ok()?);
+        if kind != "blob" || size > limit { return None; }
+        found.push(Some((id, size)));
+    }
+    for (id, _) in found.iter().flatten() { writeln!(input, "contents {id}").ok()?; }
+    drop(input);
+    let mut sides = Vec::with_capacity(found.len());
+    for side in found {
+        let Some((id, size)) = side else { sides.push(PreviewBytes::Missing); continue };
+        if header(&mut output)? != format!("{id} blob {size}") { return None; }
+        let mut bytes = vec![0; size + 1];
+        output.read_exact(&mut bytes).ok()?;
+        if bytes.pop() != Some(b'\n') { return None; }
+        sides.push(PreviewBytes::Ready(bytes));
+    }
+    let mut rest = Vec::new();
+    std::io::Read::read_to_end(&mut output, &mut rest).ok()?;
+    rest.is_empty().then_some(sides)
 }
 
 #[derive(Serialize)]
@@ -194,8 +282,8 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     let (old_rev, new_rev) = sides(src, parent);
     let original = if untracked { file.to_owned() } else { git::rename_source(dir, src, file, parent) };
     let original_path = (original != file).then(|| original.clone());
-    let old = if untracked { PreviewBytes::Missing } else { old_rev.as_deref().map(|r| preview_contents(dir, r, &original, limit)).unwrap_or_default() };
-    let new = preview_contents(dir, &new_rev, file, limit);
+    let old_side = old_rev.as_deref().filter(|_| !untracked).map(|rev| (rev, original.as_str()));
+    let (old, new) = preview_sides(dir, old_side, (&new_rev, file), limit);
     let lockable = new_rev == WORKDIR && crate::manage::lfs_lockable(dir, file).unwrap_or(false);
     let mut v = FileVersions {
         original_path,
@@ -1442,5 +1530,84 @@ mod resource_regressions {
         assert_eq!(lines.len(), 2);
         assert_eq!(blame(dir, "f.txt", Some("HEAD"), true).unwrap().len(), 2, "historical blame still accepts a revision");
         assert!(blame(dir, "f.txt", Some("--contents=f.txt"), false).unwrap_err().contains("Choose a commit"), "revisions are never read as options");
+    }
+}
+
+#[cfg(test)]
+mod preview_batch_tests {
+    use super::*;
+
+    /// One `cat-file --batch` for both sides must read exactly what a `cat-file -s` and a `show`
+    /// for each side read: contents byte for byte, a side the commit lacks as missing, a side over
+    /// the limit as too large, and a folder the way `show` reads it.
+    #[test]
+    fn both_sides_from_one_batch_match_reading_each_side_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let checked = |args: &[&str]| { let out = run(dir, args); assert!(out.ok, "{args:?}: {}", out.message()); out.stdout.trim().to_owned() };
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.com"], &["config", "commit.gpgsign", "false"], &["config", "core.autocrlf", "false"]] {
+            checked(args);
+        }
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder/inside.txt"), "inside\n").unwrap();
+        std::fs::write(dir.join("text.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("binary.bin"), b"\0\x01\x02\nno newline at the end\r").unwrap();
+        std::fs::write(dir.join("big.txt"), "x".repeat(5000)).unwrap();
+        std::fs::write(dir.join("gone.txt"), "deleted later\n").unwrap();
+        std::fs::write(dir.join("empty.txt"), "").unwrap();
+        checked(&["add", "."]);
+        checked(&["commit", "-q", "-m", "base"]);
+        let base = checked(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("text.txt"), "one\nthree\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "added\n").unwrap();
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        checked(&["add", "-A"]);
+        checked(&["commit", "-q", "-m", "change"]);
+        let head = checked(&["rev-parse", "HEAD"]);
+        let (base, head) = (base.as_str(), head.as_str());
+        std::fs::write(dir.join("text.txt"), "one\nfour\n").unwrap();
+        checked(&["add", "text.txt"]);
+
+        let limit = 4096;
+        let alone = |side: Option<(&str, &str)>| side.map_or(PreviewBytes::Missing, |(rev, file)| preview_contents(dir, rev, file, limit));
+        // The old side (if any) and the new side, each a revision and a file.
+        type Case<'a> = (Option<(&'a str, &'a str)>, (&'a str, &'a str));
+        let cases: Vec<Case> = vec![
+            (Some((base, "text.txt")), (head, "text.txt")),
+            (Some((base, "new.txt")), (head, "new.txt")),
+            (Some((base, "gone.txt")), (head, "gone.txt")),
+            (Some((base, "binary.bin")), (head, "binary.bin")),
+            (Some((base, "empty.txt")), (head, "empty.txt")),
+            (Some((base, "big.txt")), (head, "big.txt")),
+            (Some((base, "text.txt")), (head, "big.txt")),
+            (Some((base, "folder")), (head, "text.txt")),
+            (Some(("HEAD", "text.txt")), (":", "text.txt")),
+            (Some((":", "text.txt")), (WORKDIR, "text.txt")),
+            (None, (head, "text.txt")),
+            (Some(("0000000000000000000000000000000000000000", "text.txt")), (head, "text.txt")),
+        ];
+        for (old, new) in cases {
+            let expected = (alone(old), alone(Some(new)));
+            assert_eq!(preview_sides(dir, old, new, limit), expected, "{old:?} {new:?}");
+        }
+        // The batch itself answers the common cases; only the unusual ones fall back.
+        let answered = preview_batch(dir, &[format!("{base}:text.txt"), format!("{head}:gone.txt"), ":text.txt".into()], limit).expect("one batch");
+        assert_eq!(answered, [PreviewBytes::Ready(b"one\ntwo\n".to_vec()), PreviewBytes::Missing, PreviewBytes::Ready(b"one\nfour\n".to_vec())]);
+        assert!(preview_batch(dir, &[format!("{base}:big.txt")], limit).is_none(), "over the limit falls back");
+        assert!(preview_batch(dir, &[format!("{base}:folder")], limit).is_none(), "a folder falls back");
+        assert!(preview_batch(dir, &[format!("{base}:a\nb")], limit).is_none(), "a name with a newline falls back");
+        // A very long missing name, echoed back by Git, doesn't stall the exchange.
+        let long = format!("{head}:{}f", "folder/".repeat(12_000));
+        let started = std::time::Instant::now();
+        let answered = crate::read_jobs::scope_for(None, std::time::Duration::from_secs(20), || preview_batch(dir, &[long, format!("{head}:text.txt")], limit));
+        assert_eq!(answered, Some(vec![PreviewBytes::Missing, PreviewBytes::Ready(b"one
+three
+".to_vec())]), "a long missing name");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // Sizes come first: Git is never asked for the contents of a side over the limit.
+        let mut asked = Vec::new();
+        let answer = format!("{} blob 5000\n", "a".repeat(40));
+        assert!(batch_answers(&mut asked, answer.as_bytes(), &["x:big.txt".to_owned()], limit).is_none());
+        assert_eq!(String::from_utf8(asked).unwrap(), "info x:big.txt\n", "no contents asked for");
     }
 }

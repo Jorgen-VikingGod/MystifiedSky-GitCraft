@@ -108,6 +108,7 @@ gitcraft-core/src/files.rs: Staged rename before discard
 gitcraft-core/src/files.rs: Index before selected rename operation
 gitcraft-core/src/files.rs: Selected changes
 gitcraft-core/src/files.rs: Selected changes in {file}
+gitcraft-core/src/files.rs: {id} blob {size}
 
 # Git's own wording, which GitCraft reads, an internal signal, and the credential helper script.
 gitcraft-core/src/git.rs: WIP on
