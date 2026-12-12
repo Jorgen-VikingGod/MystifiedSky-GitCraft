@@ -1278,13 +1278,14 @@ pub fn run_utf8(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn diff_text(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, ignore_ws: bool) -> String {
-    diff_text_impl(dir, src, path, parent, ignore_ws, false).unwrap_or_default()
+    diff_text_impl(dir, src, path, parent, ignore_ws, false, None).unwrap_or_default()
 }
 pub fn diff_text_checked(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, ignore_ws: bool) -> Result<String, String> {
-    diff_text_impl(dir, src, path, parent, ignore_ws, true)
+    diff_text_impl(dir, src, path, parent, ignore_ws, true, None)
 }
 
-fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, ignore_ws: bool, strict: bool) -> Result<String, String> {
+/// `original`: the file's [`rename_source`] when the caller already has it, else it is looked up.
+fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, ignore_ws: bool, strict: bool, original: Option<&str>) -> Result<String, String> {
     // Diff options: 3 context lines, hunks never merged.
     let ctx = format!("-U{}", crate::metrics::DIFF_CONTEXT_LINES);
     let inter = format!("--inter-hunk-context={}", crate::metrics::DIFF_INTERHUNK_LINES);
@@ -1323,7 +1324,7 @@ fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>
     }
     args.push("--");
     args.push(path);
-    let original = rename_source(dir, src, path, parent);
+    let original = original.map_or_else(|| rename_source(dir, src, path, parent), str::to_owned);
     if original != path { args.push(&original); }
     if strict { run_utf8(dir, &args) } else { Ok(run(dir, &args).stdout) }
 }
@@ -1339,6 +1340,18 @@ fn diff_limit() -> Vec<DiffLine> {
 }
 
 pub fn file_diff_opts(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, ignore_ws: bool) -> Vec<DiffLine> {
+    file_diff_impl(dir, src, path, untracked, parent, ignore_ws, None)
+}
+
+/// [`file_diff_opts`] for a file whose [`rename_source`] is already known: the `original_path`
+/// [`crate::files::versions_with_limit`] found for it, or the file itself when it wasn't renamed.
+/// Finding the source compares the whole commit or working folder, so opening a diff now does
+/// that once instead of twice.
+pub fn file_diff_from(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, ignore_ws: bool, original: &str) -> Vec<DiffLine> {
+    file_diff_impl(dir, src, path, untracked, parent, ignore_ws, Some(original))
+}
+
+fn file_diff_impl(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, ignore_ws: bool, original: Option<&str>) -> Vec<DiffLine> {
     let text = match src {
         DiffSource::Unstaged if untracked => {
             use std::io::Read;
@@ -1360,7 +1373,7 @@ pub fn file_diff_opts(dir: &Path, src: &DiffSource, path: &str, untracked: bool,
             }
             t
         }
-        _ => diff_text(dir, src, path, parent, ignore_ws),
+        _ => diff_text_impl(dir, src, path, parent, ignore_ws, false, original).unwrap_or_default(),
     };
     if !diff_within_budget(&text) { return diff_limit(); }
     parse_diff(&text)
@@ -2047,5 +2060,53 @@ mod detached_read_tests {
         } else {
             eprintln!("this Git gives {state:?} for a failing verifier (ran {once} times): retry not tested");
         }
+    }
+}
+
+#[cfg(test)]
+mod rename_source_reuse_tests {
+    use super::*;
+
+    /// Opening a diff finds a renamed file's source once (in the versions) and hands it to the
+    /// diff, which must come out the same as when the diff looks it up itself.
+    #[test]
+    fn a_known_rename_source_gives_the_same_diff_without_a_second_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let checked = |args: &[&str]| { let out = run(dir, args); assert!(out.ok, "{args:?}: {}", out.message()); out };
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.com"], &["config", "commit.gpgsign", "false"]] {
+            checked(args);
+        }
+        let lines: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.join("old.txt"), &lines).unwrap();
+        checked(&["add", "."]);
+        checked(&["commit", "-q", "-m", "base"]);
+        checked(&["mv", "old.txt", "new.txt"]);
+        std::fs::write(dir.join("new.txt"), lines.replace("line 7\n", "line seven\n")).unwrap();
+        checked(&["commit", "-qam", "rename"]);
+        let head = checked(&["rev-parse", "HEAD"]).stdout.trim().to_owned();
+        let parent = checked(&["rev-parse", "HEAD^"]).stdout.trim().to_owned();
+
+        let same_diff = |source: &DiffSource, file: &str, parent: Option<&str>, expected_original: Option<&str>| {
+            let versions = crate::files::versions_with_limit(dir, source, file, parent, false, false);
+            assert_eq!(versions.original_path.as_deref(), expected_original, "{source:?} {file}");
+            let original = versions.original_path.as_deref().unwrap_or(file);
+            let reused = file_diff_from(dir, source, file, false, parent, false, original);
+            assert_eq!(reused, file_diff_opts(dir, source, file, false, parent, false), "{source:?} {file}");
+            assert!(reused.iter().any(|line| line.kind == DiffLineKind::Added));
+        };
+        let commit = DiffSource::Commit(head);
+        same_diff(&commit, "new.txt", Some(&parent), Some("old.txt"));
+        // The source given is used as it is: without it the file reads as all new lines.
+        let unpaired = file_diff_from(dir, &commit, "new.txt", false, Some(&parent), false, "new.txt");
+        assert_eq!(unpaired.iter().filter(|line| line.kind == DiffLineKind::Added).count(), 40);
+
+        checked(&["mv", "new.txt", "newer.txt"]);
+        let staged = lines.replace("line 7\n", "line seven\n").replace("line 8\n", "line eight\n");
+        std::fs::write(dir.join("newer.txt"), &staged).unwrap();
+        checked(&["add", "newer.txt"]);
+        same_diff(&DiffSource::Staged, "newer.txt", None, Some("new.txt"));
+        std::fs::write(dir.join("newer.txt"), staged.replace("line 9\n", "line nine\n")).unwrap();
+        same_diff(&DiffSource::Unstaged, "newer.txt", None, None);
     }
 }
