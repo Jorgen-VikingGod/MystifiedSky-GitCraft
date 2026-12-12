@@ -155,25 +155,48 @@ fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Opt
         Err(error) => return ReadOutput::failed(&tr!("core-system-could-not-start-git", error = error)),
     };
     let overflow = Arc::new(AtomicBool::new(false));
-    fn reader(mut pipe: impl Read + Send + 'static, limit: usize, overflow: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || { let mut bytes = Vec::new(); let _ = (&mut pipe).take(limit as u64 + 1).read_to_end(&mut bytes); if bytes.len() > limit { overflow.store(true, Ordering::Release); bytes.truncate(limit); } bytes })
+    // Each reader says when its pipe closed: a process closes its pipes as it exits.
+    let (closed, pipe_closed) = std::sync::mpsc::channel::<()>();
+    fn reader(mut pipe: impl Read + Send + 'static, limit: usize, overflow: Arc<AtomicBool>, closed: std::sync::mpsc::Sender<()>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || { let mut bytes = Vec::new(); let _ = (&mut pipe).take(limit as u64 + 1).read_to_end(&mut bytes); if bytes.len() > limit { overflow.store(true, Ordering::Release); bytes.truncate(limit); } let _ = closed.send(()); bytes })
     }
-    let stderr = reader(child.stderr.take().unwrap(), 64 * 1024, overflow.clone());
+    let stderr = reader(child.stderr.take().unwrap(), 64 * 1024, overflow.clone(), closed.clone());
     let (stdout, writer) = match talk {
+        // The conversation reads stdout itself; stderr still says when Git exits.
         Some(talk) => {
             let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
             (None, Some(std::thread::spawn(move || talk(stdin, stdout))))
         }
-        None => (child.stdout.take().map(|pipe| reader(pipe, limit, overflow.clone())),
+        None => (child.stdout.take().map(|pipe| reader(pipe, limit, overflow.clone(), closed)),
             input.map(|input| { let mut stdin = child.stdin.take().unwrap(); std::thread::spawn(move || { use std::io::Write; let _ = stdin.write_all(&input); }) })),
     };
+    let mut open_pipes = 1 + usize::from(stdout.is_some());
+    // How long to wait for an exit once the pipes have closed: from 1 ms up to the usual 10 ms.
+    let mut after_pipes = 1;
     let mut failure = None;
     let status = loop {
         if stopped(context) || overflow.load(Ordering::Acquire) {
             failure = Some(if overflow.load(Ordering::Acquire) { tr!("core-system-git-output-exceeded-the-read-budget") } else { timeout });
             tree.kill(); let _ = child.kill(); break child.wait().ok();
         }
-        match child.try_wait() { Ok(Some(status)) => break Some(status), Ok(None) => std::thread::sleep(Duration::from_millis(10)), Err(_) => { tree.kill(); let _ = child.wait(); break None; } }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            // Sleep until a pipe closes, so an exit is seen at once rather than up to 10 ms later.
+            // Cancellation, the deadline and the output budget are still checked every 10 ms, and
+            // a process that keeps running with its pipes closed (or hands them to a
+            // descendant) is polled as before.
+            Ok(None) if open_pipes > 0 => match pipe_closed.recv_timeout(Duration::from_millis(10)) {
+                Ok(()) => open_pipes -= 1,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => open_pipes = 0,
+            },
+            // The pipes closed a moment before the process finished exiting, or it goes on without them.
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(after_pipes));
+                after_pipes = (after_pipes * 2).min(10);
+            }
+            Err(_) => { tree.kill(); let _ = child.wait(); break None; }
+        }
     };
     // Stop descendants which inherited the pipes even if the direct child already exited.
     drop(tree);
@@ -254,6 +277,29 @@ mod tests {
         let result = worker.join().unwrap(); assert!(!result.ok); assert!(now.elapsed() < Duration::from_secs(5));
         assert!(!temp.path().join("late-marker").exists());
     }
+    /// The wait wakes when the pipes close, but the exit decides: a descendant that keeps the
+    /// pipes open must not hold the read up, and a process that closes them early is still
+    /// waited for, with its own exit status.
+    #[test]
+    fn reads_end_with_the_process_not_with_its_pipes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut command = crate::git::git_cmd(temp.path());
+        command.args(["-c", "alias.early=!sleep 8 & echo early", "early"]);
+        let started = Instant::now();
+        let result = run(command, 4096, None);
+        assert!(result.ok, "{}", result.stderr);
+        assert_eq!(result.stdout.trim(), "early");
+        assert!(started.elapsed() < Duration::from_secs(6), "the read waited for a descendant holding its pipes");
+        #[cfg(unix)]
+        for (script, ok) in [("exec >&- 2>&-; sleep 1; exit 3", false), ("exec >&- 2>&-; sleep 1", true)] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let started = Instant::now();
+            assert_eq!(run(command, 4096, None).ok, ok, "{script}");
+            assert!(started.elapsed() >= Duration::from_millis(900), "{script} was reported before it exited");
+        }
+    }
+
     #[test]
     fn oversized_reads_fail_instead_of_returning_partial_success() {
         let mut command = Command::new("git"); command.arg("--version");
