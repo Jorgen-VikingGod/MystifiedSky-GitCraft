@@ -1082,8 +1082,13 @@ pub fn commit_files(dir: &Path, c: &Commit) -> Vec<FileChange> {
     } else {
         run(dir, &["diff-tree", "--root", "--no-commit-id", "-r", "--name-status", "-z", "-M", &c.sha])
     };
+    parse_name_status(&o.stdout)
+}
+
+/// `--name-status -z` records: a rename or copy is listed under its new path with status 'R'.
+pub fn parse_name_status(text: &str) -> Vec<FileChange> {
     let mut out = Vec::new();
-    let mut it = o.stdout.split('\0').filter(|s| !s.is_empty());
+    let mut it = text.split('\0').filter(|s| !s.is_empty());
     while let Some(st) = it.next() {
         let ch = st.chars().next().unwrap_or('M');
         if ch == 'R' || ch == 'C' {
@@ -1568,7 +1573,12 @@ pub struct CommitFile {
 }
 
 pub fn commit_file_entries(dir: &Path, commit: &Commit) -> Vec<CommitFile> {
-    let mut files: Vec<_> = commit_files(dir, commit).into_iter().map(|change| CommitFile { change, storage: None }).collect();
+    stash_untracked_entries(dir, commit, commit_files(dir, commit))
+}
+
+/// A commit's `changes` as entries, with the untracked files a stash saved when it is one.
+pub fn stash_untracked_entries(dir: &Path, commit: &Commit, changes: Vec<FileChange>) -> Vec<CommitFile> {
+    let mut files: Vec<_> = changes.into_iter().map(|change| CommitFile { change, storage: None }).collect();
     // A stash's index commit has precisely the stash base as its parent. Its optional
     // third parent is a root commit containing the saved untracked files.
     if commit.parents.len() == 3 {

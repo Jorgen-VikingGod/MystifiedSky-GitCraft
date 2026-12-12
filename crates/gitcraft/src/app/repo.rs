@@ -1749,8 +1749,7 @@ impl App {
         r.commit_files.insert(sha.to_owned(), Loaded::Loading);
         let (path, sha) = (r.path.clone(), sha.to_owned());
         self.spawn(move || {
-            let files = session::commit_files(&path, &sha);
-            let signature = session::commit_signature(&path, &sha).unwrap_or_default();
+            let (files, signature) = session::commit_files_and_signature(&path, &sha);
             Msg::CommitFiles { tab, sha, files, signature }
         });
     }

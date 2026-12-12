@@ -139,6 +139,34 @@ pub fn commit_files(path: &str, sha: &str) -> Vec<git::CommitFile> {
     git::commit_file_entries(&dir, &c)
 }
 
+/// A commit's files and its signature state (`%G?`), as the right panel shows them when the
+/// commit is clicked. One `git show` gives its parents, the signature state and the files changed
+/// against its first parent (all files for a root commit), where [`commit_files`] and
+/// [`commit_signature`] took a `rev-list`, a `diff` and a `log`. When that read fails they are
+/// asked as before, so the answer is the same either way.
+pub fn commit_files_and_signature(path: &str, sha: &str) -> (Vec<git::CommitFile>, String) {
+    let dir = Path::new(path);
+    // UTF-8 whatever i18n.logOutputEncoding says: in UTF-16 the header would be full of NULs.
+    let output = git::run(dir, &["show", "--no-color", "--no-show-signature", "--encoding=UTF-8", "--root", "--diff-merges=first-parent", "--name-status", "-z", "-M",
+        "--format=%P%x00%G?", "--end-of-options", sha, "--"]);
+    // "<parents>\0<signature state>\0", a newline when files follow, then the name-status records.
+    let parsed = output.ok.then(|| {
+        let mut fields = output.stdout.splitn(3, '\0');
+        let parents: Vec<String> = fields.next()?.split_whitespace().map(str::to_owned).collect();
+        let signature = fields.next()?.trim().to_owned();
+        let files = git::parse_name_status(fields.next().unwrap_or_default().trim_start_matches('\n'));
+        Some((parents, signature, files))
+    }).flatten();
+    let Some((parents, signature, files)) = parsed else {
+        return (commit_files(path, sha), commit_signature(path, sha).unwrap_or_default());
+    };
+    let commit = git::Commit { sha: sha.to_owned(), parents, author: String::new(), email: String::new(), time: 0, summary: String::new(), body: String::new() };
+    // A root commit's files were listed by `diff-tree`, which leaves out the `diff.*` settings
+    // (`diff.orderFile`, `diff.ignoreSubmodules`) that `show` follows: list them that way still.
+    let files = if commit.parents.is_empty() { git::commit_files(dir, &commit) } else { files };
+    (git::stash_untracked_entries(dir, &commit, files), signature)
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub enum TreeKind {
     Directory,
@@ -582,5 +610,95 @@ mod tests {
         assert_eq!(clone_folder_base("https://example.invalid/team/project.git"), "project");
         assert_eq!(clone_folder_base("git@example.invalid:team/tool.git"), "tool");
         assert_eq!(clone_folder_base("https://example.invalid/"), "repository");
+    }
+}
+
+#[cfg(test)]
+mod commit_selection_tests {
+    use super::*;
+
+    /// Clicking a commit reads its files and signature state with one `git show`: for a root
+    /// commit, a rename, a merge, an empty commit, a stash with untracked files and a signed
+    /// commit the answer must equal what the separate reads give.
+    #[test]
+    fn one_read_gives_the_files_and_signature_the_separate_reads_give() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let path = dir.to_string_lossy().into_owned();
+        let checked = |args: &[&str]| { let out = git::run(dir, args); assert!(out.ok, "{args:?}: {}", out.message()); out.stdout.trim().to_owned() };
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.com"], &["config", "commit.gpgsign", "false"]] {
+            checked(args);
+        }
+        let lines: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.join("a.txt"), &lines).unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        checked(&["add", "."]);
+        checked(&["commit", "-q", "-m", "root"]);
+        let mut commits = vec![checked(&["rev-parse", "HEAD"])];
+        checked(&["mv", "a.txt", "renamed.txt"]);
+        std::fs::write(dir.join("renamed.txt"), lines.replace("line 3\n", "line three\n")).unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        checked(&["add", "-A"]);
+        checked(&["commit", "-q", "-m", "rename and delete"]);
+        commits.push(checked(&["rev-parse", "HEAD"]));
+        checked(&["switch", "-q", "-c", "side"]);
+        std::fs::write(dir.join("side.txt"), "side\n").unwrap();
+        checked(&["add", "."]);
+        checked(&["commit", "-q", "-m", "side"]);
+        checked(&["switch", "-q", "main"]);
+        std::fs::write(dir.join("main.txt"), "main\n").unwrap();
+        checked(&["add", "."]);
+        checked(&["commit", "-q", "-m", "main"]);
+        checked(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        commits.push(checked(&["rev-parse", "HEAD"]));
+        checked(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+        commits.push(checked(&["rev-parse", "HEAD"]));
+        std::fs::write(dir.join("main.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("untracked.txt"), "untracked\n").unwrap();
+        checked(&["stash", "push", "-q", "--include-untracked"]);
+        commits.push(checked(&["rev-parse", "stash@{0}"]));
+
+        let key = dir.join("signing-key");
+        let keygen = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"]).arg(&key).output();
+        if keygen.is_ok_and(|out| out.status.success()) {
+            let public = std::fs::read_to_string(dir.join("signing-key.pub")).unwrap();
+            std::fs::write(dir.join("allowed-signers"), format!("test@example.com {public}")).unwrap();
+            let key = key.to_string_lossy().replace('\\', "/");
+            let allowed = dir.join("allowed-signers").to_string_lossy().replace('\\', "/");
+            for args in [&["config", "gpg.format", "ssh"][..], &["config", "user.signingkey", &key], &["config", "gpg.ssh.allowedSignersFile", &allowed]] {
+                checked(args);
+            }
+            checked(&["commit", "-q", "-S", "--allow-empty", "-m", "signed"]);
+            commits.push(checked(&["rev-parse", "HEAD"]));
+        } else {
+            eprintln!("ssh-keygen is not available: a signed commit is not compared");
+        }
+
+        let same = |label: &str| for sha in &commits {
+            let (files, signature) = commit_files_and_signature(&path, sha);
+            assert_eq!(serde_json::to_value(&files).unwrap(), serde_json::to_value(commit_files(&path, sha)).unwrap(), "{label}: files of {sha}");
+            assert_eq!(signature, commit_signature(&path, sha).unwrap(), "{label}: signature of {sha}");
+        };
+        same("default settings");
+        // An order file changes the order `diff` and `show` list files in, but not `diff-tree`'s
+        // (a root commit's): the files still come in the order the separate reads give.
+        std::fs::write(dir.join("order"), "b.txt\nside.txt\n*\n").unwrap();
+        checked(&["config", "diff.orderFile", "order"]);
+        same("diff.orderFile");
+        checked(&["config", "--unset", "diff.orderFile"]);
+        // A log printed in UTF-16 still gives the same files and signature states.
+        let signatures: Vec<String> = commits.iter().map(|sha| commit_signature(&path, sha).unwrap()).collect();
+        checked(&["config", "i18n.logOutputEncoding", "UTF-16LE"]);
+        for (sha, expected) in commits.iter().zip(&signatures) {
+            let (files, signature) = commit_files_and_signature(&path, sha);
+            assert_eq!(serde_json::to_value(&files).unwrap(), serde_json::to_value(commit_files(&path, sha)).unwrap(), "UTF-16 log: files of {sha}");
+            assert_eq!(&signature, expected, "UTF-16 log: signature of {sha}");
+        }
+        checked(&["config", "--unset", "i18n.logOutputEncoding"]);
+        let (stash_files, _) = commit_files_and_signature(&path, &commits[4]);
+        assert!(stash_files.iter().any(|file| file.change.path == "untracked.txt" && file.storage.is_some()), "the stash's untracked file is listed");
+        if commits.len() > 5 {
+            assert_eq!(commit_files_and_signature(&path, &commits[5]).1, "G");
+        }
     }
 }
