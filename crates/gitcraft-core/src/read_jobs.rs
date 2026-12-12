@@ -119,8 +119,30 @@ pub(crate) fn run_talking(command: Command, talk: Talk) -> ReadOutput {
 /// What [`run_talking`] runs on its own thread with Git's input and output.
 pub(crate) type Talk = Box<dyn FnOnce(std::process::ChildStdin, std::process::ChildStdout) + Send>;
 
-fn run_with_budget(command: Command, limit: usize, input: Option<Vec<u8>>, budget: &ReadBudget) -> ReadOutput {
-    with_permit(budget, |context| execute(command, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false))
+thread_local! { static KEEP_CONSOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// Runs `f` with every Git read it starts on this thread keeping the hidden console, as reads did
+/// before some started without one: for asking again when an answer from a read without a console
+/// may depend on a program that needs one.
+pub(crate) fn with_console<T>(f: impl FnOnce() -> T) -> T {
+    let before = KEEP_CONSOLE.with(|keep| keep.replace(true));
+    let result = f();
+    KEEP_CONSOLE.with(|keep| keep.set(before));
+    result
+}
+
+fn run_with_budget(mut command: Command, limit: usize, input: Option<Vec<u8>>, budget: &ReadBudget) -> ReadOutput {
+    let console = if KEEP_CONSOLE.with(|keep| keep.get()) { None } else { crate::git::detach_read(&mut command).map(|console| (console, input.clone())) };
+    with_permit(budget, |context| {
+        let (output, fatal) = execute_once(command, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false);
+        // A read started without a console that Git stopped with a fatal error (exit code 128)
+        // runs once more the way it used to start, in case something Git started for it needed
+        // the console.
+        match console {
+            Some((console, input)) if fatal && !stopped(context) => execute(console, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false),
+            _ => output,
+        }
+    })
 }
 
 fn talk_with_budget(command: Command, talk: Talk, budget: &ReadBudget) -> ReadOutput {
@@ -145,14 +167,19 @@ fn with_permit(budget: &ReadBudget, read: impl FnOnce(&Context) -> ReadOutput) -
     read(&context)
 }
 
-fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool) -> ReadOutput {
-    if stopped(context) { return ReadOutput::failed(timeout); }
+fn execute(command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool) -> ReadOutput {
+    execute_once(command, limit, input, talk, context, timeout, discard_stdout).0
+}
+
+/// Also tells whether Git itself stopped with a fatal error (exit code 128).
+fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool) -> (ReadOutput, bool) {
+    if stopped(context) { return (ReadOutput::failed(timeout), false); }
     command.stdout(if discard_stdout { Stdio::null() } else { Stdio::piped() }).stderr(Stdio::piped());
     if input.is_some() || talk.is_some() { command.stdin(Stdio::piped()); } else { command.stdin(Stdio::null()); }
     let (mut child, tree) = match crate::process_tree::ProcessTree::spawn(&mut command) {
         Ok(process) => process,
-        Err(crate::process_tree::StartError::Tree(error)) => return ReadOutput::failed(&error),
-        Err(error) => return ReadOutput::failed(&tr!("core-system-could-not-start-git", error = error)),
+        Err(crate::process_tree::StartError::Tree(error)) => return (ReadOutput::failed(&error), false),
+        Err(error) => return (ReadOutput::failed(&tr!("core-system-could-not-start-git", error = error)), false),
     };
     let overflow = Arc::new(AtomicBool::new(false));
     // Each reader says when its pipe closed: a process closes its pipes as it exits.
@@ -204,8 +231,8 @@ fn execute(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Opt
     let err = stderr.join().unwrap_or_default();
     if let Some(writer) = writer { let _ = writer.join(); }
     if overflow.load(Ordering::Acquire) { failure = Some(tr!("core-system-git-output-exceeded-the-read-budget")); }
-    if let Some(error) = failure { return ReadOutput::failed(error); }
-    ReadOutput { ok: status.is_some_and(|s| s.success()), stdout: out, stderr: err }
+    if let Some(error) = failure { return (ReadOutput::failed(error), false); }
+    (ReadOutput { ok: status.is_some_and(|s| s.success()), stdout: out, stderr: err }, status.is_some_and(|s| s.code() == Some(128)))
 }
 
 #[cfg(test)]

@@ -525,6 +525,56 @@ pub fn git_cmd(dir: &Path) -> Command {
     c
 }
 
+/// Read-only Git commands that never prompt: on Windows these start without a console.
+///
+/// `CREATE_NO_WINDOW` still gives a console program a hidden console of its own, and with it a
+/// console host process (`conhost.exe`): two processes for every Git read, and about 4 ms more
+/// for each. `DETACHED_PROCESS` starts it with no console at all, which a read with redirected
+/// output doesn't need; Git itself starts its own children (hooks, filters, `gpg`) that way
+/// when it has no console. Network commands, everything that writes, and programs other than
+/// the configured Git keep the hidden console.
+pub(crate) fn starts_detached(program: &std::ffi::OsStr, args: &[&str]) -> bool {
+    if program != std::ffi::OsStr::new(&crate::prefs::git_program()) || uses_network_credentials(args) { return false; }
+    match command_args(args) {
+        ["status" | "log" | "show" | "diff" | "diff-tree" | "ls-files" | "ls-tree" | "for-each-ref" | "cat-file" | "rev-list" | "rev-parse"
+            | "symbolic-ref" | "blame" | "check-ignore" | "check-attr" | "merge-base" | "name-rev" | "show-ref" | "reflog" | "range-diff"
+            | "cherry" | "patch-id" | "stripspace", ..] => true,
+        // Only the listing forms of `remote`: `remote -v update`, `show` and `prune` contact the remote.
+        ["remote"] | ["remote", "-v"] | ["remote", "get-url", ..] | ["worktree", "list", ..] | ["stash", "list", ..] => true,
+        ["config", rest @ ..] => rest.iter().any(|arg| matches!(*arg, "--get" | "--get-all" | "--get-regexp" | "--list" | "-l")),
+        _ => false,
+    }
+}
+
+/// Start a read without a console when [`starts_detached`] allows it (Windows only). Returns the
+/// same command with the hidden console it had, for [`crate::read_jobs`] to run instead when Git
+/// stops the detached read with a fatal error: a filter, hook, signature tool or fetch from a
+/// partial clone's remote that Git starts for the read may need the console to work.
+pub(crate) fn detach_read(command: &mut Command) -> Option<Command> {
+    #[cfg(windows)]
+    {
+        let args: Option<Vec<&str>> = command.get_args().map(|arg| arg.to_str()).collect();
+        if args.is_some_and(|args| starts_detached(command.get_program(), &args)) {
+            let mut console = Command::new(command.get_program());
+            console.args(command.get_args());
+            if let Some(dir) = command.get_current_dir() {
+                console.current_dir(dir);
+            }
+            for (name, value) in command.get_envs() {
+                match value {
+                    Some(value) => { console.env(name, value); }
+                    None => { console.env_remove(name); }
+                }
+            }
+            console.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            command.creation_flags(0x0000_0008); // DETACHED_PROCESS
+            return Some(console);
+        }
+    }
+    let _ = command;
+    None
+}
+
 pub(crate) fn english_diagnostics(command: &mut Command) {
     if let Some(locale) = std::env::var_os("LC_ALL").filter(|locale| !locale.is_empty()) {
         command.env_remove("LC_ALL").env("LC_CTYPE", locale);
@@ -1853,5 +1903,149 @@ mod repo_files_tests {
         std::fs::remove_file(dir.join(".git")).unwrap();
         std::fs::create_dir(dir.join(".git")).unwrap();
         assert_eq!(RepoFiles::git_dir(dir).as_deref(), Some(".git"));
+    }
+}
+
+#[cfg(test)]
+mod detached_read_tests {
+    use super::*;
+
+    /// While it lives, Git sees none of the settings of the person running the tests (an empty
+    /// global configuration and no system one) and none of the variables that point it at another
+    /// repository, read attributes from a commit or supply hooks to `git init`, so the fixture can't
+    /// write to another repository or depend on the setup of the person running the tests. The
+    /// previous values come back when it is dropped.
+    struct Isolated(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl Isolated {
+        fn new(folder: &Path) -> Isolated {
+            let global = folder.join("global-config");
+            std::fs::write(&global, "").unwrap();
+            let mut saved = Vec::new();
+            for name in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_GRAFT_FILE", "GIT_NO_REPLACE_OBJECTS",
+                "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_TEMPLATE_DIR", "GIT_ATTR_SOURCE"] {
+                saved.push((name, std::env::var_os(name)));
+                std::env::remove_var(name);
+            }
+            std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            Isolated(saved)
+        }
+    }
+
+    impl Drop for Isolated {
+        fn drop(&mut self) {
+            for (name, value) in &self.0 {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_read_only_git_commands_start_without_a_console() {
+        let git = std::ffi::OsString::from(crate::prefs::git_program());
+        for args in [&["--no-optional-locks", "status", "--porcelain=v1", "-z"][..], &["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "diff", "--name-status"],
+            &["--literal-pathspecs", "log", "-n1"], &["config", "--file", ".gitmodules", "--get-regexp", "path"], &["config", "--get", "core.autocrlf"],
+            &["stash", "list"], &["worktree", "list", "--porcelain", "-z"], &["remote"], &["remote", "-v"], &["remote", "get-url", "--", "origin"], &["cat-file", "--batch-check"],
+            &["rev-parse", "--show-toplevel"], &["for-each-ref", "refs/heads"], &["show", "HEAD:file"], &["blame", "--porcelain", "file"]] {
+            assert!(starts_detached(&git, args), "{args:?}");
+        }
+        for args in [&["fetch"][..], &["ls-remote", "origin"], &["-c", "x=y", "push"], &["commit", "-m", "status"], &["config", "user.name", "Someone"],
+            &["stash", "push"], &["remote", "add", "origin", "url"], &["remote", "-v", "update"], &["remote", "-v", "show", "origin"], &["remote", "-v", "prune", "origin"],
+            &["worktree", "add", "folder"], &["lfs", "env"], &["-c", "alias.x=!sh", "x"], &["apply", "--check"]] {
+            assert!(!starts_detached(&git, args), "{args:?}");
+        }
+        assert!(!starts_detached(std::ffi::OsStr::new("ssh-keygen"), &["status"]), "only the configured Git program is detached");
+    }
+
+    /// A read started without a console still runs what Git starts for it: a clean filter during
+    /// status, and signature checking for `%G?`.
+    #[test]
+    fn detached_reads_still_run_filters_and_signature_checks() {
+        let settings = tempfile::tempdir().unwrap();
+        let _isolated = Isolated::new(settings.path());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let checked = |args: &[&str]| { let out = run(dir, args); assert!(out.ok, "{args:?}: {}", out.message()); out };
+        // The clean filter leaves a mark each time it runs, in the working folder Git runs it in.
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "Test"], &["config", "user.email", "test@example.com"], &["config", "commit.gpgsign", "false"],
+            &["config", "filter.mark.clean", "echo ran >>filter-ran; cat"], &["config", "filter.mark.required", "true"]] {
+            checked(args);
+        }
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=mark\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "abc\n").unwrap();
+        checked(&["add", "a.txt", ".gitattributes"]);
+        checked(&["commit", "-q", "-m", "base"]);
+        // Status only reads a file through the filter when its size alone doesn't show it changed:
+        // the same size with another time and content.
+        let rewrite = |text: &str, days: u64| {
+            std::fs::write(dir.join("a.txt"), text).unwrap();
+            let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000 - days * 86_400);
+            std::fs::File::options().write(true).open(dir.join("a.txt")).unwrap().set_modified(when).unwrap();
+        };
+        let _ = std::fs::remove_file(dir.join("filter-ran"));
+        rewrite("xyz\n", 1);
+        let status = try_status(dir).expect("status with the clean filter");
+        assert!(dir.join("filter-ran").exists(), "status ran the clean filter");
+        assert!(status.unstaged.iter().any(|file| file.path == "a.txt" && file.status == 'M'));
+        // A required filter that fails makes status fail.
+        checked(&["config", "filter.mark.clean", "false"]);
+        rewrite("xyw\n", 2);
+        assert!(try_status(dir).is_err(), "a failing required clean filter fails status");
+        // Git stops such a read with a fatal error, and on Windows a detached read is then tried
+        // again with the console, for a filter that needs one: the filter runs twice as often as
+        // in one plain `git status`.
+        checked(&["config", "filter.mark.clean", "echo ran >>filter-ran; false"]);
+        let runs = || std::fs::read_to_string(dir.join("filter-ran")).unwrap_or_default().lines().count();
+        let _ = std::fs::remove_file(dir.join("filter-ran"));
+        rewrite("xyv
+", 3);
+        let plain = git_cmd(dir).args(["--no-optional-locks", "status", "--porcelain=v1", "-z"]).output().unwrap();
+        assert_eq!(plain.status.code(), Some(128), "a failing required filter is fatal");
+        let once = runs();
+        assert!(once > 0);
+        let _ = std::fs::remove_file(dir.join("filter-ran"));
+        assert!(try_status(dir).is_err());
+        assert_eq!(runs(), if cfg!(windows) { 2 * once } else { once }, "tried again with the console on Windows");
+        checked(&["config", "filter.mark.clean", "cat"]);
+
+        // SSH signing needs ssh-keygen; skip that half where it isn't installed.
+        let key = dir.join("signing-key");
+        let keygen = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"]).arg(&key).output();
+        if !keygen.is_ok_and(|out| out.status.success()) {
+            eprintln!("ssh-keygen is not available: signature checking not tested");
+            return;
+        }
+        let public = std::fs::read_to_string(dir.join("signing-key.pub")).unwrap();
+        std::fs::write(dir.join("allowed-signers"), format!("test@example.com {public}")).unwrap();
+        let key = key.to_string_lossy().replace('\\', "/");
+        let allowed = dir.join("allowed-signers").to_string_lossy().replace('\\', "/");
+        for args in [&["config", "gpg.format", "ssh"][..], &["config", "user.signingkey", &key], &["config", "gpg.ssh.allowedSignersFile", &allowed]] {
+            checked(args);
+        }
+        checked(&["commit", "-q", "-S", "-am", "signed"]);
+        let head = checked(&["rev-parse", "HEAD"]).stdout.trim().to_owned();
+        assert_eq!(crate::session::commit_signature(&dir.to_string_lossy(), &head).unwrap(), "G");
+        // A failing verifier makes the signature read as bad (`B`, or `E` for some formats); on
+        // Windows that answer is asked again with the console, so the verifier runs twice as often
+        // as under one plain `git log`.
+        let marks = dir.join("verifier-ran");
+        std::fs::write(dir.join("verifier.sh"), format!("#!/bin/sh\necho ran >>'{}'\nexit 1\n", marks.to_string_lossy().replace('\\', "/"))).unwrap();
+        checked(&["config", "gpg.ssh.program", &dir.join("verifier.sh").to_string_lossy().replace('\\', "/")]);
+        let runs = || std::fs::read_to_string(&marks).unwrap_or_default().lines().count();
+        let plain = git_cmd(dir).args(["log", "-1", "--no-show-signature", "--format=%G?", &head]).output().unwrap();
+        let state = String::from_utf8_lossy(&plain.stdout).trim().to_owned();
+        let once = runs();
+        if matches!(state.as_str(), "B" | "E") && once > 0 {
+            let _ = std::fs::remove_file(&marks);
+            assert_eq!(crate::session::commit_signature(&dir.to_string_lossy(), &head).unwrap(), state);
+            assert_eq!(runs(), if cfg!(windows) { 2 * once } else { once }, "asked again with the console on Windows");
+        } else {
+            eprintln!("this Git gives {state:?} for a failing verifier (ran {once} times): retry not tested");
+        }
     }
 }

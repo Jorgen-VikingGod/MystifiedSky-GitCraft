@@ -160,6 +160,7 @@ pub fn commit_files_and_signature(path: &str, sha: &str) -> (Vec<git::CommitFile
     let Some((parents, signature, files)) = parsed else {
         return (commit_files(path, sha), commit_signature(path, sha).unwrap_or_default());
     };
+    let signature = signature_with_console(path, sha, signature);
     let commit = git::Commit { sha: sha.to_owned(), parents, author: String::new(), email: String::new(), time: 0, summary: String::new(), body: String::new() };
     // A root commit's files were listed by `diff-tree`, which leaves out the `diff.*` settings
     // (`diff.orderFile`, `diff.ignoreSubmodules`) that `show` follows: list them that way still.
@@ -231,7 +232,19 @@ fn historical_directory_keeps_valid_entries_beside_unsupported_paths() {
 /// The signature state of a commit (`%G?`: G good, B bad, N none ...).
 pub fn commit_signature(path: &str, sha: &str) -> Result<String, String> {
     let output = git::run(Path::new(path), &["log", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]);
-    if output.ok { Ok(output.stdout.trim().to_owned()) } else { Err(output.message()) }
+    if output.ok { Ok(signature_with_console(path, sha, output.stdout.trim().to_owned())) } else { Err(output.message()) }
+}
+
+/// `signature`, or on Windows, when it is `E` (couldn't be checked) or `B` (bad, which is also
+/// what a failing SSH verifier gives) from a read started without a console, the state read again
+/// with the console: the verifier Git started may need one. Both are rare, so this seldom costs a
+/// second read.
+fn signature_with_console(path: &str, sha: &str, signature: String) -> String {
+    if !cfg!(windows) || !matches!(signature.as_str(), "E" | "B") {
+        return signature;
+    }
+    let output = read_jobs::with_console(|| git::run(Path::new(path), &["log", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]));
+    if output.ok { output.stdout.trim().to_owned() } else { signature }
 }
 
 /// Whether `sha` is already on the checked-out branch's upstream.
