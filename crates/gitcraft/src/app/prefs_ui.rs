@@ -91,7 +91,7 @@ const GENERAL_SECTIONS: [PrefSection; 14] = [
     PrefSection { id: "notifications", label: msg!("prefs-notifications"), icon: Icon::Bell, tasks: msg!("prefs-desktop-notifications-success-toasts-notificatio") },
     PrefSection { id: "editor", label: msg!("prefs-editor"), icon: Icon::Code, tasks: msg!("prefs-fonts-line-numbers-syntax-highlighting-editorconfig") },
     PrefSection { id: "cli", label: msg!("prefs-in-app-terminal"), icon: Icon::SquareTerminal, tasks: msg!("prefs-shell-terminal-font-line-height-cursor") },
-    PrefSection { id: "tools", label: msg!("prefs-external-tools"), icon: Icon::Wrench, tasks: msg!("prefs-open-in-editor-test-external-editor") },
+    PrefSection { id: "tools", label: msg!("prefs-external-tools"), icon: Icon::Wrench, tasks: msg!("prefs-tools-editor-formatter-and-terminal") },
     PrefSection { id: "ai", label: msg!("prefs-ai"), icon: Icon::Sparkles, tasks: msg!("prefs-commit-message-generation-model-provider-github") },
     PrefSection { id: "agents", label: msg!("prefs-agents"), icon: Icon::Bot, tasks: msg!("prefs-agent-sidebar-worktree-activity-background-sessi") },
     PrefSection { id: "commit", label: msg!("prefs-commit"), icon: Icon::GitCommitHorizontal, tasks: msg!("prefs-commit-template-summary-description-hooks-signin") },
@@ -1280,6 +1280,8 @@ impl App {
                 sub(ui, tr!("prefs-diff-tool"));
                 row(ui, tr!("prefs-external-diff-tool"), tr!("prefs-opened-with-ctrl-d-on-a-2"), None, None, false, |ui| self.select(ui, s("diffTool"), &tools));
                 sub(ui, tr!("prefs-editor"));
+                row(ui, tr!("prefs-formatter"), tr!("prefs-formatter-help"), None, None, false, |ui| self.path(ui, pui, s("formatterPath"), "", false, tr!("prefs-formatter")));
+                row(ui, tr!("prefs-formatter-args"), tr!("prefs-formatter-args-help"), None, None, false, |ui| self.text(ui, pui, s("formatterArgs"), "", true));
                 row(ui, tr!("prefs-external-editor"), tr!("prefs-file-open-repo-in-and-open"), None, None, false, |ui| self.select(ui, s("externalEditor"), &texts(&EDITORS)));
                 if self.settings.string("externalEditor", "vscode") == "custom" {
                     row(ui, tr!("prefs-editor-executable"), "", None, None, false, |ui| self.path(ui, pui, s("editorPath"), "", false, tr!("prefs-select-an-editor-executable-to-use")));

@@ -429,3 +429,9 @@ core-system-storage-directory-not-owned = The storage directory { $path } must b
 core-system-migration-conflict = The migration recorded at { $path } conflicts with this profile. Restore its original locations or recover the incomplete profile manually.
 core-system-migration-no-readable-preferences = The selected legacy profile has no readable preferences or backup. Recover its settings before starting GitCraft.
 core-system-sample-path-not-utf8 = The data folder { $path } has characters GitCraft cannot pass to Git, so the sample project cannot be created there.
+
+core-system-formatter-executable = Select an executable formatter using its absolute path.
+core-system-formatter-input-limit = The external formatter accepts files up to 1 MiB.
+core-system-formatter-failed = The external formatter failed. { $error }
+core-system-formatter-invalid = The formatter returned empty or invalid UTF-8 text.
+core-system-formatter-output-limit = The formatter exceeded the output limit.

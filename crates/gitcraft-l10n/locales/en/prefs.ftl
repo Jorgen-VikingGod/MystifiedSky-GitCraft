@@ -92,7 +92,7 @@ prefs-fonts-line-numbers-syntax-highlighting-editorconfig = Fonts, line numbers,
 prefs-in-app-terminal = In-App Terminal
 prefs-shell-terminal-font-line-height-cursor = Shell, terminal font, line height, cursor, dim inactive sessions
 prefs-external-tools = External Tools
-prefs-open-in-editor-test-external-editor = Open in editor, test external editor, diff tool, merge tool, external terminal, coding agent
+prefs-tools-editor-formatter-and-terminal = Open in editor, test external editor, diff tool, merge tool, external terminal, coding agent, external formatter
 prefs-ai = AI
 prefs-commit-message-generation-model-provider-github = Commit message generation, model, provider, GitHub Copilot, explain changes, conflict resolution
 prefs-agent-sidebar-worktree-activity-background-sessi = Agent sidebar, worktree activity, background sessions
@@ -680,3 +680,8 @@ prefs-selected-commit = Selected commit
 prefs-fix-keyboard-navigation = Fix keyboard navigation
 prefs-conflicts-need-attention = Conflicts need attention
 prefs-discard-changes = Discard changes
+
+prefs-formatter = External Formatter
+prefs-formatter-help = Choose a trusted program. Format with External Tool sends the current text to its standard input and previews standard output.
+prefs-formatter-args = Formatter Arguments
+prefs-formatter-args-help = Use quotes around arguments with spaces. The formatter runs in a temporary folder without file arguments from GitCraft.

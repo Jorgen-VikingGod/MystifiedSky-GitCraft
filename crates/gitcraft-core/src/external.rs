@@ -370,3 +370,69 @@ mod placeholder_tests {
         assert_eq!(split_args("\"$REPO_PATH\"",repo,""),vec![repo]);
     }
 }
+
+/// Explicit stdin/stdout formatter. The caller supplies user preferences, never arguments
+/// from the repository. No repository path or source file is passed to the process.
+pub fn format_buffer(program: &str, args: &str, source: &str) -> Result<String, String> {
+    let executable = Path::new(program);
+    if !executable.is_absolute()
+        || !is_executable(executable)
+        || (cfg!(windows) && !executable.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    {
+        return Err(tr!("core-system-formatter-executable").into());
+    }
+    const LIMIT: usize = 1024 * 1024;
+    if source.len() > LIMIT {
+        return Err(tr!("core-system-formatter-input-limit").into());
+    }
+    let args = argument_fields(args)?;
+    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut command = Command::new(executable);
+    command.args(args).current_dir(dir.path());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let result = crate::read_jobs::run_formatter(
+        command, source.as_bytes().to_vec(), LIMIT, std::time::Duration::from_secs(15),
+    );
+    if !result.ok {
+        return Err(tr!(
+            "core-system-formatter-failed",
+            error = String::from_utf8_lossy(&result.stderr)
+        )
+        .into());
+    }
+    checked_output(source, result.stdout)
+}
+
+fn checked_output(source: &str, bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|out| !out.contains('\0') && (!out.trim().is_empty() || source.trim().is_empty()))
+        .ok_or_else(|| tr!("core-system-formatter-invalid").into())
+}
+
+#[cfg(test)]
+mod formatter_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_relative_programs_and_unusable_output() {
+        assert!(format_buffer("formatter", "", "source").is_err());
+        assert!(checked_output("source", b" \n".to_vec()).is_err());
+        assert!(checked_output("source", vec![0xff]).is_err());
+        assert!(checked_output("source", vec![0]).is_err());
+        assert_eq!(checked_output("source", b"source\n".to_vec()).unwrap(), "source\n");
+    }
+
+    #[test]
+    fn configured_formatter_reads_standard_input() {
+        let program = if cfg!(windows) { "rustfmt.exe" } else { "rustfmt" };
+        let Some(executable) = find_program(program) else { return };
+        let source = "fn main(){let n=2;}";
+        let formatted = format_buffer(executable.to_str().unwrap(), "--emit stdout", source).unwrap();
+        assert!(formatted.contains("let n = 2;"));
+    }
+}

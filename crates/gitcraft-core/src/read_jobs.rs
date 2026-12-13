@@ -133,8 +133,8 @@ pub(crate) fn with_console<T>(f: impl FnOnce() -> T) -> T {
 
 fn run_with_budget(mut command: Command, limit: usize, input: Option<Vec<u8>>, budget: &ReadBudget) -> ReadOutput {
     let console = if KEEP_CONSOLE.with(|keep| keep.get()) { None } else { crate::git::detach_read(&mut command).map(|console| (console, input.clone())) };
-    with_permit(budget, |context, queued| {
-        let (output, fatal) = execute_once(command, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false, queued);
+    with_permit(budget, tr!("core-system-git-read-cancelled-or-timed-out"), |context, queued| {
+        let (output, fatal) = execute_once(command, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false, Invocation::Git(queued));
         // A read started without a console that Git stopped with a fatal error (exit code 128)
         // runs once more the way it used to start, in case something Git started for it needed
         // the console.
@@ -146,16 +146,16 @@ fn run_with_budget(mut command: Command, limit: usize, input: Option<Vec<u8>>, b
 }
 
 fn talk_with_budget(command: Command, talk: Talk, budget: &ReadBudget) -> ReadOutput {
-    with_permit(budget, |context, queued| execute(command, 0, None, Some(talk), context, tr!("core-system-git-read-cancelled-or-timed-out"), false, queued))
+    with_permit(budget, tr!("core-system-git-read-cancelled-or-timed-out"), |context, queued| execute(command, 0, None, Some(talk), context, tr!("core-system-git-read-cancelled-or-timed-out"), false, queued))
 }
 
 /// Runs `read` once one of the read limit's places is free, in the current request's context.
-fn with_permit(budget: &ReadBudget, read: impl FnOnce(&Context, Duration) -> ReadOutput) -> ReadOutput {
+fn with_permit(budget: &ReadBudget, timeout: &'static str, read: impl FnOnce(&Context, Duration) -> ReadOutput) -> ReadOutput {
     let context = CONTEXT.with(|c| c.borrow().clone()).unwrap_or_else(|| Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + Duration::from_secs(120) });
     let queued = Instant::now();
     let mut count = budget.active.lock().unwrap_or_else(|error| error.into_inner());
     while *count >= 8 && !stopped(&context) { count = budget.changed.wait_timeout(count, Duration::from_millis(20)).unwrap_or_else(|error| error.into_inner()).0; }
-    if stopped(&context) { return ReadOutput::failed(tr!("core-system-git-read-cancelled-or-timed-out")); }
+    if stopped(&context) { return ReadOutput::failed(timeout); }
     *count += 1; drop(count);
     struct Permit<'a>(&'a ReadBudget);
     impl Drop for Permit<'_> {
@@ -170,13 +170,87 @@ fn with_permit(budget: &ReadBudget, read: impl FnOnce(&Context, Duration) -> Rea
 
 #[allow(clippy::too_many_arguments)]
 fn execute(command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool, queued: Duration) -> ReadOutput {
-    execute_once(command, limit, input, talk, context, timeout, discard_stdout, queued).0
+    execute_once(command, limit, input, talk, context, timeout, discard_stdout, Invocation::Git(queued)).0
 }
 
-/// `queued`: how long the read waited for the read limit before it could start (for the trace).
+enum Invocation {
+    /// Only Git commands and their queue times belong in the diagnostic trace.
+    Git(Duration),
+    Formatter,
+}
+
+/// Keep user tools out of the Git queue, Git retries and Git trace (including their arguments).
+pub(crate) fn run_formatter(command: Command, input: Vec<u8>, limit: usize, deadline: Duration) -> ReadOutput {
+    static FORMATTERS: OnceLock<ReadBudget> = OnceLock::new();
+    let timeout = tr!("core-system-the-request-timed-out");
+    scope_for(None, deadline, || {
+        with_permit(FORMATTERS.get_or_init(Default::default), timeout, |context, _| {
+            execute_once(command, limit, Some(input), None, context, timeout, false, Invocation::Formatter).0
+        })
+    })
+}
+
+/// A wrapper can exit while a detached helper still owns any of stdin, stdout or stderr.
+/// Wait for useful output until the original deadline, never join a blocked pipe on timeout.
+fn formatter_drained(context: &Context, overflow: &AtomicBool, done: impl Fn() -> bool) -> bool {
+    while !done() {
+        if stopped(context) || overflow.load(Ordering::Acquire) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2).min(context.deadline.saturating_duration_since(Instant::now())));
+    }
+    !stopped(context)
+}
+
+#[test]
+fn formatter_waits_for_inherited_pipes_only_until_timeout() {
+    use std::io::Write;
+    const ROLE: &str = "GITCRAFT_FORMATTER_PIPE_TEST";
+    let subprocess = |role: &str| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "read_jobs::formatter_waits_for_inherited_pipes_only_until_timeout", "--nocapture"]);
+        command.env(ROLE, role);
+        command
+    };
+    if let Ok(role) = std::env::var(ROLE) {
+        if let Some(child) = role.strip_prefix("wrapper-") {
+            // Exercise a wrapper that exits without waiting for an output-producing helper.
+            // The helper finishes on its own even if it is outside the tracked process tree.
+            #[allow(clippy::zombie_processes)]
+            let _helper = subprocess(child).spawn().unwrap();
+        } else {
+            std::thread::sleep(Duration::from_millis(if role == "quick" { 50 } else { 4000 }));
+            std::io::stdout().write_all(b"formatter helper completed").unwrap();
+        }
+        return;
+    }
+    let result = run_formatter(subprocess("wrapper-quick"), Vec::new(), 4096, Duration::from_secs(5));
+    assert!(result.ok && String::from_utf8_lossy(&result.stdout).contains("formatter helper completed"));
+    let start = Instant::now();
+    let result = run_formatter(subprocess("wrapper-slow"), Vec::new(), 4096, Duration::from_millis(500));
+    assert!(!result.ok && result.stdout.is_empty());
+    assert!(start.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn formatter_pipes_share_the_original_deadline() {
+    use std::sync::mpsc;
+    let overflow = AtomicBool::new(false);
+    let (tx, rx) = mpsc::channel::<()>();
+    let held = std::thread::spawn(move || rx.recv().unwrap());
+    scope_for(None, Duration::from_millis(20), || {
+        assert!(!formatter_drained(&context().unwrap(), &overflow, || held.is_finished()));
+    });
+    tx.send(()).unwrap();
+    scope_for(None, Duration::from_secs(2), || {
+        assert!(formatter_drained(&context().unwrap(), &overflow, || held.is_finished()));
+    });
+    held.join().unwrap();
+}
+
 /// Also tells whether Git itself stopped with a fatal error (exit code 128).
 #[allow(clippy::too_many_arguments)]
-fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool, queued: Duration) -> (ReadOutput, bool) {
+fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool, invocation: Invocation) -> (ReadOutput, bool) {
     if stopped(context) { return (ReadOutput::failed(timeout), false); }
     command.stdout(if discard_stdout { Stdio::null() } else { Stdio::piped() }).stderr(Stdio::piped());
     if input.is_some() || talk.is_some() { command.stdin(Stdio::piped()); } else { command.stdin(Stdio::null()); }
@@ -184,6 +258,7 @@ fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk
     let (mut child, tree) = match crate::process_tree::ProcessTree::spawn(&mut command) {
         Ok(process) => process,
         Err(crate::process_tree::StartError::Tree(error)) => return (ReadOutput::failed(&error), false),
+        Err(error) if matches!(invocation, Invocation::Formatter) => return (ReadOutput::failed(&error.to_string()), false),
         Err(error) => return (ReadOutput::failed(&tr!("core-system-could-not-start-git", error = error)), false),
     };
     let spawned = Instant::now();
@@ -232,6 +307,17 @@ fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk
         }
     };
     let exited = Instant::now();
+    if matches!(invocation, Invocation::Formatter) {
+        let done = || stderr.is_finished()
+            && stdout.as_ref().is_none_or(|pipe| pipe.is_finished())
+            && writer.as_ref().is_none_or(|pipe| pipe.is_finished());
+        if failure.is_some() || !formatter_drained(context, &overflow, done) || overflow.load(Ordering::Acquire) {
+            // Dropping the tree stops tracked helpers. A reader still blocked on an
+            // untracked helper ends independently when that helper closes its pipe.
+            let error = if overflow.load(Ordering::Acquire) { tr!("core-system-formatter-output-limit") } else { timeout };
+            return (ReadOutput::failed(error), false);
+        }
+    }
     // Stop descendants which inherited the pipes even if the direct child already exited.
     drop(tree);
     let out = stdout.map(|pipe| pipe.join().unwrap_or_default()).unwrap_or_default();
@@ -239,8 +325,10 @@ fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk
     if let Some(writer) = writer { let _ = writer.join(); }
     if overflow.load(Ordering::Acquire) { failure = Some(tr!("core-system-git-output-exceeded-the-read-budget")); }
     let ok = failure.is_none() && status.is_some_and(|s| s.success());
-    if trace::enabled() {
-        trace::record(&command, trace::Timing { queued, spawn: spawned - started, run: exited - spawned, drain: exited.elapsed(), stdout: out.len(), ok });
+    if let Invocation::Git(queued) = invocation {
+        if trace::enabled() {
+            trace::record(&command, trace::Timing { queued, spawn: spawned - started, run: exited - spawned, drain: exited.elapsed(), stdout: out.len(), ok });
+        }
     }
     if let Some(error) = failure { return (ReadOutput::failed(error), false); }
     (ReadOutput { ok, stdout: out, stderr: err }, status.is_some_and(|s| s.code() == Some(128)))

@@ -30,6 +30,7 @@ mod disk_watch;
 mod links;
 mod git_gutter;
 mod hunk_context;
+mod formatter;
 mod go_to;
 mod minimap;
 mod outline;
@@ -88,6 +89,7 @@ impl DiffCache {
 pub struct DiffUi {
     pub(super) inline_blame: inline_blame::InlineBlame,
     pub(super) format_preview: Option<u64>,
+    pub(super) formatting_editor: Option<u64>,
     pub(super) git_gutter: git_gutter::GitGutter,
     pub key: String,
     /// The file this view is of, which a save writes to.
@@ -1032,6 +1034,13 @@ impl App {
                                     app.ask_unsaved(vec![tab], true, Box::new(|_| {}));
                                 }));
                             }
+                        }
+                        if !self.settings.string("formatterPath", "").is_empty()
+                            && widgets::button(ui, Kind::Default, None, tr!("diff-format-buffer"), 22.0, !r.diff_ui.saving && r.diff_ui.formatting_editor != Some(r.diff_ui.editor)).clicked()
+                            && let Some(source) = r.diff_ui.draft.as_ref().or_else(|| v.and_then(|v| v.new.as_ref()))
+                        {
+                            let (source, editor, edits) = (source.clone(), r.diff_ui.editor, r.diff_ui.edits);
+                            later.push(Box::new(move |app| formatter::start(app, tab, editor, edits, source)));
                         }
                         if widgets::small(ui, Kind::Default, tr!("diff-review-format")).clicked()
                             && let Some(token) = r.diff_ui.token.clone()
