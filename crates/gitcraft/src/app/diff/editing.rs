@@ -1787,3 +1787,16 @@ fn headless_expand_selection_keeps_generic_arguments_together() {
         assert_eq!(&text[next], expected);
     }
 }
+
+#[test]
+fn headless_expand_selection_keeps_rust_closure_arguments_together() {
+    for (text, selected, expected) in [
+        ("run(|a, b| a + b, last);", 'a', "|a, b| a + b"),
+        ("run(|a, b| a + b, x + y);", 'x', "x + y"),
+        ("fn f(a: i32, b: i32) {}", 'a', "a: i32"),
+    ] {
+        let start = text.find(selected).unwrap();
+        let next = expand_bytes(Some("example.rs"), text, start..start + 1).unwrap();
+        assert_eq!(&text[next], expected);
+    }
+}
