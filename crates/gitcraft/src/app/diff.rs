@@ -41,6 +41,8 @@ mod recovery;
 mod split_view;
 mod sticky;
 mod stage_parts;
+#[cfg(test)]
+mod scale;
 pub(super) mod unicode_highlight;
 
 pub use editor_view::EditorPrefs;

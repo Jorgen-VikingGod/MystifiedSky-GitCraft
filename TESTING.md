@@ -103,6 +103,15 @@ For other shapes of repository, give `benchmark-repo.py` a profile (`small`, `me
 python3 scripts/benchmark-repo.py /tmp/gc-stress --profile history-stress --commits 100000
 ```
 
+### Large editor and diff checks
+
+Run `cargo test --locked -p gitcraft --bin gitcraft editor_scale_ -- --test-threads=1 --nocapture` on Windows, Linux or macOS. These tests are part of the normal desktop suite. They generate their own inputs in memory and need no working repository.
+
+- The index fixture covers one million UTF-8 lines with alternating LF and CRLF endings and no final newline. It checks the number of sparse anchors and verifies 10,006 lookups, including the end of the file and the first stride boundary.
+- The comparison fixture changes three of 100,000 lines. It checks the split row indexes, navigation and folded regions on both sides.
+
+For a timing comparison, run once to warm up, then record the median of five runs on the same idle machine and build profile. Compare index construction, verified lookups, diff construction and folding separately. These timings exclude fixture construction and do not measure rendering. CI checks the results and storage bounds without depending on runner speed.
+
 ### Back-end benchmarks
 
 [backend_bench](crates/gitcraft-core/examples/backend_bench.rs) times the Git back end without a window, on Windows, macOS and Linux. Each workflow makes the calls the window makes for it: `open` (opening a tab, or a full refresh after a branch moves), `status` (a refresh after a file edit), `page` (the next page of history), `select` (clicking a commit), `details`, `stats` (the CHANGES column for a screen of rows), `diff-commit` and `diff-unstaged` (opening a file's diff), `blame`, `file-history`, and the Rust-only `layout` and `parse`. For each it prints the latency (median, p95, p99 from 50 samples, mean and standard deviation), the Git commands it started (from `GIT_TRACE2_EVENT`), and, where the platform allows, every process started including console hosts and hooks, the CPU time of all of them and peak memory (a job object on Windows, `/proc` on Linux).
