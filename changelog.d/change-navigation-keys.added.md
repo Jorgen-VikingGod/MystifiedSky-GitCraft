@@ -1,0 +1,1 @@
+Press F7 and Shift+F7 to move to the next and previous change in a diff, as the toolbar's arrow buttons do, also while the editor has the keyboard. The keys can be changed in Keyboard Shortcuts, and the buttons' tips show them.

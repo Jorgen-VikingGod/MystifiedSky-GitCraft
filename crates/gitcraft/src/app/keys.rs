@@ -124,6 +124,9 @@ pub const COMMANDS: &[Command] = &[
     c("repo:rangeDiff", msg!("commands-compare-commit-ranges"), R, &[], true),
     c("repo:maintenance", msg!("commands-repository-maintenance"), R, &[], true),
     c("repo:goToHead", msg!("commands-go-to-head"), R, &["Ctrl+Alt+Home"], true),
+    // In text fields too: the file editors are text fields.
+    inputs(c("repo:nextChange", msg!("commands-next-change"), R, &["F7"], true)),
+    inputs(c("repo:previousChange", msg!("commands-previous-change"), R, &["Shift+F7"], true)),
     c("repo:fetchHistory", msg!("commands-fetch-more-repository-history"), R, &[], true),
     c("repo:reflog", msg!("commands-recover-commits-from-reflog"), R, &[], true),
     c("repo:cleanup", msg!("commands-clean-up-local-branches"), R, &[], true),
@@ -244,9 +247,10 @@ fn default_bindings(cmd: &Command) -> Vec<String> {
     cmd.keys.iter().map(|key| key.to_string()).collect()
 }
 
-/// A shortcut needs Ctrl, ⌘ or Alt, or is an F key.
+/// A shortcut needs Ctrl, ⌘ or Alt, or is an F key, alone or with Shift (Shift+F7).
 pub fn is_shortcut(combo: &str) -> bool {
-    combo.starts_with("Ctrl+") || combo.starts_with("Meta+") || combo.starts_with("Alt+") || (combo.starts_with('F') && combo[1..].parse::<u8>().is_ok())
+    let key = combo.strip_prefix("Shift+").unwrap_or(combo);
+    combo.starts_with("Ctrl+") || combo.starts_with("Meta+") || combo.starts_with("Alt+") || (key.starts_with('F') && key[1..].parse::<u8>().is_ok())
 }
 
 /// "⌘" or "Win" for Meta.
@@ -374,6 +378,8 @@ impl App {
                     r.ui.reveal_center = true;
                 }
             }
+            "repo:nextChange" => self.request_change(tab, true),
+            "repo:previousChange" => self.request_change(tab, false),
             "repo:openInEditor" => self.open_in_editor(tab, None),
             "repo:terminal" => self.open_terminal(tab),
             "repo:fileManager" => self.run(&ctx, "repo.file_manager"),
@@ -1236,6 +1242,7 @@ mod tests {
                 assert!(is_shortcut(k), "{}: {k}", cmd.id);
             }
         }
+        assert!(is_shortcut("Shift+F7") && is_shortcut("F7") && !is_shortcut("Shift+A") && !is_shortcut("Shift+F"));
         let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();

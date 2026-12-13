@@ -98,6 +98,8 @@ pub struct DiffUi {
     pub(super) editor_positions: Option<Arc<folding::Positions>>,
     pub(super) editor_cache: editor_view::EditorCache,
     pub(super) comparison_change: Option<usize>,
+    /// Next (`true`) or Previous change, asked for from the keyboard for the next frame.
+    pub(super) change_request: Option<bool>,
     /// Counts edits in the editor, so a save or a comparison knows which text it was of.
     pub edits: u64,
     /// This view of the file (a run-wide id): a save or comparison from a view closed since
@@ -338,6 +340,16 @@ impl App {
             r.ui.diff.is_some() && (r.diff_ui.file_view || r.diff_ui.editing) && editing::shortcut(key, mods)
                 && ctx.memory(|memory| memory.has_focus(editor_id(r.diff_ui.editor)) || memory.has_focus(editor_id(r.diff_ui.editor).with("folded")))
         })
+    }
+
+    /// Move to the next or previous change in the open diff, as its buttons do.
+    pub(crate) fn request_change(&mut self, tab: u64, next: bool) {
+        if let Some(r) = self.repo_mut(tab)
+            && r.ui.diff.is_some()
+            && !r.diff_ui.file_view
+        {
+            r.diff_ui.change_request = Some(next);
+        }
     }
 
     pub(crate) fn open_file_find(&mut self, replace: bool) -> bool {
@@ -814,8 +826,14 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
                 let show_diff_controls = !r.diff_ui.file_view;
                 let (next, prev) = ui.horizontal_wrapped(|ui| {
-                    let prev = show_diff_controls && toggle(ui, Icon::ArrowUp, tr!("diff-previous-change"), false);
-                    let next = show_diff_controls && toggle(ui, Icon::ArrowDown, tr!("diff-next-change"), false);
+                    let tip = |id: &str, plain: &str, shortcut: fn(&str) -> String| match self.keys_of(id) {
+                        Some(keys) => shortcut(&super::keys::label(&keys)),
+                        None => plain.to_owned(),
+                    };
+                    let previous_tip = tip("repo:previousChange", tr!("diff-previous-change"), |keys| tr!("diff-previous-change-shortcut", shortcut = keys));
+                    let next_tip = tip("repo:nextChange", tr!("diff-next-change"), |keys| tr!("diff-next-change-shortcut", shortcut = keys));
+                    let prev = show_diff_controls && toggle(ui, Icon::ArrowUp, &previous_tip, false);
+                    let next = show_diff_controls && toggle(ui, Icon::ArrowDown, &next_tip, false);
                     for (label, file_view) in [(tr!("diff-file-view"), true), (tr!("diff-diff-view"), false)] {
                         if ui.selectable_label(r.diff_ui.file_view == file_view, label).clicked() && r.diff_ui.file_view != file_view {
                             r.diff_ui.find.source_changed();
@@ -958,6 +976,12 @@ impl App {
                 });
                 (next, prev)
             }).inner;
+        // F7 and Shift+F7 (or their bindings) press the buttons.
+        let (next, prev) = match r.diff_ui.change_request.take().filter(|_| !r.diff_ui.file_view) {
+            Some(true) => (true, prev),
+            Some(false) => (next, true),
+            None => (next, prev),
+        };
         // Keys: Esc closes, S / U stage and unstage, Ctrl+S saves.
         let typing = ui.ctx().egui_wants_keyboard_input();
         if !super::dialog_open(ui.ctx()) && !popup_was_open && !egui::Popup::is_any_open(ui.ctx()) {
@@ -2664,6 +2688,34 @@ mod tests {
         assert_eq!(visible_rows(&tops, LINE * 2.0, LINE * 3.0), 1..2);
         assert_eq!(visible_rows(&tops, 0.0, LINE * 10.0), 0..3);
         assert_eq!(visible_rows(&tops, LINE * 4.5, LINE * 10.0), 2..3);
+    }
+
+    #[test]
+    fn f7_and_shift_f7_ask_for_the_next_and_previous_change_in_a_diff() {
+        use super::App;
+        use crate::app::repo::DiffTarget;
+        use gitcraft_core::git::DiffSource;
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        assert_eq!(app.keys_of("repo:nextChange").as_deref(), Some("F7"));
+        assert_eq!(app.keys_of("repo:previousChange").as_deref(), Some("Shift+F7"));
+        let tab = 9;
+        app.ensure_repo(tab, "change-navigation-fixture");
+        let request = |app: &App| app.repos[&tab].diff_ui.change_request;
+
+        app.request_change(tab, true);
+        assert_eq!(request(&app), None, "nothing to move through without a diff");
+        app.repos.get_mut(&tab).unwrap().ui.diff =
+            Some(DiffTarget { source: DiffSource::Unstaged, file: "a.txt".into(), untracked: false, parent: None });
+        app.request_change(tab, true);
+        assert_eq!(request(&app), Some(true));
+        app.request_change(tab, false);
+        assert_eq!(request(&app), Some(false));
+        let r = app.repos.get_mut(&tab).unwrap();
+        r.diff_ui.change_request = None;
+        r.diff_ui.file_view = true;
+        app.request_change(tab, true);
+        assert_eq!(request(&app), None, "the file view has no changes to step through");
     }
 
     #[test]
