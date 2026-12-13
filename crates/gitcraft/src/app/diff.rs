@@ -26,6 +26,7 @@ mod editing;
 mod editor_view;
 mod find;
 mod folding;
+mod disk_watch;
 mod links;
 mod git_gutter;
 mod hunk_context;
@@ -102,6 +103,7 @@ pub struct DiffUi {
     /// A web address Ctrl+clicked in the file editor, opened after the frame.
     pub(super) follow_link: Option<String>,
     pub token: Option<String>,
+    pub(super) disk_watch: disk_watch::Watch,
     /// Picked lines: hunk, line indexes, the line a Shift+click range starts from.
     pub picked: Option<(usize, Vec<usize>, usize)>,
     /// A line in the unchanged side of a patch, used after rebuilding the hunk list.
@@ -1121,6 +1123,19 @@ impl App {
                     later.push(Box::new(move |app| app.act_quiet(tab, Action::Unstage { paths: vec![f] }, true)));
                 }
             }
+        }
+        if r.diff_ui.editing && !r.diff_ui.saving && let Some(token)=r.diff_ui.token.as_deref()
+            && r.diff_ui.disk_watch.changed(ui.ctx(), &r.path, &target.file,token) {
+            ui.horizontal_wrapped(|ui|{
+                ui.colored_label(REMOVED,tr!("diff-external-update"));
+                if let Some(draft)=&r.diff_ui.draft && ui.button(tr!("diff-copy-unsaved")).clicked() {
+                    ui.ctx().copy_text(draft.clone());
+                }
+                if r.diff_ui.draft.is_none() && ui.button(tr!("diff-reload-working")).clicked() {
+                    r.diff_ui.editing=false;
+                    later.push(Box::new(move|app|app.diff_changed(tab)));
+                }
+            });
         }
         // Body.
         let note = |ui: &mut Ui, text: &str, error: bool| {

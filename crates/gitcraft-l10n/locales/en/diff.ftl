@@ -332,3 +332,6 @@ diff-json-result =
     Each path shows the previous value (-) and new value (+). Arrays use position. Duplicate keys use the last value.
 
     { $changes }
+diff-external-update = The file changed outside GitCraft or could not be verified. Check the disk version before saving.
+diff-copy-unsaved = Copy Unsaved Text
+diff-reload-working = Reload from Disk
