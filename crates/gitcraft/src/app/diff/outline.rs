@@ -26,7 +26,7 @@ const LIMIT: usize = 5000;
 fn collect(file: &str, text: &str) -> Vec<Symbol> {
     static DECL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"^(?:(?:pub(?:\([^)]*\))?|export|default|async|public|protected|private|static|abstract|unsafe|open|final|sealed|internal|partial|declare|override|virtual|extern|inline)\s+)*(?:(?:fn|def|function\*?|class|struct|enum|namespace|trait|mod|impl|type|interface|record|func|fun|extension|protocol|object|module|sub|union|const|let|var)\s+(?:<[^>]*>\s*|\([^)]*\)\s*)?([\w$]+)|(?:[\w:<>\[\]*&]+\s+)+([\w$]+)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|=>|$))"
+        r"^(?:(?:pub(?:\([^)]*\))?|export|default|async|public|protected|private|static|abstract|unsafe|open|final|sealed|internal|partial|declare|override|virtual|extern|inline)\s+)*(?:(?:fn|def|function\*?|class|struct|enum|namespace|trait|mod|impl|type|interface|record|func|fun|extension|protocol|object|module|sub|union|const|let(?:\s+ref)?(?:\s+mut)?|var)\s+(?:<[^>]*>\s*|\([^)]*\)\s*)?([\w$]+)|(?:[\w:<>\[\]*&]+\s+)+([\w$]+)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|=>|$))"
     ).expect("outline declaration pattern")
     });
     let md = super::is_markdown(file);
@@ -276,6 +276,18 @@ mod tests {
         let unicode = collect("unknown.xyz123", "\u{2003}public void Work() {\n");
         assert_eq!(unicode[0].column, 13);
         assert_eq!(collect("page.md", "##  Title")[0].column, 4);
+    }
+
+    #[test]
+    fn outline_jumps_past_rust_binding_modifiers_including_large_files() {
+        let mut code = String::from("    let mut count = 0;\nlet ref mut name = value;\nlet ref item = value;\nlet count = 1;\nfn work() {}\n");
+        for large in [false, true] {
+            if large {
+                code.push_str(&" ".repeat(VIRTUAL_PREVIEW_THRESHOLD));
+            }
+            let symbols = collect("bindings.rs", &code);
+            assert_eq!(symbols.iter().map(|s| s.column).collect::<Vec<_>>(), [12, 12, 8, 4, 3]);
+        }
     }
 
     #[test]
