@@ -97,6 +97,12 @@ To compare with another build, give the runner that build's command; it needs th
 
 The runner also works on Windows (`python scripts\benchmark.py native 7 C:\gc-large -- target\release\gitcraft.exe`). Each launch there gets empty `LOCALAPPDATA`, `APPDATA` and `HOME` folders and runs in a job object, so it also reports how many processes the build started (Git and its helpers included) and their CPU time until the graph was ready. Memory is the working set and private bytes; PSS is Linux only.
 
+For other shapes of repository, give `benchmark-repo.py` a profile (`small`, `medium`, `large`, `huge`, `history-stress`, `wide-tree`, `many-refs`, `binary` or `dirty`) and change any part of it with an option, such as `--files`, `--depth`, `--branches`, `--tags`, `--skew` (commits dated before their parent) or `--dirty`. The same options and `--seed` give the same history. `python3 scripts/benchmark-repo.py --help` lists them all.
+
+```sh
+python3 scripts/benchmark-repo.py /tmp/gc-stress --profile history-stress --commits 100000
+```
+
 ## Choose the right checks
 
 | Change | Start with | Evidence to include in the PR |
