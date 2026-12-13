@@ -341,3 +341,4 @@ core-system-the-worktree-is-locked-or-its = 工作樹已鎖定，或其 Git 連�
 core-system-the-worktree-registration-is-ambiguous-or = 工作樹註冊資訊不明確或已被重新導向。
 core-system-gits-registration-for-this-folder-could = 找不到 Git 對此資料夾的註冊資訊。
 core-system-the-worktree-was-reconnected-or-locked = 工作樹已重新連線或已鎖定。請重新整理後重試。
+core-system-duplicate-job = 此 Git 操作已在執行中。

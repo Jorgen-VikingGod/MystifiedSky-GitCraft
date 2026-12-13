@@ -746,34 +746,11 @@ impl App {
             let head = if matches!(view.data.head_sha.len(), 40 | 64) { view.data.head_sha.clone() } else { String::new() };
             let branch = view.data.head_branch.as_ref().map_or_else(String::new, |name| format!("refs/heads/{name}"));
             let summary = discard_summary(status);
-            let action = Action::DiscardReviewed { head, branch, status: status.clone() };
-            #[cfg(windows)]
-            {
-                let path = view.path.clone();
-                let dialog = super::dialogs::Dialog::new(tr!("panels-review-discard"), super::dialogs::Body::Text(tr!("panels-checking-whether-changed-files-are-in").into()));
-                let token = dialog.token;
-                self.dialog = Some(dialog);
-                let engine = self.engine.clone();
-                self.spawn(move || {
-                    let result = engine.review_discard_locks(std::path::Path::new(&path));
-                    super::Msg::Apply(Box::new(move |app| {
-                        if !app.dialog.as_ref().is_some_and(|dialog| dialog.token == token) { return }
-                        app.dialog = None;
-                        if !app.repo(tab).is_some_and(|repo| repo.root() == path) { return }
-                        match result {
-                            Ok(()) => app.confirm_act(tab, tr!("panels-discard-all-changes"), &summary, tr!("panels-discard-all"), action),
-                            Err(message) => {
-                                app.dialog = Some(super::dialogs::Dialog::confirm_with(
-                                    tr!("panels-cannot-preview-discard"), &message, tr!("panels-check-again"), false,
-                                    move |app, _| app.confirm_discard_all(tab),
-                                ).cancel_label(tr!("panels-close")));
-                            }
-                        }
-                    }))
-                });
-            }
-            #[cfg(not(windows))]
-            self.confirm_act(tab, tr!("panels-discard-all-changes"), &summary, tr!("panels-discard-all"), action);
+            let status = status.clone();
+            self.review_discard(tab, None, move |app, snapshot, _| {
+                let action = Action::DiscardReviewed { head, branch, status, snapshot };
+                app.confirm_act(tab, tr!("panels-discard-all-changes"), &summary, tr!("panels-discard-all"), action);
+            });
         }
     }
 

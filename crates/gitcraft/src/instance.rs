@@ -290,6 +290,10 @@ fn handed_over(reply: &Value) -> bool {
 mod tests {
     use super::*;
 
+    // These integration tests share the process-wide launch queue and
+    // the Windows server name even when their runtime directories differ.
+    static PRIMARY: Mutex<()> = Mutex::new(());
+
     #[test]
     fn launch_payloads_round_trip_and_are_checked() {
         let intents = vec![LaunchIntent::Repository { path: "/home/a/repo".into() }, LaunchIntent::Clone { url: "https://example.invalid/a/b.git".into() }];
@@ -316,6 +320,7 @@ mod tests {
 
     #[test]
     fn a_reserved_primary_cannot_acknowledge_launches_before_preparation() {
+        let _guard = PRIMARY.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let runtime = RuntimeDir::at(&dir.path().join("runtime")).unwrap();
         let Claim::Primary(primary) = claim_in(&runtime, &[], Duration::ZERO, "0.1.0") else { panic!("reserve primary") };
@@ -334,6 +339,7 @@ mod tests {
 
     #[test]
     fn a_second_launch_hands_its_folders_to_the_first() {
+        let _guard = PRIMARY.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("gitcraft-instance-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let runtime = RuntimeDir::at(&dir).unwrap();

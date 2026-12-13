@@ -1,0 +1,1 @@
+Discard now checks for newer edits before proceeding. Failed branch switches restore local edits when the original checkout is still clean. Checkout Undo and Redo stop if either branch moved, and an empty file selection can no longer discard everything.

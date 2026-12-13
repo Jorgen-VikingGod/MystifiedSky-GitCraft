@@ -288,12 +288,14 @@ repo-bring-changes-carry-compatible-edits-over =
     { "" }
 
     Llevar los cambios: lleva las ediciones compatibles y mantiene preparados los archivos preparados.
-repo-stash-save-staged-unstaged-and-untracked =
+repo-checkout-stash-and-commit =
     { "" }
 
     Stash: guarda el trabajo preparado, sin preparar y sin seguimiento en un stash con nombre.
 
     Confirmar primero: te quedas en la rama actual y se abre el panel de commit.
+repo-checkout-discard-details =
+    { "" }
 
     Descartar: borra los cambios sin confirmar después de confirmarlo.
 repo-local-changes-block-checkout = Hay cambios locales que impiden el checkout

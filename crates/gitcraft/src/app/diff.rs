@@ -631,6 +631,8 @@ impl App {
         let (path, token, editor, edits) = (r.path.clone(), r.diff_ui.token.clone(), r.diff_ui.editor, r.diff_ui.edits);
         self.spawn(move || {
             let dir = std::path::Path::new(&path);
+            let operation = gitcraft_core::operation::lock_for(dir);
+            let _guard = operation.lock().unwrap_or_else(|e| e.into_inner());
             // The token is of the bytes this save wrote, for the next save of edits made meanwhile.
             let saved = gitcraft_core::files::save_formatted_token(dir, &target.file, &draft, token.as_deref(), format, reviewed.as_deref())
                 .map_err(|error| {
@@ -727,15 +729,24 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn saved(&mut self, tab: u64, file: String, editor: u64, edits: u64, token: Option<String>, result: Result<(), String>) {
         let same_editor = self.repo(tab).is_some_and(|r| r.diff_ui.editor == editor && r.diff_ui.target.as_ref().is_some_and(|t| t.file == file));
-        if same_editor && let Some(r) = self.repo_mut(tab) {
-            r.diff_ui.saving = false;
+        if !same_editor {
+            if let Err(e) = result {
+                self.toast(false, e);
+            } else if self.repo(tab).is_some() {
+                self.diff_changed(tab);
+                self.load_repo(tab);
+            }
+            return;
         }
+        let Some(r) = self.repo_mut(tab) else { return };
+        r.diff_ui.saving = false;
+        let unchanged = r.diff_ui.edits == edits;
         match result {
             Ok(()) => {
                 let mut all_saved = false;
                 let mut cleaned = true;
-                if same_editor && let Some(r) = self.repo_mut(tab) {
-                    if r.diff_ui.edits == edits {
+                if let Some(r) = self.repo_mut(tab) {
+                    if unchanged {
                         cleaned = r.diff_ui.recovery.clear();
                         if cleaned {
                             r.diff_ui.draft = None;
@@ -757,7 +768,7 @@ impl App {
                 // Edits made while saving are still unsaved: whatever waited for the save stays put.
                 self.left_saved(tab, super::guard::Editor::File, all_saved);
             }
-            Err(e) if e.contains("ENCODING_UNREPRESENTABLE") || e.contains("ENCODING_DECODE_LOSS") => {
+            Err(e) if unchanged && (e.contains("ENCODING_UNREPRESENTABLE") || e.contains("ENCODING_DECODE_LOSS")) => {
                 let held = self.hold_for_conversion(tab, super::guard::Editor::File);
                 self.dialog = Some(super::dialogs::Dialog::confirm_with(
                     tr!("diff-save-this-file-as-utf-8"),
@@ -765,6 +776,10 @@ impl App {
                     tr!("diff-save-as-utf-8"),
                     false,
                     move |app, _| {
+                        if !app.repo(tab).is_some_and(|r| {
+                            let d = &r.diff_ui;
+                            d.editor == editor && d.edits == edits && !d.saving && d.target.as_ref().is_some_and(|t| t.file == file)
+                        }) { return; }
                         app.resume_after_conversion(&held);
                         app.save_draft(tab, true);
                     },

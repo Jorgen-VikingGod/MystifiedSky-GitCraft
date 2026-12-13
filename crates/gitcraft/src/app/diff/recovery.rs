@@ -215,7 +215,20 @@ impl Recovery {
         let Some((_, events)) = &self.worker else {
             return;
         };
-        for event in events.try_iter() {
+        loop {
+            let event = match events.try_recv() {
+                Ok(event) => event,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if self.loading || self.writing {
+                        self.loading = false;
+                        self.writing = false;
+                        self.retry_write = false;
+                        self.failed = true;
+                    }
+                    break;
+                }
+            };
             match event {
                 Event::Ready(pending) => {
                     self.pending = pending;
@@ -263,7 +276,11 @@ impl Recovery {
                 self.due = None;
                 self.retry_write = false;
                 self.writing = tx.send(Command::Save(token.clone(), text.clone())).is_ok();
-                self.saved = Some((edits, token.clone()));
+                if self.writing {
+                    self.saved = Some((edits, token.clone()));
+                } else {
+                    self.failed = true;
+                }
             } else {
                 ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
             }
@@ -359,6 +376,17 @@ impl Recovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_disconnected_worker_cannot_claim_a_snapshot_was_saved() {
+        let (tx, rx) = mpsc::channel();
+        let (_events, replies) = mpsc::channel();
+        let mut recovery = Recovery { worker: Some((tx, replies)), due: Some(Instant::now()), ..Default::default() };
+        drop(rx);
+        recovery.tick(&egui::Context::default(), &Some("base".into()), &Some("draft".into()), 2);
+        assert!(recovery.failed && !recovery.ready());
+        assert!(recovery.saved.is_none());
+    }
+
     #[test]
     fn a_write_retry_retains_ownership_and_uses_the_same_worker() {
         let (tx, rx) = mpsc::channel();

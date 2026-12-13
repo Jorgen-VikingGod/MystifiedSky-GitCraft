@@ -689,7 +689,12 @@ pub fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> GitOut {
 pub fn repo_root(dir: &Path) -> Option<PathBuf> {
     let o = run(dir, &["rev-parse", "--show-toplevel"]);
     if o.ok {
-        Some(PathBuf::from(o.stdout.trim()))
+        // Strip Git's record terminator only. Whitespace can distinguish
+        // this repository from a different directory beside it.
+        let path = o.stdout.strip_suffix('\n').unwrap_or(&o.stdout);
+        #[cfg(windows)]
+        let path = path.strip_suffix('\r').unwrap_or(path);
+        (!path.is_empty()).then(|| PathBuf::from(path))
     } else {
         None
     }

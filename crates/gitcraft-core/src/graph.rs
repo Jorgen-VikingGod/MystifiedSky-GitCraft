@@ -64,114 +64,140 @@ impl LayoutCursor {
     }
 
     pub fn append(&mut self, commits: &[Commit]) -> GraphLayout {
-        let lanes = &mut self.lanes;
-        let first_free = if self.pinned { 1 } else { 0 };
+        // Rebuild the index once per page. Keys borrow the incoming cursor or
+        // commit page, so only lanes that survive the page need owned strings.
+        let first_free = usize::from(self.pinned);
+        let mut active = LaneRuns::default();
+        let mut waiting = std::collections::HashMap::<&str, Vec<usize>>::new();
+        for (i, sha) in self.lanes.iter().enumerate() {
+            if let Some(sha) = sha {
+                active.insert(i);
+                waiting.entry(sha).or_default().push(i);
+            }
+        }
         let mut out = GraphLayout { rows: Vec::with_capacity(commits.len()), width: self.width };
-        for c in commits {
-            // Which lanes are waiting for this commit?
-            let waiting: Vec<usize> = lanes
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| l.as_deref() == Some(c.sha.as_str()))
-                .map(|(i, _)| i)
-                .collect();
-            let col = if self.pinned_next.as_deref() == Some(c.sha.as_str()) {
-                self.pinned_next = c.parents.first().cloned();
+        for commit in commits {
+            let incoming = waiting.remove(commit.sha.as_str()).unwrap_or_default();
+            let col = if self.pinned_next.as_ref() == Some(&commit.sha) {
+                self.pinned_next = commit.parents.first().cloned();
                 0
             } else {
-                match waiting.first() {
-                    Some(&i) => i,
-                    None => alloc(lanes, first_free),
-                }
+                incoming.first().copied().unwrap_or_else(|| active.free(first_free))
             };
 
+            // Straight segments already form runs. Remove only the lanes
+            // that turn into this node, leaving its own incoming line intact.
             let mut up = Vec::new();
-            for (i, l) in lanes.iter().enumerate() {
-                if l.is_none() {
-                    continue;
-                }
-                if waiting.contains(&i) {
-                    up.push(Seg { from: i as u16, to: col as u16, color: (i % GRAPH_COLORS) as u8 });
-                } else {
-                    up.push(Seg { from: i as u16, to: i as u16, color: (i % GRAPH_COLORS) as u8 });
+            for i in incoming {
+                if i != col {
+                    active.remove(i);
+                    up.push(segment(i, col, i));
                 }
             }
-            for &i in &waiting {
-                lanes[i] = None;
-            }
+            let up_runs = active.display(col);
 
-            // Continue with the parents.
             let mut down = Vec::new();
-            for (pi, p) in c.parents.iter().enumerate() {
-                if pi == 0 {
-                    // First parent: the line stays in this lane down to the parent and turns into
-                    // it there, even when another lane already waits for it, so a branch's line
-                    // runs straight in its own lane and starts from the side of the commit it
-                    // grew from. It never ends on a commit that is not its parent.
-                    lanes[col] = Some(p.clone());
-                    down.push(Seg { from: col as u16, to: col as u16, color: (col % GRAPH_COLORS) as u8 });
-                } else if let Some(j) = lanes.iter().position(|l| l.as_deref() == Some(p.as_str())) {
-                    down.push(Seg { from: col as u16, to: j as u16, color: (j % GRAPH_COLORS) as u8 });
-                } else {
-                    let j = alloc(lanes, first_free);
-                    lanes[j] = Some(p.clone());
-                    down.push(Seg { from: col as u16, to: j as u16, color: (j % GRAPH_COLORS) as u8 });
+            if let Some((first, others)) = commit.parents.split_first() {
+                active.insert(col);
+                let same_parent = waiting.entry(first).or_default();
+                let at = same_parent.partition_point(|&i| i < col);
+                same_parent.insert(at, col);
+                for parent in others {
+                    let target = waiting.entry(parent).or_insert_with(|| {
+                        let lane = active.free(first_free);
+                        active.insert(lane);
+                        vec![lane]
+                    })[0];
+                    if target != col { down.push(target); }
                 }
+            } else {
+                active.remove(col);
             }
-            // Lanes passing straight through this row.
-            for (i, l) in lanes.iter().enumerate() {
-                if l.is_some() && i != col && !down.iter().any(|s| s.to as usize == i && s.from as usize == col) {
-                    down.push(Seg { from: i as u16, to: i as u16, color: (i % GRAPH_COLORS) as u8 });
-                }
-            }
-            // Drop trailing empty lanes so the graph doesn't keep growing.
-            while lanes.len() > first_free && matches!(lanes.last(), Some(None)) {
-                lanes.pop();
-            }
-
-            let used = up.iter().chain(down.iter()).map(|s| s.from.max(s.to) + 1).max().unwrap_or(1).max(col as u16 + 1);
-            out.width = out.width.max(used);
-            let up_runs = compact_straights(&mut up);
-            let down_runs = compact_straights(&mut down);
+            let used = active.width().max(col + 1);
+            out.width = out.width.max(used.min(u16::MAX as usize) as u16);
+            // A diagonal to a merge parent replaces the straight segment
+            // below this row only. It remains active for the next row.
+            let down_runs = if down.is_empty() {
+                active.display(col)
+            } else {
+                let mut straight = active.clone();
+                for &target in &down { straight.remove(target); }
+                straight.display(col)
+            };
+            let down = down.into_iter().map(|target| segment(col, target, target)).collect();
             out.rows.push(GraphRow {
-                col: col as u16,
-                color: (col % GRAPH_COLORS) as u8,
-                up,
-                down,
-                up_runs,
-                down_runs,
-                merge: c.parents.len() > 1,
+                col: column(col), color: (col % GRAPH_COLORS) as u8,
+                up, down, up_runs, down_runs, merge: commit.parents.len() > 1,
             });
         }
+        let mut lanes = vec![None; active.width().max(first_free)];
+        for (sha, indices) in waiting {
+            for index in indices { lanes[index] = Some(sha.to_owned()); }
+        }
+        self.lanes = lanes;
         self.width = out.width;
         out
     }
 }
 
-fn compact_straights(segments: &mut Vec<Seg>) -> Vec<[u16; 2]> {
-    let mut lanes = Vec::new();
-    segments.retain(|s| {
-        if s.from == s.to && s.color == (s.from as usize % GRAPH_COLORS) as u8 { lanes.push(s.from); false } else { true }
-    });
-    lanes.sort_unstable(); lanes.dedup();
-    let mut runs: Vec<[u16; 2]> = Vec::new();
-    for lane in lanes {
-        if let Some(last) = runs.last_mut() { if last[1].checked_add(1) == Some(lane) { last[1] = lane; continue; } }
-        runs.push([lane, lane]);
-    }
-    segments.shrink_to_fit();
-    runs
+// The wire format reserves sixteen bits for the width as well as the column.
+// Saturate at its last visible lane instead of wrapping back to lane zero.
+fn column(i: usize) -> u16 { i.min(u16::MAX as usize - 1) as u16 }
+
+fn segment(from: usize, to: usize, color: usize) -> Seg {
+    Seg { from: column(from), to: column(to), color: (color % GRAPH_COLORS) as u8 }
 }
 
-fn alloc(lanes: &mut Vec<Option<String>>, from: usize) -> usize {
-    while lanes.len() < from {
-        lanes.push(None);
+/// Sorted, inclusive, non-adjacent runs of occupied lanes.
+#[derive(Clone, Default)]
+struct LaneRuns(Vec<[usize; 2]>);
+
+impl LaneRuns {
+    fn width(&self) -> usize { self.0.last().map_or(0, |r| r[1] + 1) }
+
+    fn free(&self, first: usize) -> usize {
+        let at = self.0.partition_point(|r| r[1] < first);
+        self.0.get(at).filter(|r| r[0] <= first).map_or(first, |r| r[1] + 1)
     }
-    if let Some(i) = lanes.iter().skip(from).position(|l| l.is_none()) {
-        i + from
-    } else {
-        lanes.push(None);
-        lanes.len() - 1
+
+    fn insert(&mut self, lane: usize) {
+        let at = self.0.partition_point(|r| r[1] + 1 < lane);
+        if at == self.0.len() || self.0[at][0] > lane + 1 {
+            self.0.insert(at, [lane, lane]);
+            return;
+        }
+        let run = &mut self.0[at];
+        run[0] = run[0].min(lane);
+        run[1] = run[1].max(lane);
+        if self.0.get(at + 1).is_some_and(|r| r[0] == lane + 1) {
+            self.0[at][1] = self.0.remove(at + 1)[1];
+        }
+    }
+
+    fn remove(&mut self, lane: usize) {
+        let at = self.0.partition_point(|r| r[1] < lane);
+        let Some(&[lo, hi]) = self.0.get(at) else { return };
+        if lane < lo { return; }
+        if lo == hi { self.0.remove(at); }
+        else if lane == lo { self.0[at][0] += 1; }
+        else if lane == hi { self.0[at][1] -= 1; }
+        else {
+            self.0[at][1] = lane - 1;
+            self.0.insert(at + 1, [lane + 1, hi]);
+        }
+    }
+
+    fn display(&self, col: usize) -> Vec<[u16; 2]> {
+        // A clipped through-lane must never bend into an unrelated node.
+        // Reserve the final column for the node when it is itself clipped.
+        let last = usize::from(u16::MAX) - 1;
+        let limit = if col > last { last - 1 } else { last };
+        let mut runs = Vec::with_capacity(self.0.len());
+        for &[lo, hi] in &self.0 {
+            if lo <= limit { runs.push([lo as u16, hi.min(limit) as u16]); }
+            if col > last && (lo..=hi).contains(&col) { runs.push([column(col); 2]); }
+        }
+        runs
     }
 }
 
@@ -188,6 +214,51 @@ mod tests {
             summary: String::new(),
             body: String::new(),
         }
+    }
+
+    #[test]
+    fn removing_and_reusing_lanes_splits_and_rejoins_runs() {
+        let mut active = LaneRuns::default();
+        for i in [3, 0, 2, 1, 4, 4] { active.insert(i); }
+        assert_eq!(active.display(0), [[0, 4]]);
+        active.remove(2);
+        active.remove(0);
+        assert_eq!(active.free(0), 0);
+        assert_eq!(active.free(1), 2);
+        assert_eq!(active.display(0), [[1, 1], [3, 4]]);
+        active.insert(2);
+        assert_eq!(active.display(0), [[1, 4]]);
+        active.remove(4);
+        assert_eq!(active.width(), 4);
+    }
+
+    #[test]
+    fn wide_histories_do_not_wrap_back_to_the_first_lane() {
+        let mut cursor = LayoutCursor::new(None);
+        cursor.lanes = vec![Some("root".into()); usize::from(u16::MAX) + 1];
+        let page = cursor.append(&[c("tip", &["root"])]);
+        assert_eq!(page.width, u16::MAX);
+        assert_eq!(page.rows[0].col, u16::MAX - 1);
+    }
+
+    #[test]
+    fn merge_removes_the_logical_lane_before_display_saturation() {
+        let mut cursor = LayoutCursor::new(None);
+        cursor.lanes = vec![None; usize::from(u16::MAX) + 1];
+        cursor.lanes[u16::MAX as usize] = Some("side".into());
+        let page = cursor.append(&[c("tip", &["main", "side"])]);
+        assert_eq!(page.rows[0].down_runs, [[0, 0]]);
+    }
+
+    #[test]
+    fn overflow_through_lane_never_joins_the_last_visible_root() {
+        let mut cursor = LayoutCursor::new(None);
+        cursor.lanes = vec![None; usize::from(u16::MAX) + 1];
+        cursor.lanes[65534] = Some("end".into());
+        cursor.lanes[65535] = Some("other".into());
+        let page = cursor.append(&[c("end", &[]), c("other", &[])]);
+        assert!(page.rows[0].down_runs.is_empty());
+        assert_eq!(page.rows[1].up_runs, [[65534, 65534]]);
     }
 
     #[test]

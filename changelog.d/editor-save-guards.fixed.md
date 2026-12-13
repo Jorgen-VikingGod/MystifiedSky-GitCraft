@@ -1,0 +1,1 @@
+The editor checks for external changes again before replacing a file and detects changes to unresolved conflicts. Late save results no longer interrupt a different edit, and a stopped draft recovery worker reports a failure.

@@ -572,6 +572,8 @@ fn with_head_index(dir: &Path, action: impl FnOnce(&Path, &str) -> git::GitOut) 
 
 pub(crate) const RENAME_STASH_SUBJECT: &str = "GitCraft snapshot of selected rename";
 
+pub(crate) const RENAME_BASE_SUBJECT: &str = "Staged rename before discard";
+
 /// Capture a staged rename without asking Git to stash a deletion by path.
 /// For discard, the staged rename is the base and only its working edit is saved.
 pub(crate) fn stash_renamed_file(dir: &Path, original: &str, file: &str, keep_index: bool, message: &str) -> git::GitOut {
@@ -607,7 +609,7 @@ pub(crate) fn stash_renamed_file(dir: &Path, original: &str, file: &str, keep_in
             if work.stdout.trim() == stage {
                 return git::GitOut::failed(tr!("core-system-there-are-no-unstaged-changes-to"));
             }
-            staged_base = git::run(dir, &["commit-tree", "--no-gpg-sign", stage, "-p", head, "-m", "Staged rename before discard"]);
+            staged_base = git::run(dir, &["commit-tree", "--no-gpg-sign", stage, "-p", head, "-m", RENAME_BASE_SUBJECT]);
             if !staged_base.ok { return staged_base; }
             base = staged_base.stdout.trim();
         }
@@ -919,12 +921,14 @@ pub fn save_formatted_token(dir: &Path, file: &str, content: &str, expected: Opt
     check_content_token(before.as_deref(), expected)?;
     let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
     let (content, format) = prepare_save(&destination, content, format);
-    let (_, bytes) = save_bytes(&content, &before.unwrap_or_default(), configured, format)?;
+    let (_, bytes) = save_bytes(&content, before.as_deref().unwrap_or_default(), configured, format)?;
     let output = content_token(Some(&bytes));
     if reviewed.is_some_and(|reviewed| reviewed != format_review_token(&destination, &bytes)) {
         return Err(tr!("core-system-the-output-format-or-destination-changed").into());
     }
-    replace_file_at(&destination, |file| std::io::Write::write_all(file, &bytes)).map_err(|error| error.to_string())?;
+    let requested = repo_file(dir, file)?;
+    publish_editor_file(&requested, &destination, before.as_deref(), |pending| std::io::Write::write_all(pending, &bytes))
+        .map_err(|error| error.to_string())?;
     Ok(output)
 }
 
@@ -968,6 +972,38 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub(crate) fn replace_file_at(destination: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    publish_file(destination, write, || Ok(()), false)
+}
+
+// Formatting and flushing a large draft can take long enough for a second
+// editor to save. Recheck the destination after sync and just before rename.
+fn publish_editor_file(requested: &Path, destination: &Path, before: Option<&[u8]>, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::Read;
+    let verify = || {
+        let changed = || std::io::Error::other(tr!("core-system-the-file-changed-outside-this-editor"));
+        let Some(before) = before else {
+            let parent = requested.parent().ok_or_else(changed)?.canonicalize()?;
+            if destination.parent() != Some(parent.as_path()) || requested.symlink_metadata().is_ok() {
+                return Err(changed());
+            }
+            return Ok(());
+        };
+        if requested.canonicalize().ok().as_deref() != Some(destination) { return Err(changed()); }
+        let mut disk = std::fs::File::open(destination)?;
+        if disk.metadata()?.len() != before.len() as u64 { return Err(changed()); }
+        let mut buf = [0; 32768];
+        for chunk in before.chunks(buf.len()) {
+            disk.read_exact(&mut buf[..chunk.len()])?;
+            if chunk != &buf[..chunk.len()] { return Err(changed()); }
+        }
+        if disk.read(&mut buf[..1])? != 0 { return Err(changed()); }
+        Ok(())
+    };
+    publish_file(destination, write, verify, before.is_none())
+}
+
+fn publish_file(destination: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+                verify: impl FnOnce() -> std::io::Result<()>, create_only: bool) -> std::io::Result<()> {
     let parent = destination.parent().ok_or_else(|| std::io::Error::other(tr!("core-system-file-has-no-parent-directory")))?;
     let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     write(pending.as_file_mut())?;
@@ -976,6 +1012,11 @@ pub(crate) fn replace_file_at(destination: &Path, write: impl FnOnce(&mut std::f
     }
     pending.as_file().sync_all()?;
     let pending = pending.into_temp_path();
+    verify()?;
+    if create_only {
+        pending.persist_noclobber(destination).map_err(|e| e.error)?;
+        return Ok(());
+    }
     #[cfg(windows)]
     if destination.exists() {
         use std::os::windows::ffi::OsStrExt;
@@ -1288,7 +1329,7 @@ mod tests {
         assert!(!is_binary(b"hello
 world
 	ok"));
-        assert!(is_binary(b"abc def"));
+        assert!(is_binary(b"abc\0def"));
         assert!(is_binary(&[0xFF, 0xFE, b'a', 0]));
         assert!(!is_binary(&[0xEF, 0xBB, 0xBF, b'a', b'b']));
         // 128 printable characters allow one control character (128 >> 7 = 1, and 1 < 1 is false)...
@@ -1371,9 +1412,12 @@ world
 /// A file inside the repository's working folder. Refuses absolute paths and `..`, so the file actions below never
 /// reach outside the repository.
 pub fn repo_file(dir: &Path, file: &str) -> Result<std::path::PathBuf, String> {
-    let rel = Path::new(file);
-    if file.is_empty() || rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        return Err(tr!("core-system-is-not-a-file-in-this", file = file));
+    repo_path(dir, Path::new(file))
+}
+
+pub(crate) fn repo_path(dir: &Path, rel: &Path) -> Result<std::path::PathBuf, String> {
+    if rel.as_os_str().is_empty() || rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(tr!("core-system-is-not-a-file-in-this", file = rel.to_string_lossy()));
     }
     // Push component by component: `dir.join("src/main.rs")` keeps the forward slash, and the Windows shell
     // APIs behind "Open in File Manager" (SHParseDisplayName) reject mixed separators.
@@ -1494,6 +1538,25 @@ mod resource_regressions {
         assert!(history(temp.path(), "absent", 10).unwrap().is_empty());
         assert!(history(temp.path(), "absent", 10).is_ok());
     }
+    #[test]
+    fn editor_publication_rejects_changes_while_writing_the_temporary_file() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("file.txt");
+        for original in [Some(&b"original"[..]), None] {
+            if let Some(bytes) = original { std::fs::write(&path, bytes).unwrap(); }
+            let destination = temp.path().canonicalize().unwrap().join("file.txt");
+            let result = publish_editor_file(&path, &destination, original, |pending| {
+                pending.write_all(b"draft")?;
+                std::fs::write(&path, b"external")
+            });
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"external");
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+        }
+    }
+
     #[test]
     fn failed_staged_write_and_replace_preserve_original() {
         use std::io::Write;

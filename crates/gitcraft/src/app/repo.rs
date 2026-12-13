@@ -799,7 +799,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::StashPop { .. } => tr!("repo-pop-stash"),
         Action::StashApply { .. } => tr!("repo-apply-stash"),
         Action::StashBranch { .. } => tr!("repo-create-branch-from-stash"),
-        Action::Discard { .. } | Action::DiscardAll | Action::DiscardReviewed { .. } => tr!("repo-discard-changes"),
+        Action::Discard { .. } | Action::DiscardSelected { .. } | Action::DiscardAll | Action::DiscardReviewed { .. } => tr!("repo-discard-changes"),
         Action::DeleteWorkingFile { .. } => tr!("repo-delete-file"),
         Action::LfsFetchObject { .. } => tr!("repo-download-lfs-object"),
         Action::LfsCheckoutObject { .. } => tr!("repo-restore-lfs-working-file"),
@@ -1321,7 +1321,7 @@ impl App {
     /// A checkout that stopped for uncommitted changes (it asked first, or they block it): bring
     /// them along, stash them, commit first, or discard them after confirming. Returns whether
     /// it asked.
-    fn checkout_changes_dialog(&mut self, tab: u64, action: &Action, msg: &str) -> bool {
+    pub(super) fn checkout_changes_dialog(&mut self, tab: u64, action: &Action, msg: &str, snapshot: Option<[u8; 32]>) -> bool {
         use super::dialogs::{Body, Dialog};
         use super::widgets::Kind;
         use gitcraft_core::actions::CheckoutChanges;
@@ -1334,7 +1334,7 @@ impl App {
             _ => return false,
         };
         let choose = changes == CheckoutChanges::Ask && gitcraft_l10n::is_message!(msg, "core-git-choose-how-to-handle-your-uncommitted");
-        let blocked = !matches!(changes, CheckoutChanges::Stash | CheckoutChanges::Discard) && !remote_stash && gitcraft_l10n::mentions!(msg, "core-git-local-changes-block-this-checkout", message);
+        let blocked = !matches!(changes, CheckoutChanges::Stash | CheckoutChanges::Discard(_)) && !remote_stash && gitcraft_l10n::mentions!(msg, "core-git-local-changes-block-this-checkout", message);
         if !choose && !blocked {
             return false;
         }
@@ -1351,20 +1351,25 @@ impl App {
             Action::CheckoutRemote { remote_branch, .. } if blocked => Action::CheckoutRemote { remote_branch: remote_branch.clone(), stash_if_needed: true, changes: CheckoutChanges::Carry },
             _ => with(CheckoutChanges::Stash),
         };
-        let (carry, discard) = (with(CheckoutChanges::Carry), with(CheckoutChanges::Discard));
+        let carry = with(CheckoutChanges::Carry);
         let mut text = if choose { tr!("repo-choose-what-to-do-with-your", target = target) } else { msg.to_owned() };
         if choose {
             text.push_str(tr!("repo-bring-changes-carry-compatible-edits-over"));
         }
-        text.push_str(tr!("repo-stash-save-staged-unstaged-and-untracked"));
+        text.push_str(tr!("repo-checkout-stash-and-commit"));
+        if snapshot.is_some() {
+            text.push_str(tr!("repo-checkout-discard-details"));
+        }
         let mut d = Dialog::new(if choose { tr!("repo-switch-with-uncommitted-changes") } else { tr!("repo-local-changes-block-checkout") }, Body::Text(text)).width(520.0);
         if choose {
             d = d.choice(tr!("repo-bring-changes"), Kind::Primary, move |app, _| app.act(tab, carry));
         }
         d = d
             .choice(if choose { tr!("repo-stash-and-switch") } else { tr!("repo-stash-and-continue") }, Kind::Default, move |app, _| app.act(tab, stash))
-            .choice(tr!("repo-commit-first"), Kind::Default, move |app, _| app.focus_commit_summary(tab))
-            .choice(tr!("repo-discard-and-switch"), Kind::Danger, move |app, _| {
+            .choice(tr!("repo-commit-first"), Kind::Default, move |app, _| app.focus_commit_summary(tab));
+        if let Some(snapshot) = snapshot {
+            let discard = with(CheckoutChanges::Discard(snapshot));
+            d = d.choice(tr!("repo-discard-and-switch"), Kind::Danger, move |app, _| {
                 app.dialog = Some(Dialog::confirm_with(
                     tr!("repo-discard-changes-and-switch"),
                     &tr!("repo-staged-unstaged-and-untracked-changes-will", target = target),
@@ -1373,6 +1378,7 @@ impl App {
                     move |app, _| app.act(tab, discard),
                 ));
             });
+        }
         self.dialog = Some(d);
         true
     }
@@ -1451,10 +1457,10 @@ impl App {
         true
     }
 
-    pub(crate) fn acted(&mut self, tab: u64, action: Action, quiet: bool, dialog_token: Option<u64>, result: ActionResult, push_prompt: bool) {
+    pub(crate) fn acted(&mut self, tab: u64, action: Action, quiet: bool, dialog_token: Option<u64>, result: ActionResult, prompt_handled: bool) {
         let notify = self.settings.flag("notifySuccess", true);
         let dialog_handled = dialog_token.is_some_and(|token| self.finish_ref_dialog(token, &result));
-        let handled = self.after_action(tab, &action, &result, quiet) || dialog_handled || push_prompt;
+        let handled = prompt_handled || self.after_action(tab, &action, &result, quiet) || dialog_handled;
         // A checkout that stashed or discarded local changes always says so (and where they went).
         let stashed = matches!(action, Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { .. } | Action::MergeSquash { .. } | Action::Rebase { .. }) && (gitcraft_l10n::mentions!(&result.message, "core-git-your-local-changes-are-saved-in", name)
             || gitcraft_l10n::mentions!(&result.message, "core-git-discarded-changes-a-backup-is-available")
@@ -1587,7 +1593,7 @@ impl App {
             || msg.lines().any(|line| line.contains("[rejected]") && (line.ends_with("(fetch first)") || line.ends_with("(non-fast-forward)")));
         let push_rejected = || msg.lines().any(|line| line.contains("[remote rejected]"));
         match action {
-            Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { into: Some(_), .. } | Action::MergeSquash { into: Some(_), .. } | Action::Rebase { branch: Some(_), .. } if !quiet && self.checkout_changes_dialog(tab, action, msg) => true,
+            Action::Checkout { .. } | Action::CheckoutRemote { .. } | Action::Merge { into: Some(_), .. } | Action::MergeSquash { into: Some(_), .. } | Action::Rebase { branch: Some(_), .. } if !quiet && self.checkout_changes_dialog(tab, action, msg, None) => true,
             Action::Push { force: false, .. } if gitcraft_l10n::is_message!(msg, "core-git-this-repository-has-no-remote-to") => {
                 self.dialog = Some(Dialog::confirm(
                     tr!("repo-no-remote-to-push-to"),

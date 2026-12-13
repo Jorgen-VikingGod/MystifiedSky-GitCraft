@@ -192,6 +192,7 @@ pub fn interactive_cherry_pick(dir: &Path, items: &[TodoItem], skip_hooks: bool)
 #[derive(Serialize, Default, Clone)]
 pub struct ConflictInfo {
     pub working_token: String,
+    pub stages: String,
     pub decoding_loss: bool,
     /// The working-folder file with conflict markers.
     pub working: Option<String>,
@@ -270,7 +271,25 @@ pub fn conflict_labels(dir: &Path) -> (String, String) {
     (if head.is_empty() { "HEAD".into() } else { head }, "incoming".into())
 }
 
+fn conflict_stages(dir: &Path, file: &str) -> Result<String, String> {
+    let result = git::run(dir, &["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file]);
+    if !result.ok { return Err(result.message()); }
+    if result.stdout.is_empty() { return Err(tr!("core-git-is-no-longer-an-unresolved-file", path = file)); }
+    Ok(result.stdout)
+}
+
+/// The worktree may still contain the original markers after another client
+/// staged a resolution. Check Git's side objects as well as the working bytes.
+pub fn verify_conflict(dir: &Path, file: &str, expected: Option<&str>) -> Result<(), String> {
+    let current = conflict_stages(dir, file)?;
+    if expected.is_some_and(|review| review != current) {
+        return Err(tr!("core-system-the-file-changed-outside-this-editor").into());
+    }
+    Ok(())
+}
+
 pub fn conflict_info(dir: &Path, file: &str) -> ConflictInfo {
+    let stages = conflict_stages(dir, file).unwrap_or_default();
     let working = std::fs::read(dir.join(file)).ok();
     let encoding = crate::prefs::encoding_for(dir);
     let utf16 = encoding.is_some_and(|e| e == encoding_rs::UTF_16LE || e == encoding_rs::UTF_16BE);
@@ -290,7 +309,7 @@ pub fn conflict_info(dir: &Path, file: &str) -> ConflictInfo {
         theirs_label = "Stashed changes".into();
     }
     ConflictInfo {
-        working_token,decoding_loss,
+        working_token,stages,decoding_loss,
         working,base:decoded.next().unwrap(),ours:decoded.next().unwrap(),theirs:decoded.next().unwrap(),
         ours_label,theirs_label,binary,
         marker_size,

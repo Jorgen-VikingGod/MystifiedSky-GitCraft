@@ -420,3 +420,24 @@ Report failures with reproduction steps and sanitized logs. Keep platform valida
 ### Column selection
 
 In an unfolded file with short and long lines, Alt-drag down three rows. Type a character and verify all three selections change. Undo once, then Alt-drag straight up to place a column of carets. Check Alt-click still toggles one caret.
+
+### Checkout and discard safety
+
+Use a disposable repository with two branches and run `cargo test --locked -p gitcraft-core --lib regressions::audit_ -- --test-threads=1`.
+
+- Open Discard All or Discard and switch. In a terminal, change the same file again without changing its staged status. Confirm and verify the newer bytes remain.
+- Switch branches using GitCraft, then switch to another branch in a terminal. Undo should refuse. Return to the recorded branch and commit and retry. Repeat with Redo after moving the destination branch.
+- Keep staged, unstaged and untracked changes. Try switching to a branch that tracks an ignored file present locally. Verify the ignored file, index and working files are unchanged after the failure.
+- Stage a rename, edit the renamed file again, and stage an unrelated file. Discard the renamed file's working edit. Undo should restore only the working edit. Redo should preserve both staged entries.
+- Discard in one branch, restart GitCraft and switch to a different branch at the same commit in a terminal. Undo must leave that branch untouched. Switch back and retry.
+
+### Editor saves and job cancellation
+
+- Edit a file with a merge conflict. Resolve and stage it outside GitCraft, leaving the same working bytes. Saving the older resolution must refuse to replace the staged result.
+- Run the following checks for writes during a save, recovery worker failure, stale editor callbacks and overlapping Git jobs.
+
+```sh
+cargo test --locked -p gitcraft-core --lib editor_publication_rejects
+cargo test --locked -p gitcraft-core --lib a_duplicate_job
+cargo test --locked -p gitcraft --bin gitcraft -- previous_file_save disconnected_worker --test-threads=1
+```

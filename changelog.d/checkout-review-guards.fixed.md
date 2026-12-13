@@ -1,0 +1,1 @@
+Discard checks staged rename sources and Unix executable permissions, and checkout verifies its recovery stash. If a conflict resolution is saved but cannot be staged, GitCraft explains which step succeeded.

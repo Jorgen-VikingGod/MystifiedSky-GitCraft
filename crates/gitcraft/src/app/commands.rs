@@ -28,7 +28,7 @@ fn discard_preview(action: &Action) -> Option<String> {
         preview
     }
     match action {
-        Action::Discard {paths} => Some(list(paths.iter().map(|path|format!("{path:?}")))),
+        Action::Discard {paths} | Action::DiscardSelected {paths, ..} => Some(list(paths.iter().map(|path|format!("{path:?}")))),
         Action::DiscardReviewed { status, .. } => Some(list(status.staged.iter().chain(&status.unstaged).map(|entry| {
             match &entry.original_path {
                 Some(old) => format!("{} {:?} {} {:?}", entry.status, old, '\u{2192}', entry.path),
@@ -69,7 +69,7 @@ fn discard_preview_lists_both_quoted_rename_paths() {
         unstaged: vec![FileChange { status: 'M', original_path: None, path: "plain.txt".into() }],
         ..Default::default()
     };
-    let preview = discard_preview(&Action::DiscardReviewed { head: String::new(), branch: String::new(), status }).unwrap();
+    let preview = discard_preview(&Action::DiscardReviewed { head: String::new(), branch: String::new(), status, snapshot: [0; 32] }).unwrap();
     assert_eq!(preview, "R \"old\\n.txt\" \u{2192} \"new.txt\"\nM \"plain.txt\"\n");
 }
 
@@ -213,7 +213,49 @@ fn history_filter_from_fields(values: &Values) -> HistoryFilter {
 }
 
 impl App {
+    pub(super) fn review_discard(&mut self, tab: u64, selected: Option<Vec<String>>, ready: impl FnOnce(&mut App, [u8; 32], Option<Vec<String>>) + Send + 'static) {
+        let Some(path) = self.repo(tab).map(|r| r.root().to_owned()) else { return };
+        let dialog = Dialog::new(tr!("panels-review-discard"), Body::Text(tr!("panels-checking-discard").into()));
+        let token = dialog.token;
+        self.dialog = Some(dialog);
+        #[cfg(windows)]
+        let engine = self.engine.clone();
+        self.spawn(move || {
+            let dir = Path::new(&path);
+            let review = || {
+                #[cfg(windows)]
+                if selected.is_none() { engine.review_discard_locks(dir)?; }
+                gitcraft_core::actions::discard_snapshot(dir, selected.as_deref())
+            };
+            let result = review();
+            super::Msg::Apply(Box::new(move |app| {
+                if !app.dialog.as_ref().is_some_and(|dialog| dialog.token == token) { return; }
+                app.dialog = None;
+                if !app.repo(tab).is_some_and(|r| r.root() == path) { return; }
+                match result {
+                    Ok(snapshot) => ready(app, snapshot, selected),
+                    Err(message) if selected.is_none() => {
+                        app.dialog = Some(Dialog::confirm_with(
+                            tr!("panels-cannot-preview-discard"), &message, tr!("panels-check-again"), false,
+                            move |app, _| app.confirm_discard_all(tab),
+                        ).cancel_label(tr!("panels-close")));
+                    }
+                    Err(message) => app.toast(false, message),
+                }
+            }))
+        });
+    }
+
     pub(crate) fn confirm_act(&mut self, tab: u64, title: &str, text: &str, confirm: &str, action: Action) {
+        if let Action::Discard { paths } = action {
+            let (title, text, confirm) = (title.to_owned(), text.to_owned(), confirm.to_owned());
+            self.review_discard(tab, Some(paths), move |app, snapshot, selected| {
+                if let Some(paths) = selected {
+                    app.confirm_act(tab, &title, &text, &confirm, Action::DiscardSelected { paths, snapshot });
+                }
+            });
+            return;
+        }
         let preview = discard_preview(&action).map(|items| tr!("commands-discard-review-details", prompt=text, items=items));
         self.dialog = Some(Dialog::confirm_with(title, preview.as_deref().unwrap_or(text), confirm, true, move |app, _| app.act(tab, action)));
     }

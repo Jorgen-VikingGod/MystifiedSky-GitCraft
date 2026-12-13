@@ -1270,8 +1270,12 @@ impl App {
             Msg::Watching { tab, result } => self.watching(tab, result),
             Msg::Acted { tab, path, action, quiet, dialog_token, result } => {
                 self.finish_busy_repo(&path);
-                let (result, removed_worktree, push_prompt) = match result {
+                let (result, removed_worktree, prompt_handled) = match result {
                     DesktopActionResult::Performed(result) => (result, false, false),
+                    DesktopActionResult::CheckoutReview { result, snapshot } => {
+                        let handled = !quiet && self.checkout_changes_dialog(tab, &action, &result.message, Some(snapshot));
+                        (result, false, handled)
+                    }
                     DesktopActionResult::StashConflicts { result, recovery } => {
                         if let Some(repo) = self.repo_mut(tab).filter(|repo| same_folder(&repo.path, &path)) {
                             repo.stash_recovery = Some(recovery);
@@ -1359,7 +1363,7 @@ impl App {
                     self.take_side_done(tab, paths);
                 }
                 let worktree = (removed_worktree || matches!(*action, Action::WorktreeAdd { .. } | Action::WorktreeRemove { .. }) && result.ok).then(|| (*action).clone());
-                self.acted(tab, *action, quiet, dialog_token, result, push_prompt);
+                self.acted(tab, *action, quiet, dialog_token, result, prompt_handled);
                 if let Some(action) = worktree {
                     self.worktree_done(tab, &action);
                 }

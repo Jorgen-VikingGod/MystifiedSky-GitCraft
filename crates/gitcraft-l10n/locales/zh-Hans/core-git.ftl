@@ -433,3 +433,5 @@ core-git-redo-successful = 重做成功：{ $label }
 core-git-redo-failed = 重做失败：{ $message }
 core-git-cannot-safely-verify-a-non-utf = 无法安全地验证非 UTF-8 文件名以进行重做。
 core-git-show-whitespace-changes-to-change-parts = 请显示所有空白更改，才能暂存、丢弃、贮藏或还原此差异的一部分。
+core-git-select-paths-first = 请至少选择一个文件。
+core-git-resolution-saved-not-staged = 已保存工作区文件 { $file }，但 GitCraft 无法暂存解决结果。请检查工作区文件和索引。{ $message }

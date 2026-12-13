@@ -15,10 +15,10 @@ pub struct DiscardBackup {
     pub subject: String,
 }
 
-fn timestamp(reference: &str) -> Option<u64> {
+fn identity(reference: &str) -> Option<(u64, &str)> {
     let (time, sha) = reference.strip_prefix(PREFIX)?.split_once('-')?;
     if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
-    time.parse().ok()
+    Some((time.parse().ok()?, sha))
 }
 
 pub fn list(dir: &Path) -> Result<Vec<DiscardBackup>, String> {
@@ -26,19 +26,21 @@ pub fn list(dir: &Path) -> Result<Vec<DiscardBackup>, String> {
     if !result.ok { return Err(result.message()); }
     Ok(result.stdout.lines().filter_map(|line| {
         let (reference, subject) = line.split_once('\0')?;
-        Some(DiscardBackup { time: timestamp(reference)?, reference: reference.into(), subject: subject.into() })
+        Some(DiscardBackup { time: identity(reference)?.0, reference: reference.into(), subject: subject.into() })
     }).collect())
 }
 
 pub fn save(dir: &Path, oid: &str) -> git::GitOut {
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let reference = format!("{PREFIX}{time:012}-{oid}");
-    if timestamp(&reference).is_none() { return git::GitOut::failed(tr!("core-system-could-not-identify-the-discarded-changes")); }
+    if identity(&reference).is_none() { return git::GitOut::failed(tr!("core-system-could-not-identify-the-discarded-changes")); }
     let result = git::run(dir, &["update-ref", &reference, oid]);
     if result.ok {
         for (index, entry) in list(dir).unwrap_or_default().into_iter().enumerate() {
             if index >= MAX_BACKUPS || time.saturating_sub(entry.time) > RETENTION_SECONDS {
-                let _ = git::run(dir, &["update-ref", "-d", &entry.reference]);
+                if let Some((_, expected)) = identity(&entry.reference) {
+                    let _ = git::run(dir, &["update-ref", "-d", &entry.reference, expected]);
+                }
             }
         }
     }
@@ -59,16 +61,19 @@ pub fn save_before_file_restore(dir: &Path, stash: &str, source: &str, paths: &[
 }
 
 pub fn restore(dir: &Path, reference: &str) -> git::GitOut {
-    if timestamp(reference).is_none() { return git::GitOut::failed(tr!("core-system-choose-a-gitcraft-discard-backup")); }
-    if !git::run(dir, &["show-ref", "--verify", "--quiet", reference]).ok {
+    let Some((_, oid)) = identity(reference) else {
+        return git::GitOut::failed(tr!("core-system-choose-a-gitcraft-discard-backup"));
+    };
+    let current = git::run(dir, &["show-ref", "--verify", "--hash", reference]);
+    if !current.ok || current.stdout.trim() != oid {
         return git::GitOut::failed(tr!("core-system-this-discard-backup-is-no-longer"));
     }
-    let metadata = git::run(dir, &["show", "-s", "--format=%s%n%b", reference]);
+    let metadata = git::run(dir, &["show", "-s", "--format=%s%n%b", oid]);
     if !metadata.ok { return metadata; }
     if let Some((FILE_RESTORE_SUBJECT, files)) = metadata.stdout.split_once('\n') {
-        return restore_files(dir, reference, files);
+        return restore_files(dir, oid, files);
     }
-    git::run(dir, &["stash", "apply", "--index", "-q", reference])
+    git::run(dir, &["stash", "apply", "--index", "-q", oid])
 }
 
 fn restore_files(dir: &Path, reference: &str, files: &str) -> git::GitOut {

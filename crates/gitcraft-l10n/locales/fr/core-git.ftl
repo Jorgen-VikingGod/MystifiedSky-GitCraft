@@ -474,3 +474,5 @@ core-git-redo-successful = Répétition réussie : { $label }
 core-git-redo-failed = Échec de la répétition : { $message }
 core-git-cannot-safely-verify-a-non-utf = Impossible de vérifier en toute sécurité un nom de fichier non UTF-8 pour la répétition.
 core-git-show-whitespace-changes-to-change-parts = Affichez toutes les modifications d’espaces pour indexer, abandonner, remiser ou annuler une partie de ce diff.
+core-git-select-paths-first = Sélectionnez au moins un fichier.
+core-git-resolution-saved-not-staged = Le fichier { $file } a été enregistré, mais GitCraft n’a pas pu indexer la résolution. Vérifiez le fichier et l’index. { $message }

@@ -246,12 +246,14 @@ repo-bring-changes-carry-compatible-edits-over =
     { "" }
 
     帶上更改：帶走相容的修改，已暫存的檔案保持暫存。
-repo-stash-save-staged-unstaged-and-untracked =
+repo-checkout-stash-and-commit =
     { "" }
 
     貯藏：將已暫存、未暫存和未追蹤的工作儲存到一個命名貯藏中。
 
     先提交：留在目前分支並開啟提交面板。
+repo-checkout-discard-details =
+    { "" }
 
     丟棄：確認後清除未提交的更改。
 repo-local-changes-block-checkout = 本地更改阻止了簽出

@@ -435,3 +435,4 @@ core-system-formatter-input-limit = The external formatter accepts files up to 1
 core-system-formatter-failed = The external formatter failed. { $error }
 core-system-formatter-invalid = The formatter returned empty or invalid UTF-8 text.
 core-system-formatter-output-limit = The formatter exceeded the output limit.
+core-system-duplicate-job = This Git operation is already running.

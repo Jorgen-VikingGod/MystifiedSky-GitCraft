@@ -305,12 +305,14 @@ repo-bring-changes-carry-compatible-edits-over =
     { "" }
 
     Bring changes: carry compatible edits over and keep staged files staged.
-repo-stash-save-staged-unstaged-and-untracked =
+repo-checkout-stash-and-commit =
     { "" }
 
     Stash: save staged, unstaged, and untracked work in a named stash.
 
     Commit first: stay on the current branch and open the commit panel.
+repo-checkout-discard-details =
+    { "" }
 
     Discard: clear uncommitted changes after confirming.
 repo-local-changes-block-checkout = Local changes block checkout

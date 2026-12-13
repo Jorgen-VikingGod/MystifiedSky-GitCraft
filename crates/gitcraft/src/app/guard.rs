@@ -362,6 +362,30 @@ mod tests {
     }
 
     #[test]
+    fn a_previous_file_save_cannot_release_the_successor_or_offer_conversion() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let tab = app.repo_tab_id("file-save-fixture");
+        let d = &mut app.repo_mut(tab).unwrap().diff_ui;
+        *d = editing("b.txt");
+        d.editor = 2;
+        d.saving = true;
+        app.leaving = Some(Leaving {
+            waiting: vec![(tab, Editor::File)],
+            then: Box::new(|_| panic!("the previous save cannot authorize closing")),
+        });
+        for result in [Err("ENCODING_DECODE_LOSS".into()), Err("failed a".into()), Ok(())] {
+            app.saved(tab, "a.txt".into(), 1, 0, None, result);
+            assert!(app.repo(tab).unwrap().diff_ui.saving);
+            assert!(app.leaving.is_some());
+            assert!(app.dialog.is_none());
+        }
+        app.saved(tab, "b.txt".into(), 2, 0, None, Err("failed b".into()));
+        assert!(!app.repo(tab).unwrap().diff_ui.saving);
+        assert!(app.leaving.is_none());
+    }
+
+    #[test]
     fn a_previous_conflict_save_cannot_release_the_successor_or_its_close_guard() {
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());

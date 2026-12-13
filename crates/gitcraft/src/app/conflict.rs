@@ -333,14 +333,20 @@ impl App {
             // (`conflict_resolved`), so a failed save can be tried again. The editor is locked until then, so no
             // edit made after this snapshot can be lost when the editor closes.
             cu.saving = true;
-            self.act(tab, Action::SaveResolved { file, content: text, expected: Some(info.working_token.clone()), utf8: Some(utf8) });
+            self.act(tab, Action::SaveResolved { file, content: text, stages: Some(info.stages.clone()), expected: Some(info.working_token.clone()), utf8: Some(utf8) });
         } else {
             cu.saving = true;
             let path = r.path.clone();
             let token = info.working_token.clone();
-            self.spawn(move || match gitcraft_core::files::save_checked_mode(std::path::Path::new(&path), &file, &text, Some(&token), utf8) {
-                Ok(()) => Msg::ConflictSaved { tab, editor, result: Ok(tr!("repo-saved-conflict-markers-remain-to-resolve", file = file)) },
-                Err(e) => Msg::ConflictSaved { tab, editor, result: Err(e) },
+            let stages = info.stages.clone();
+            self.spawn(move || {
+                let dir = std::path::Path::new(&path);
+                let operation = gitcraft_core::operation::lock_for(dir);
+                let _guard = operation.lock().unwrap_or_else(|e| e.into_inner());
+                let result = gitcraft_core::rewrite::verify_conflict(dir, &file, Some(&stages))
+                    .and_then(|_| gitcraft_core::files::save_checked_mode(dir, &file, &text, Some(&token), utf8))
+                    .map(|_| tr!("repo-saved-conflict-markers-remain-to-resolve", file = file));
+                Msg::ConflictSaved { tab, editor, result }
             });
         }
         true

@@ -312,12 +312,14 @@ repo-bring-changes-carry-compatible-edits-over =
     { "" }
 
     Conserver les modifications : reporter les modifications compatibles et laisser les fichiers indexés tels quels.
-repo-stash-save-staged-unstaged-and-untracked =
+repo-checkout-stash-and-commit =
     { "" }
 
     Remiser : enregistrer le travail indexé, non indexé et non suivi dans un stash nommé.
 
     Valider d’abord : rester sur la branche actuelle et ouvrir le panneau de commit.
+repo-checkout-discard-details =
+    { "" }
 
     Abandonner : effacer les modifications non validées après confirmation.
 repo-local-changes-block-checkout = Les modifications locales bloquent l’extraction

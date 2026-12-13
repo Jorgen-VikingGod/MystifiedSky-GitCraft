@@ -331,3 +331,4 @@ core-system-the-worktree-is-locked-or-its = El worktree está bloqueado o su enl
 core-system-the-worktree-registration-is-ambiguous-or = El registro del worktree es ambiguo o está redirigido.
 core-system-gits-registration-for-this-folder-could = No se encontró el registro de Git para esta carpeta.
 core-system-the-worktree-was-reconnected-or-locked = El worktree se volvió a conectar o se bloqueó. Actualiza y vuelve a intentarlo.
+core-system-duplicate-job = Esta operación de Git ya está en curso.

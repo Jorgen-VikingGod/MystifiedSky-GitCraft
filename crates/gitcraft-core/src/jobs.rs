@@ -18,9 +18,22 @@ pub type Listener = Arc<dyn Fn(&str, &str, Option<u32>) + Send + Sync>;
 #[derive(Default)]
 pub struct Jobs {
     tabs: Mutex<HashMap<std::path::PathBuf, Arc<tab_cache::TabCache>>>,
-    running: Mutex<HashMap<String, Arc<Running>>>,
+    running: Mutex<HashMap<String, Option<Arc<Running>>>>,
     listener: Mutex<Option<Listener>>,
     desktop_askpass: std::sync::OnceLock<std::path::PathBuf>,
+}
+
+// Reserve the ID across spawn and the final progress event, without
+// blocking cancellation of unrelated jobs on a slow process launch.
+struct Reservation<'a> {
+    jobs: &'a Jobs,
+    id: &'a str,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.jobs.running.lock().unwrap_or_else(|e| e.into_inner()).remove(self.id);
+    }
 }
 
 struct Running {
@@ -192,11 +205,19 @@ impl Jobs {
     }
 
     pub fn set_listener(&self, l: Listener) {
-        *self.listener.lock().unwrap() = Some(l);
+        *self.listener.lock().unwrap_or_else(|error| error.into_inner()) = Some(l);
     }
 
     /// Runs git, reporting each progress line as (job id, text, percent). Can be cancelled by id.
     pub fn run(&self, id: &str, dir: &Path, args: &[&str]) -> GitOut {
+        let _reservation = {
+            let mut jobs = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if jobs.contains_key(id) {
+                return GitOut::failed(tr!("core-system-duplicate-job"));
+            }
+            jobs.insert(id.to_owned(), None);
+            Reservation { jobs: self, id }
+        };
         let mut cmd = git::git_command(dir, args);
         if let Some(program) = self.desktop_askpass.get() {
             let origins = client_prompt(&mut cmd, args, program);
@@ -211,7 +232,7 @@ impl Jobs {
         };
         let spawned = Instant::now();
         let running = Arc::new(Running { tree, cancelled: AtomicBool::new(false), pending_progress: AtomicBool::new(false) });
-        self.running.lock().unwrap().insert(id.to_string(), running.clone());
+        self.running.lock().unwrap_or_else(|error| error.into_inner()).insert(id.to_string(), Some(running.clone()));
         let mut err_pipe = child.stderr.take().expect("stderr");
         let mut out_pipe = child.stdout.take().expect("stdout");
         let (out_tx, out_rx) = mpsc::sync_channel(1);
@@ -233,7 +254,7 @@ impl Jobs {
             let mut bytes = [0; 1024];
             loop { match err_pipe.read(&mut bytes) { Ok(0) | Err(_) => break, Ok(n) => if err_tx.send(bytes[..n].to_vec()).is_err() { break; } } }
         });
-        let listener = self.listener.lock().unwrap().clone();
+        let listener = self.listener.lock().unwrap_or_else(|error| error.into_inner()).clone();
         let mut output = ProgressOutput::default();
         let mut cancelled_at = None;
         loop {
@@ -253,13 +274,12 @@ impl Jobs {
             if running.cancelled.load(Ordering::Acquire) { cancelled_at.get_or_insert_with(Instant::now); }
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
-                Ok(None) if cancelled_at.is_none() => std::thread::sleep(Duration::from_millis(20)),
-                Ok(None) if cancelled_at.unwrap().elapsed() < Duration::from_secs(2) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) if cancelled_at.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) => std::thread::sleep(Duration::from_millis(20)),
                 _ => { let _ = child.kill(); break None; },
             }
         };
         let exited = Instant::now();
-        self.running.lock().unwrap().remove(id);
+        if let Some(slot) = self.running.lock().unwrap_or_else(|error| error.into_inner()).get_mut(id) { *slot = None; }
         let stdout = out_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
         let cancelled = running.cancelled.load(Ordering::Acquire);
         if cancelled { stderr = tr!("core-git-cancelled").into(); }
@@ -275,12 +295,12 @@ impl Jobs {
 
     /// At most one progress event per running job can await renderer delivery.
     pub fn acknowledge(&self, id: &str) {
-        if let Some(job) = self.running.lock().unwrap().get(id) { job.pending_progress.store(false, Ordering::Release); }
+        if let Some(Some(job)) = self.running.lock().unwrap_or_else(|error| error.into_inner()).get(id) { job.pending_progress.store(false, Ordering::Release); }
     }
 
     /// Stop a running job. Returns false if it already finished.
     pub fn cancel(&self, id: &str) -> bool {
-        let job = self.running.lock().unwrap().get(id).cloned();
+        let job = self.running.lock().unwrap_or_else(|error| error.into_inner()).get(id).cloned().flatten();
         match job {
             Some(job) => { job.cancelled.store(true, Ordering::Release); job.tree.kill() },
             None => false,
@@ -291,6 +311,24 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duplicate_job_cannot_replace_the_active_cancellation_handle() {
+        let jobs = Arc::new(Jobs::default());
+        let (tx, rx) = mpsc::channel();
+        jobs.set_listener(Arc::new(move |_, text, _| {
+            if text == "ready" { let _ = tx.send(()); }
+        }));
+        let worker = jobs.clone();
+        let handle = std::thread::spawn(move || worker.run("shared", &std::env::temp_dir(),
+            &["-c", "alias.waiting=!echo ready >&2; sleep 5", "waiting"]));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let duplicate = jobs.run("shared", &std::env::temp_dir(), &["--version"]);
+        let cancelled = jobs.cancel("shared");
+        let result = handle.join().unwrap();
+        assert!(!duplicate.ok && cancelled && !result.ok);
+        assert!(jobs.run("shared", &std::env::temp_dir(), &["--version"]).ok);
+    }
 
     #[test]
     fn slow_renderer_does_not_accumulate_progress_events() {
