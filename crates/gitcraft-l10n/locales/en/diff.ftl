@@ -322,3 +322,13 @@ diff-search-context = Unchanged Lines
 diff-inline-blame = Inline Blame
 diff-inline-blame-paused = Inline blame is paused while this file has unsaved edits.
 diff-inline-blame-stale = Blame no longer matches this file. Refresh the diff to try again.
+diff-json-compare = Compare JSON Values
+diff-json-title = JSON changes in { $file }
+diff-json-limit = Compare JSON values in files up to 1 MiB per version.
+diff-json-invalid = Both versions must contain valid JSON. Use the text diff to review these changes.
+diff-json-same = The parsed JSON values match. Check the text diff for duplicate keys and differences in number precision.
+diff-json-shortened = ... Open the text diff to review the remaining changes.
+diff-json-result =
+    Each path shows the previous value (-) and new value (+). Arrays use position. Duplicate keys use the last value.
+
+    { $changes }
