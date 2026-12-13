@@ -243,6 +243,7 @@ pub(super) fn edit_comparison(
     mut file: FileEditor<'_>,
     d: &mut DiffUi,
     nav: (bool, bool),
+    search: Option<(&super::FileVersions, super::Matching)>,
 ) {
     let mut old_jump = None;
     let [removed, added] = comparison.map_or([&[][..]; 2], |cmp| {
@@ -311,16 +312,11 @@ pub(super) fn edit_comparison(
     // Keep the last alignment while the background comparison catches up with typing.
     let scroll_comparison = comparison.or(previous);
     let read_only = !file.editable;
-    let (search_original, reveal) = if read_only && d.find.open {
-        ui.horizontal(|ui| {
-            let before = d.find_original;
-            ui.selectable_value(&mut d.find_original, false, tr!("diff-find-in-modified"));
-            ui.selectable_value(&mut d.find_original, true, tr!("diff-find-in-original"));
-            if before != d.find_original { d.find.source_changed(); }
-        });
-        let text = if d.find_original { original } else { d.draft.as_deref().unwrap_or(file.base) };
-        (d.find_original, d.find.bar(ui, text, (file.generation, d.draft.as_ref().map(|_| d.edits))))
-    } else { (false, false) };
+    let search = search.zip(comparison).filter(|_| read_only && d.find.open);
+    let (search_original, reveal) = match search {
+        Some(((versions, matching), cmp)) => super::comparison_find(ui, d, versions, cmp, matching, file.generation),
+        None => (false, false),
+    };
     let full = ui.available_rect_before_wrap();
     let (rect, overview) = split_view::reserve_ruler(full);
     let x = rect.left() + rect.width() * split_ratio(ui, id, rect);
@@ -411,7 +407,7 @@ pub(super) fn edit_comparison(
             &mut modified, file.file, d.draft.as_deref().unwrap_or(file.base),
             file.wrap, file.dark, &split_prefs, d.editor,
             (file.generation, d.draft.as_ref().map(|_| d.edits)),
-            d.find.hit().filter(|_| !search_original), !search_original && reveal,
+            d.find.hit().filter(|_| search.is_some() && !search_original), !search_original && reveal,
             FileLines {
                 git: Some(&mut d.git_gutter),
                 added, jump: file.jump, scroll: new_pending,
@@ -2081,6 +2077,7 @@ mod editor_tests {
                         },
                         &mut draft.borrow_mut(),
                         (false, false),
+                        None,
                     );
                 },
             );
@@ -2941,6 +2938,72 @@ fn headless_minimap_shows_beside_the_editor_and_drags_the_text() {
 
 #[cfg(test)]
 #[test]
+fn headless_independent_split_panes_search_only_added_lines() {
+    use egui::RawInput;
+    let ctx = egui::Context::default();
+    let old = "cat\n";
+    let base = "cat\ncat\n";
+    let versions = super::FileVersions { old: Some(old.into()), new: Some(base.into()), ..Default::default() };
+    let comparison = crate::app::textdiff::compare(old, base, false);
+    let mut draft = DiffUi { split_unsynced: true, search_changed: Some(true), ..Default::default() };
+    draft.find.show();
+    let id = egui::Id::unique("small_split");
+    let prefs = EditorPrefs {
+        font: egui::FontId::monospace(12.0),
+        tab: 4,
+        crlf: false,
+        hard_tabs: false,
+        syntax: false,
+        numbers: true,
+        sticky: false, minimap: true,
+        guides: false,
+        whitespace: Default::default(),
+    };
+    for events in [vec![], vec![egui::Event::Text("cat".into())], vec![]] {
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                edit_comparison(
+                    ui,
+                    id,
+                    "split",
+                    old,
+                    Some(&comparison),
+                    Some(&comparison),
+                    &(true, Vec::new(), Vec::new()),
+                    None,
+                    FileEditor {
+                        file: "fixture.txt",
+                        base,
+                        generation: 1,
+                        wrap: false,
+                        dark: true,
+                        prefs: &prefs,
+                        editable: false,
+                        changed: &[],
+                        removed: &[],
+                        old_runs: &[],
+                        jump: None,
+                        scroll: None,
+                        spacers: false,
+                    },
+                    &mut draft,
+                    (false, false),
+                    Some((&versions, super::Matching::default())),
+                );
+            },
+        );
+        output.textures_delta.clear();
+    }
+    assert_eq!(draft.find.hit().map(|m| m.line), Some(1));
+}
+
+#[cfg(test)]
+#[test]
 fn headless_split_view_has_no_minimap_even_when_its_rows_are_aligned() {
     use egui::RawInput;
     let ctx = egui::Context::default();
@@ -2994,6 +3057,7 @@ fn headless_split_view_has_no_minimap_even_when_its_rows_are_aligned() {
                     },
                     &mut draft,
                     (false, false),
+                    None,
                 );
             },
         );

@@ -1289,7 +1289,7 @@ impl App {
                 let file = FileEditor { file: &target.file, base: v.new.as_deref().unwrap_or(""),
                     generation, wrap, dark, prefs: &prefs, editable: editing, changed: &[], removed: &[], old_runs: &[], jump: None, scroll: None, spacers: false };
                 let previous = cache.comparison.as_ref().map(|(_, cmp)| cmp);
-                edit_comparison(ui, comparison_id, mode, v.old.as_deref().unwrap_or(""), comparison, previous, hl, cache.unicode.as_ref(), file, &mut r.diff_ui, (next, prev));
+                edit_comparison(ui, comparison_id, mode, v.old.as_deref().unwrap_or(""), comparison, previous, hl, cache.unicode.as_ref(), file, &mut r.diff_ui, (next, prev), Some((v, matching)));
                 if let Some(lines) = lines && r.diff_ui.draft.is_none() {
                     r.diff_ui.git_gutter.dispatch(tab, target, lines, later);
                 }
@@ -1297,29 +1297,9 @@ impl App {
             }
             if let Some(comparison) = comparison {
                 let prefs = self.file_editor_prefs(ui.ctx(), Some(cache));
-                if r.diff_ui.find.open && v.old.is_some() && v.new.is_some() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_space(8.0);
-                        let previous = (r.diff_ui.find_original,r.diff_ui.search_changed);
-                        ui.selectable_value(&mut r.diff_ui.find_original, false, tr!("diff-find-in-modified"));
-                        ui.selectable_value(&mut r.diff_ui.find_original, true, tr!("diff-find-in-original"));
-                        ui.separator();
-                        ui.selectable_value(&mut r.diff_ui.search_changed,None,tr!("diff-search-every-line"));
-                        let changed = if r.diff_ui.find_original {tr!("diff-search-deletions")} else {tr!("diff-search-additions")};
-                        ui.selectable_value(&mut r.diff_ui.search_changed,Some(true),changed);
-                        ui.selectable_value(&mut r.diff_ui.search_changed,Some(false),tr!("diff-search-context"));
-                        if previous != (r.diff_ui.find_original,r.diff_ui.search_changed) {
-                            r.diff_ui.find.source_changed();
-                        }
-                    });
-                }
+                let (original, reveal) = comparison_find(ui, &mut r.diff_ui, v, comparison, matching, generation);
                 let draft_revision = r.diff_ui.draft.as_ref().map(|_| (r.diff_ui.editor, r.diff_ui.edits));
-                let original = v.new.is_none() || r.diff_ui.find_original && v.old.is_some();
                 let shown = r.diff_ui.draft.as_deref().or(v.new.as_deref()).unwrap_or("");
-                let text = if original { v.old.as_deref().unwrap_or("") } else { shown };
-                let filter = r.diff_ui.search_changed.filter(|_|v.old.is_some() && v.new.is_some()).map(|wanted|
-                    (comparison.split_index.changed[usize::from(!original)].as_slice(),wanted));
-                let reveal = r.diff_ui.find.filtered_bar(ui, text, (generation, draft_revision.map(|(_, edits)| edits)), filter, matching);
                 let search = r.diff_ui.find.hit().map(|hit| ComparisonSearch { hit, original, reveal });
                 let input = ComparisonSource {
                     characters: self.settings.flag("diffCharacters",false),
@@ -2672,6 +2652,36 @@ pub(super) struct ComparisonSource<'a> {
     pub(super) unicode: Option<&'a ComparisonUnicode>,
     /// Unchanged lines fold away, except next to changes.
     pub(super) collapse: bool,
+}
+
+/// Return the searched side and whether to scroll to the current result. Read-only
+/// comparison views use the same scope regardless of their scroll synchronization.
+fn comparison_find(ui: &mut Ui, d: &mut DiffUi, v: &FileVersions, comparison: &Comparison, matching: Matching, generation: u64) -> (bool, bool) {
+    let both = v.old.is_some() && v.new.is_some();
+    if d.find.open && both {
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
+            let previous = (d.find_original, d.search_changed);
+            ui.selectable_value(&mut d.find_original, false, tr!("diff-find-in-modified"));
+            ui.selectable_value(&mut d.find_original, true, tr!("diff-find-in-original"));
+            ui.separator();
+            ui.selectable_value(&mut d.search_changed, None, tr!("diff-search-every-line"));
+            let changed = if d.find_original { tr!("diff-search-deletions") } else { tr!("diff-search-additions") };
+            ui.selectable_value(&mut d.search_changed, Some(true), changed);
+            ui.selectable_value(&mut d.search_changed, Some(false), tr!("diff-search-context"));
+            if previous != (d.find_original, d.search_changed) {
+                d.find.source_changed();
+            }
+        });
+    }
+    let original = v.new.is_none() || d.find_original && v.old.is_some();
+    let text = if original { v.old.as_deref() } else { d.draft.as_deref().or(v.new.as_deref()) };
+    let filter = d.search_changed.filter(|_| both).map(|wanted| {
+        (comparison.split_index.changed[usize::from(!original)].as_slice(), wanted)
+    });
+    let revision = (generation, d.draft.as_ref().map(|_| d.edits));
+    let reveal = d.find.filtered_bar(ui, text.unwrap_or(""), revision, filter, matching);
+    (original, reveal)
 }
 
 pub struct ComparisonSearch<'a> {

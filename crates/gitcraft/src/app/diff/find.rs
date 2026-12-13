@@ -150,25 +150,33 @@ impl FileFind {
     fn select_filtered(&mut self, text: &str, step: i32, filter: Option<(&[bool], bool)>) {
         let found = self.pattern.as_ref().and_then(|pat| {
             if let Some((changes, wanted)) = filter {
-                // Walk the text once even when thousands of matches are excluded.
-                let (mut row, mut at) = (0, 0);
+                // Keep the full haystack for anchors and word boundaries. A rejected
+                // multiline candidate may overlap a later, eligible occurrence.
+                let (mut row, mut at, mut next) = (0, 0, Some(0));
                 let mut first = None;
                 let mut last = None;
                 let mut previous = None;
-                for found in pat.find_iter(text) {
+                let mut accepted_end = None;
+                while let Some(found) = next.and_then(|start| pat.find_at(text, start)) {
                     row += text.as_bytes()[at..found.start()].iter().filter(|&&b| b == b'\n').count();
                     at = found.start();
-                    let end = row
-                        + found
-                            .as_str()
-                            .strip_suffix('\n')
-                            .unwrap_or(found.as_str())
-                            .bytes()
-                            .filter(|&b| b == b'\n')
-                            .count();
-                    if !changes.get(row..=end).is_some_and(|lines| lines.iter().all(|&c| c == wanted)) {
+                    if changes.get(row) != Some(&wanted) {
+                        // No occurrence starting on this line can qualify.
+                        let Some(newline) = text[at..].find('\n') else { break };
+                        next = Some(at + newline + 1);
                         continue;
                     }
+                    let qualifies = found.as_str().strip_suffix('\n').unwrap_or(found.as_str())
+                        .split('\n').enumerate().all(|(i, _)| changes.get(row + i) == Some(&wanted));
+                    if !qualifies || found.is_empty() {
+                        next = text[at..].chars().next().map(|ch| at + ch.len_utf8());
+                        if !qualifies || accepted_end == Some(at) {
+                            continue;
+                        }
+                    } else {
+                        next = Some(found.end());
+                    }
+                    accepted_end = Some(found.end());
                     first.get_or_insert(found);
                     last = Some(found);
                     if step >= 0 && self.hit.as_ref().is_none_or(|hit| found.start() > hit.bytes.start) {
@@ -527,4 +535,32 @@ fn filtered_find_only_invalidates_when_classification_changes() {
     find.revision = Some((42, None));
     find.set_classification(Some((exact, true)));
     assert!(find.revision.is_none());
+}
+
+#[test]
+fn filtered_find_retries_overlapping_matches_after_rejection() {
+    let mut find = FileFind { query: r"cat\ncat".into(), regex: true, ..Default::default() };
+    let text = "cat\ncat\ncat\n";
+    find.update_query();
+    let filter = Some((&[false, true, true][..], true));
+    for step in [0, 1, -1] {
+        find.select_filtered(text, step, filter);
+        assert_eq!(find.hit.as_ref().map(|m| m.bytes.clone()), Some(4..11));
+    }
+    find.query = r"\Acat".into();
+    find.update_query();
+    find.select_filtered(text, 0, filter);
+    assert!(find.hit.is_none());
+    find.query = r"(?m)^".into();
+    find.update_query();
+    find.select_filtered(text, -1, filter);
+    assert_eq!(find.hit.as_ref().unwrap().bytes, 8..8);
+
+    // A match starting on an eligible line can still cross an excluded line.
+    // Retry on a UTF-8 character boundary within that same eligible line.
+    find.query = r".cat\ncat|cat".into();
+    find.update_query();
+    find.hit = None;
+    find.select_filtered("\u{3c0}cat\ncat", 0, Some((&[true, false], true)));
+    assert_eq!(find.hit.unwrap().bytes, 2..5);
 }
