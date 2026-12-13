@@ -11,14 +11,27 @@ pub struct Folds {
     generation: u64,
     regions: BTreeMap<usize, usize>,
     collapsed: BTreeSet<usize>,
+    /// The headers last found around a line, for sticky scroll, which asks every frame.
+    enclosing: Option<(usize, Vec<usize>)>,
 }
 
 impl Folds {
     pub fn update(&mut self, revision: super::FileRevision, file: &str, text: &str, tab: usize) {
         if self.revision.replace((revision, tab)) != Some((revision, tab)) {
             self.regions = regions(file, text, tab);
+            self.enclosing = None;
             self.unfold_all();
         }
+    }
+
+    /// The first lines of the regions that start above `line` and run to it or past it,
+    /// outermost first.
+    pub fn enclosing(&mut self, line: usize) -> &[usize] {
+        if self.enclosing.as_ref().is_none_or(|(at, _)| *at != line) {
+            let headers = self.regions.range(..line).filter(|&(_, &end)| end >= line).map(|(&header, _)| header).collect();
+            self.enclosing = Some((line, headers));
+        }
+        &self.enclosing.as_ref().expect("set above").1
     }
 
     pub fn generation(&self) -> u64 {
@@ -533,4 +546,20 @@ fn headless_inline_removed_rows_map_to_a_valid_editable_position() {
     assert_eq!(projection.in_document(cursor).primary.index.0, 3);
     let actual = CCursorRange::one(CCursor::new(4));
     assert_eq!(projection.in_document(projection.in_view(actual)), actual);
+}
+
+#[cfg(test)]
+#[test]
+fn enclosing_regions_are_the_blocks_around_a_line() {
+    let text = "mod a {\n    fn b() {\n        c();\n\n        d();\n    }\n    fn e() {\n        f();\n    }\n}\nlast();\n";
+    let mut folds = Folds::default();
+    folds.update((1, None), "lib.rs", text, 4);
+    assert_eq!(folds.enclosing(0), [0usize; 0], "a header isn't around itself");
+    assert_eq!(folds.enclosing(2), [0, 1]);
+    assert_eq!(folds.enclosing(3), [0, 1], "a blank line inside a block");
+    assert_eq!(folds.enclosing(5), [0], "the closing brace ends the inner block");
+    assert_eq!(folds.enclosing(7), [0, 6]);
+    assert_eq!(folds.enclosing(10), [0usize; 0]);
+    folds.update((2, None), "lib.rs", "fn x() {\n    y();\n}\n", 4);
+    assert_eq!(folds.enclosing(1), [0], "a new revision forgets the old answer");
 }

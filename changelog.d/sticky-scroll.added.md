@@ -1,0 +1,1 @@
+The file editor has sticky scroll: while you scroll through a block such as a function, class or Markdown section, its first line stays at the top of the editor, up to five nested blocks deep. Click a sticky line to go to it. Turn it off with **Preferences > Editor > Sticky Scroll**.

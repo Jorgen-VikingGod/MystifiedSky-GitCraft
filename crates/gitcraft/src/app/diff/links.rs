@@ -203,8 +203,7 @@ mod tests {
         let text = format!("{} https://example.com/{path} {}", "a".repeat(50_000), "b".repeat(50_000));
         let galley = layout(&text, f32::INFINITY);
         let start = 50_001;
-        let link = at(&galley, middle(&galley, 0, start + 30)).expect("near the scheme").url;
-        assert!(link.starts_with("https://example.com/ppp") && link.len() <= 31 + REACH, "read up to the reach");
+        assert!(at(&galley, middle(&galley, 0, start + 30)).is_none(), "never open a truncated address");
         assert!(at(&galley, middle(&galley, 0, start + 2 * REACH)).is_none(), "the scheme is out of reach");
     }
 }

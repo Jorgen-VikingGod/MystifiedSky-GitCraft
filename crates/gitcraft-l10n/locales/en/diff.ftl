@@ -224,6 +224,8 @@ diff-fold-line =
         [unfold] Unfold line { $line }
        *[fold] Fold line { $line }
     }
+# What a screen reader says for a sticky line at the top of the file editor. $line is its line number.
+diff-go-to-sticky-line = Go to line { $line }
 diff-fold-all = Fold All
 diff-unfold-all = Unfold All
 diff-overlay = Overlay

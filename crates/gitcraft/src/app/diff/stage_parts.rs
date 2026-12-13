@@ -186,7 +186,7 @@ mod tests {
             crlf: false,
             syntax: false,
             numbers: true,
-            guides: false, whitespace: Default::default(), minimap: false,
+            guides: false, whitespace: Default::default(), sticky: false, minimap: false,
         };
         for split in [false, true] {
             let ctx = egui::Context::default();

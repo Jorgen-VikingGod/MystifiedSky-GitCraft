@@ -162,6 +162,8 @@ diff-fold-line =
         [unfold] 展开第 { $line } 行
        *[fold] 折叠第 { $line } 行
     }
+# What a screen reader says for a sticky line at the top of the file editor. $line is its line number.
+diff-go-to-sticky-line = 转到第 { $line } 行
 diff-fold-all = 全部折叠
 diff-unfold-all = 全部展开
 diff-overlay = 叠加
