@@ -181,6 +181,7 @@ fn show_file_editor(
             d.find.hit(),
             reveal,
             FileLines {
+                blame: d.inline_blame.lines(revision.0, d.draft.is_some()),
                 jump: file.jump,
                 git: Some(&mut d.git_gutter),
                 added: file.changed,
@@ -391,6 +392,7 @@ pub(super) fn edit_comparison(
         search_original && reveal,
         FileLines {
             removed,
+            blame: None,
             added: &[],
             report: reports.map(|pair| &pair[0]),
             git: None,
@@ -413,6 +415,7 @@ pub(super) fn edit_comparison(
             FileLines {
                 git: Some(&mut d.git_gutter),
                 added, jump: file.jump, scroll: new_pending,
+                blame: d.inline_blame.lines(file.generation, d.draft.is_some()),
                 report: reports.filter(|_| d.draft.is_none()).map(|pair| &pair[1]),
                 row_height: Some(editor_line_height(&file.prefs.font)),
                 ..Default::default()
@@ -1361,6 +1364,13 @@ fn editor(
                     Rect::from_min_max(pos2(0.0, row.min_y()), pos2(0.0, row.max_y()))
                 }
                 .translate(out.galley_pos.to_vec2());
+                if line.removed.is_none() && !changed && mutations.get() == 0
+                    && let Some(label) = d.inline_blame.lines(revision.0, had_draft).and_then(|rows| rows.get(line.original))
+                {
+                    let row = out.galley.layout_from_cursor(egui::text::CCursor::new(line.start)).row;
+                    let right = out.galley_pos.x + out.galley.rows[row].rect().right();
+                    super::inline_blame::paint(ui, &painter, label, right, rect.center().y);
+                }
                 if prefs.numbers && (!spacers || line.removed.is_none()) {
                     let number = line.removed.unwrap_or(line.original) + 1;
                     let ink = if line.removed.is_some() {

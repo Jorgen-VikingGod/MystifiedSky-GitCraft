@@ -358,6 +358,7 @@ impl App {
                 let wrap = self.settings.flag("wordWrap", false);
                 let prefs = self.editor_prefs(ui.ctx());
                 let source = super::diff::ComparisonSource {
+                    blame: None,
                     texts: [v.old.as_deref().unwrap_or(""), v.new.as_deref().unwrap_or("")],
                     unicode: cache.unicode.as_ref(),
                     collapse: self.settings.flag("diffCollapseUnchanged", true),

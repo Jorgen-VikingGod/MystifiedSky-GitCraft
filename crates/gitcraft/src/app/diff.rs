@@ -32,6 +32,7 @@ mod hunk_context;
 mod go_to;
 mod minimap;
 mod outline;
+mod inline_blame;
 mod preview_selection;
 mod split_view;
 mod sticky;
@@ -83,6 +84,7 @@ impl DiffCache {
 /// What the open diff shows: the view, the edit in progress, picked lines.
 #[derive(Default)]
 pub struct DiffUi {
+    pub(super) inline_blame: inline_blame::InlineBlame,
     pub(super) format_preview: Option<u64>,
     pub(super) git_gutter: git_gutter::GitGutter,
     pub key: String,
@@ -1017,6 +1019,12 @@ impl App {
                     let src = source_label(&target.source);
                     ui.label(egui::RichText::new(src).size(12.0).monospace().color(c.fg2));
                     ui.add_space(6.0);
+                    if !target.untracked && !matches!(target.source, DiffSource::Staged)
+                        && (r.diff_ui.file_view || mode != "hunk")
+                        && v.is_some_and(|v| !v.binary && !v.too_large && v.new.is_some())
+                    {
+                        ui.toggle_value(&mut r.diff_ui.inline_blame.enabled, tr!("diff-inline-blame"));
+                    }
                     if !r.diff_ui.editing {
                         let historical = match &target.source {
                         DiffSource::Commit(sha) => Some(if status == 'D' { target.parent.clone().unwrap_or_else(|| format!("{sha}^")) } else { sha.clone() }),
@@ -1157,6 +1165,13 @@ impl App {
             });
             return;
         }
+        if (r.diff_ui.file_view || mode != "hunk") && r.diff_ui.inline_blame.enabled {
+            if r.diff_ui.draft.is_some() {
+                ui.label(tr!("diff-inline-blame-paused"));
+            } else if let Some(text) = v.new.as_deref() {
+                r.diff_ui.inline_blame.load(ui, generation, &r.path, target, r.history_ui.ignore_revs, text);
+            }
+        }
         if r.diff_ui.file_view {
             let prefs = self.file_editor_prefs(ui.ctx(), cache);
             let base = v.new.as_deref().or(v.old.as_deref()).unwrap_or("");
@@ -1246,6 +1261,7 @@ impl App {
                 let input = ComparisonSource {
                     texts: [v.old.as_deref().unwrap_or(""), shown],
                     unicode: cache.unicode.as_ref(),
+                    blame: r.diff_ui.inline_blame.lines(generation, draft_revision.is_some()),
                     collapse,
                 };
                 let mut menu = PartMenu { target, request: None };
@@ -2445,6 +2461,9 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
                 }
             }
             painter.galley(pos, g.clone(), c.fg);
+            if !old && let Some(label) = source.blame.and_then(|rows| rows.get(i)) {
+                inline_blame::paint(ui, &painter, label, pos.x + g.size().x, y + height / 2.0);
+            }
             if let Some(reports) = unicode {
                 unicode_highlight::paint(ui, id.with(("unicode", old, i)), &painter, &g, pos,
                     reports[usize::from(!old)].line(i), 0, 0..usize::MAX, prefs.syntax, unicode_highlight::ink(c.dark));
@@ -2577,6 +2596,7 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
 }
 
 pub(super) struct ComparisonSource<'a> {
+    pub(super) blame: Option<&'a [Arc<str>]>,
     pub(super) texts: [&'a str; 2],
     pub(super) unicode: Option<&'a ComparisonUnicode>,
     /// Unchanged lines fold away, except next to changes.
@@ -2632,7 +2652,7 @@ fn headless_unchanged_lines_fold_in_inline_and_split_until_clicked() {
     let run = |split, collapse, events| {
         let mut out = ctx.run_ui(
             RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 460.0))), events, ..Default::default() },
-            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [&old, &new], unicode: None, collapse }, false, false, &mut None, None, None),
+            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { blame: None, texts: [&old, &new], unicode: None, collapse }, false, false, &mut None, None, None),
         );
         out.textures_delta.clear();
         out.shapes.into_iter().filter_map(|shape| match shape.shape {
@@ -2680,7 +2700,7 @@ fn headless_split_overview_paints_both_sides_and_navigates_at_high_dpi() {
                 events,
                 ..Default::default()
             },
-            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: ["", ""], unicode: None, collapse: false }, false, false, &mut None, None, None),
+            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { blame: None, texts: ["", ""], unicode: None, collapse: false }, false, false, &mut None, None, None),
         );
         out.textures_delta.clear();
         out.shapes
@@ -2732,7 +2752,7 @@ fn headless_unicode_decorations_cover_original_and_modified_comparisons() {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),
                 ..Default::default()
             },
-            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [old, new], unicode: Some(&data), collapse: false }, false, false, &mut None, None, None),
+            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { blame: None, texts: [old, new], unicode: Some(&data), collapse: false }, false, false, &mut None, None, None),
         );
         outcome.textures_delta.clear();
         let markers: Vec<_> = outcome.shapes.iter().filter_map(|shape| {
@@ -2766,7 +2786,7 @@ fn headless_read_only_split_selects_and_copies_each_source() {
                 events,
                 ..Default::default()
             },
-            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, true, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [old, new], unicode: None, collapse: false }, false, false, &mut None, None, None),
+            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, true, false, &(true, Vec::new(), Vec::new()), ComparisonSource { blame: None, texts: [old, new], unicode: None, collapse: false }, false, false, &mut None, None, None),
         );
         outcome.textures_delta.clear();
         outcome.platform_output.commands.into_iter().filter_map(|command| {
@@ -2812,7 +2832,7 @@ fn headless_moved_blocks_are_labelled_and_jump_to_their_other_place() {
         let mut run = |events| {
             let mut out = ctx.run_ui(
                 RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 460.0))), events, ..Default::default() },
-                |ui| compare_view(ui, id.with(split), (1, Matching::default()), None, &cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [&old, &new], unicode: None, collapse: false }, false, false, &mut jump, None, None),
+                |ui| compare_view(ui, id.with(split), (1, Matching::default()), None, &cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { blame: None, texts: [&old, &new], unicode: None, collapse: false }, false, false, &mut jump, None, None),
             );
             out.textures_delta.clear();
             out.shapes.into_iter().filter_map(|shape| match shape.shape {
@@ -2859,7 +2879,7 @@ fn headless_read_only_copy_uses_the_draft_after_a_disk_view() {
                     events,
                     ..Default::default()
                 },
-                |ui| compare_view(ui, id, (1, Matching::default()), draft_revision, cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts, unicode: None, collapse: false }, false, false, &mut None, None, None),
+                |ui| compare_view(ui, id, (1, Matching::default()), draft_revision, cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { blame: None, texts, unicode: None, collapse: false }, false, false, &mut None, None, None),
             );
             outcome.textures_delta.clear();
             outcome.platform_output.commands.into_iter().filter_map(|command| {
@@ -2882,6 +2902,7 @@ fn headless_read_only_copy_uses_the_draft_after_a_disk_view() {
 /// The file, read-only, with line numbers and colours.
 #[derive(Default)]
 struct FileLines<'a> {
+    blame: Option<&'a [Arc<str>]>,
     added: &'a [bool],
     report: Option<&'a Arc<unicode_highlight::Report>>,
     git: Option<&'a mut git_gutter::GitGutter>,
@@ -3116,6 +3137,9 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
             let painter = ui.painter().with_clip_rect(row_rect.intersect(ui.clip_rect()));
             selection.line(&painter, row_rect, &g, pos, line, line.as_ptr().addr() - text.as_ptr().addr(), 1, ACCENT);
             ui.painter().galley(pos, g.clone(), c.fg);
+            if let Some(label) = view.blame.and_then(|rows| rows.get(i)) {
+                inline_blame::paint(ui, &painter, label, pos.x + g.size().x, y + height / 2.0);
+            }
             if prefs.guides || prefs.whitespace != display_aids::Whitespace::None {
                 display_aids::paint(&painter, &g, pos, 0..g.rows.len(), &display_aids::Aids {
                     guides: prefs.guides, whitespace: prefs.whitespace, tab: prefs.tab, color: c.line,

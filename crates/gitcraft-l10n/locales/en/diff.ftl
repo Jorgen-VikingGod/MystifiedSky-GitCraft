@@ -319,3 +319,6 @@ diff-search-every-line = All Lines
 diff-search-deletions = Removed Lines
 diff-search-additions = Added Lines
 diff-search-context = Unchanged Lines
+diff-inline-blame = Inline Blame
+diff-inline-blame-paused = Inline blame is paused while this file has unsaved edits.
+diff-inline-blame-stale = Blame no longer matches this file. Refresh the diff to try again.
