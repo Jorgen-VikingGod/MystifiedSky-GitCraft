@@ -1,0 +1,8 @@
+# Ship Windows builds that do not need a separately installed Visual C++
+# runtime. The release workflow also checks the finished executable's import
+# table so this cannot silently regress if RUSTFLAGS overrides this file.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

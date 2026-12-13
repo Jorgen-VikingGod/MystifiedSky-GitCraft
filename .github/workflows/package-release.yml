@@ -44,7 +44,7 @@ jobs:
       - name: Install Linux build packages
         if: runner.os == 'Linux'
         timeout-minutes: 8
-        run: bash scripts/install-ci-apt-packages.sh build-essential pkg-config libgtk-3-dev libxkbcommon-dev libwayland-dev libdbus-1-dev patchelf file
+        run: bash scripts/install-ci-apt-packages.sh build-essential pkg-config libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdbus-1-dev patchelf file
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -64,6 +64,10 @@ jobs:
         if: inputs.target != 'universal-apple-darwin'
         shell: bash
         run: cargo build --release --locked -p gitcraft --target "$TARGET"
+      - name: Check Windows runtime imports
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-windows-runtime-imports.ps1 -Executable "target/$env:TARGET/release/gitcraft.exe"
       - name: Verify the Windows executable icon
         if: runner.os == 'Windows'
         shell: pwsh
@@ -90,6 +94,18 @@ jobs:
         if: runner.os == 'Linux' && contains(inputs.formats, 'appimage')
         shell: bash
         run: |
+          # winit opens xkbcommon-x11 dynamically. The pinned ARM64 launcher
+          # searches usr/lib but not the Debian multiarch directory preserved
+          # by packager.appimage.libs. Map the native files explicitly.
+          multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+          {
+            printf '\n[package.metadata.packager.appimage.files]\n'
+            for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
+              test -s "/usr/lib/$multiarch/$lib"
+              printf '"/usr/lib/%s/%s" = "usr/lib/%s"\n' "$multiarch" "$lib" "$lib"
+            done
+          } >> crates/gitcraft/Cargo.toml
+
           # cargo-packager 0.11.8 reuses a cached AppRun, but downloads it without
           # group or other execute permission. appimagetool requires both.
           arch="${TARGET%%-*}"
@@ -130,6 +146,19 @@ jobs:
             echo "::error::cargo packager left nothing in $out_dir."
             exit 1
           fi
+      - name: Verify the packaged X11 keyboard libraries
+        if: runner.os == 'Linux' && contains(inputs.formats, 'appimage')
+        shell: bash
+        run: |
+          cd "target/$TARGET/release/bundle/packager"
+          shopt -s nullglob
+          images=(*.AppImage)
+          [[ ${#images[@]} -eq 1 ]] || { echo "::error::Expected one AppImage"; exit 1; }
+          chmod +x "${images[0]}"
+          "./${images[0]}" --appimage-extract 'usr/lib/*' >/dev/null
+          for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
+            test -s "squashfs-root/usr/lib/$lib" || { echo "::error::Missing usr/lib/$lib"; exit 1; }
+          done
       - name: Build the Linux RPM
         if: runner.os == 'Linux'
         shell: bash

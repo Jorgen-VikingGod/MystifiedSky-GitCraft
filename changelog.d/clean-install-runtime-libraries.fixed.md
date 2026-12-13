@@ -1,0 +1,1 @@
+GitCraft now launches on clean Windows installations without a separately installed Visual C++ runtime, and the Linux AppImage bundles the xkbcommon X11 libraries it needs to open a window on X11 systems that do not already have them.
