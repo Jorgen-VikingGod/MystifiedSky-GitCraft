@@ -6,6 +6,15 @@
 #
 # Each entry is `file: start of the text`, the text as written in the source.
 
+# Terminal-only diagnostics from the scripted screenshot example.
+gitcraft/examples/ui_shot/paint.rs: Missing base texture
+gitcraft/examples/ui_shot/paint.rs: Custom GPU callbacks are unsupported
+gitcraft/examples/ui_shot/paint.rs: Unknown texture
+gitcraft/examples/ui_shot.rs: Repository did not load within 30 seconds
+gitcraft/examples/ui_shot.rs: Invalid step. {USAGE}
+gitcraft/examples/ui_shot.rs: Expected a repository directory
+gitcraft/examples/ui_shot.rs: Cannot switch presets with unsaved editor changes
+
 # Git's wording: stash messages GitCraft writes, Git output it reads, and Git commands in the activity log.
 gitcraft-core/src/actions.rs: No local changes to save
 gitcraft-core/src/actions.rs: WIP on {}

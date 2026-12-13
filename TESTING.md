@@ -65,6 +65,23 @@ to give each test its own process, then run Rust documentation tests separately.
 
 The app is in [crates/gitcraft](crates/gitcraft), its back end in [crates/gitcraft-core](crates/gitcraft-core) and its interface text in [crates/gitcraft-l10n](crates/gitcraft-l10n). Take a picture of the window without touching your preferences with `cargo run --locked -- --screenshot shot.png --theme light`; `--shot-view` shows a particular view first and `--language` shows another interface language (see `--help`).
 
+#### Scripted screenshots without a display
+
+Use a disposable local repository with sample history, an edited file and no private data. The example runs the real interface with in-memory preferences. Input can edit files or trigger Git operations. Review scripts before running them. Automatic graph pull request lookups, avatars and auto-fetch are disabled for this run. A script can still explicitly start network operations.
+
+Screenshots capture the display and never save editor text. Save changes during replay if needed. Unsaved edits block switching file presets and cause a nonzero exit at shutdown. Pass `--discard-edits` immediately after the output directory to explicitly allow losing temporary edits at exit.
+
+```sh
+cargo run --locked --example ui_shot -- ./demo ./pictures shot view:palette type:open wait:150 shot key:Escape view:split wait:500 shot
+```
+
+Each `shot` writes a new 1440 by 900 PNG in the output directory, starting with `shot-001.png`. Use a fresh directory each run. To refresh the README, inspect the first image and copy it to `docs/images/gitcraft-desktop.png`. Use the other images for the command palette and split diff. The CPU renderer draws egui meshes and skips native window decorations. Font rendering can differ from a GPU capture.
+
+- Use `click:100,80` or `rclick:100,80` in screenshot pixels from the top left, even after zooming.
+- Use `key:Escape`, `key:Cmd+Shift+P` or `type:text` to send input. Quote a whole step containing spaces.
+- Use `wait:500` for a half-second of frames when loading data. A wait can last up to 60 seconds.
+- Use `view:palette`, `view:history`, `view:blame`, `view:file`, `view:diff`, `view:inline` or `view:split` for preset views. History and blame need a tracked file. File and diff views need a working change.
+
 The Rust suite uses disposable repositories. Run it serially because some tests change process-wide runtime preferences. Live AI tests are ignored by default and require explicit local setup. Fixtures must not depend on your Git configuration: to check, run the suite with `GIT_CONFIG_GLOBAL` pointing at a file that sets `core.autocrlf = true`, as many Windows machines do.
 
 To smoke-test GitHub Copilot, install the current Copilot CLI, select **GitHub Copilot subscription** under **Preferences → AI**, and use **Sign in with GitHub**. Fetch the model list, then run **Test Connection**. With the signed-in CLI on `PATH`, `cargo test --locked -p gitcraft-core live_copilot_connection -- --ignored` checks discovery, model listing, and a small structured request that uses your Copilot allowance.

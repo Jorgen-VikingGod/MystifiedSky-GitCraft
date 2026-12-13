@@ -103,3 +103,17 @@ jobs:
           key: native-headless-ui
       - name: Test native controls without opening a window
         run: cargo test --locked -p gitcraft headless_ -- --test-threads=1
+      - name: Capture scripted screenshots without a display
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY
+          repo=$(mktemp -d)
+          out=$(mktemp -d)
+          git init -q "$repo"
+          echo garden > "$repo/demo.txt"
+          git -C "$repo" add demo.txt
+          git -C "$repo" -c user.name=Demo -c user.email=demo@example.org commit -qm Garden
+          cargo run --locked --example ui_shot -- "$repo" "$out" shot view:palette type:open wait:150 shot key:Escape shot
+          for n in 001 002 003; do
+            file "$out/shot-$n.png" | grep 'PNG image data, 1440 x 900'
+          done
+          if cmp -s "$out/shot-001.png" "$out/shot-002.png"; then exit 1; fi

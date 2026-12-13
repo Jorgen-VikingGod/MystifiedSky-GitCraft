@@ -1,0 +1,1 @@
+- Contributors can script clicks, keystrokes and PNG screenshots with the `ui_shot` example without a display or GPU.
