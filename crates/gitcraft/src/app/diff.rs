@@ -1849,6 +1849,7 @@ fn diff_options_menu(ui: &mut Ui, options: DiffOptions, later: &mut Vec<Later>) 
         (Whitespace::Exact, tr!("diff-show-all-whitespace-changes")),
         (Whitespace::LineEnd, tr!("diff-ignore-whitespace-at-line-ends")),
         (Whitespace::Amount, tr!("diff-ignore-changes-in-indentation-and-spacing")),
+        (Whitespace::BlankLines, tr!("diff-ignore-blank-lines")),
         (Whitespace::All, tr!("diff-ignore-all-whitespace")),
     ] {
         if ui.selectable_label(options.whitespace == whitespace, label).clicked() {
@@ -2583,6 +2584,7 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
                 let rect = Rect::from_min_size(pos2(origin.x, y), vec2(width, h));
                 let (no, old) = match rw.kind {
                     RowKind::Removed => (rw.old, true),
+                    RowKind::Same if rw.new.is_none() => (rw.old,true),
                     _ => (rw.new, false),
                 };
                 let unchanged_original = (rw.kind == RowKind::Same).then_some(rw.old).flatten();
