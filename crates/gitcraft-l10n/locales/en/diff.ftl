@@ -303,3 +303,9 @@ diff-more-unicode-characters-in-this-file = More Unicode characters in this file
 diff-invisible-unicode-character-u = Invisible Unicode character U+{ $code }
 diff-unicode-character-u-resembles = Unicode character U+{ $code } resembles { $other }
 diff-unicode-character-u-resembles-u = Unicode character U+{ $code } resembles U+{ $other }
+
+diff-outline = Outline
+diff-filter-symbols = Filter declarations and headings
+diff-outline-empty = No matching declarations or headings.
+diff-outline-limit = Showing results from the first { $count } entries.
+diff-outline-entry = { $line }  { $label }

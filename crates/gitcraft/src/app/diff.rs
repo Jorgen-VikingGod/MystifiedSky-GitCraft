@@ -30,6 +30,7 @@ mod links;
 mod hunk_context;
 mod go_to;
 mod minimap;
+mod outline;
 mod preview_selection;
 mod split_view;
 mod sticky;
@@ -86,6 +87,7 @@ pub struct DiffUi {
     /// The file this view is of, which a save writes to.
     pub target: Option<DiffTarget>,
     pub file_view: bool,
+    pub(super) outline: outline::Outline,
     /// File View of a Markdown file shows it rendered (Preview) instead of its text (Code).
     pub md_preview: bool,
     pub editing: bool,
@@ -953,6 +955,12 @@ impl App {
                     (next, prev)
                 }).inner;
                 ui.horizontal_wrapped(|ui| {
+                    if r.diff_ui.file_view && v.is_some_and(|v| !v.binary && !v.too_large)
+                        && ui.selectable_label(r.diff_ui.outline.open, tr!("diff-outline")).clicked()
+                    {
+                        r.diff_ui.outline.open = !r.diff_ui.outline.open;
+                        r.diff_ui.md_preview = false;
+                    }
                     if lockable {
                         let text = match (&lock, &r.side.locks) {
                             (Some(l), _) if l.ours => tr!("diff-lfs-locked-by-you").to_owned(),
@@ -1137,8 +1145,15 @@ impl App {
         }
         if r.diff_ui.file_view {
             let prefs = self.file_editor_prefs(ui.ctx(), cache);
-            let file = FileEditor { file: &target.file, base: v.new.as_deref().or(v.old.as_deref()).unwrap_or(""),
-                generation, wrap, dark, prefs: &prefs, editable: editing, changed: &[], removed: &[], old_runs: &[], jump: None, scroll: None, spacers: false };
+            let base = v.new.as_deref().or(v.old.as_deref()).unwrap_or("");
+            let revision = (generation, r.diff_ui.draft.as_ref().map(|_| r.diff_ui.edits));
+            let jump = r.diff_ui.outline.show(ui, &target.file, r.diff_ui.draft.as_deref().unwrap_or(base), revision);
+            if let Some(line) = jump {
+                r.diff_ui.go_to.reveal(line);
+                r.diff_ui.folds.reveal(line);
+            }
+            let file = FileEditor { file: &target.file, base,
+                generation, wrap, dark, prefs: &prefs, editable: editing, changed: &[], removed: &[], old_runs: &[], jump, scroll: None, spacers: false };
             file_editor(ui, &mut r.diff_ui, file);
             return;
         }

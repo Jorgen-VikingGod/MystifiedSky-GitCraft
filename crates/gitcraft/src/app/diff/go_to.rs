@@ -27,6 +27,12 @@ impl GoToLine {
         self.open = false;
     }
 
+    /// An outline result uses the same folded/virtual caret path as Go to Line.
+    pub(super) fn reveal(&mut self, line: usize) {
+        self.open = false;
+        self.cursor = Some((line, 0));
+    }
+
     /// The caret position asked for, once.
     pub fn take_cursor(&mut self) -> Option<(usize, usize)> {
         self.cursor.take()
