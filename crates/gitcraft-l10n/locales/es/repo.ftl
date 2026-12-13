@@ -476,3 +476,4 @@ repo-locate = Buscar…
 repo-unavailable = No disponible
 repo-conflicts = Conflictos
 repo-clean = Limpio
+repo-confirm-output-link = ¿Abrir este enlace del resultado del conflicto en el navegador?

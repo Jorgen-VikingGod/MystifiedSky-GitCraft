@@ -501,3 +501,4 @@ repo-undo-pick = Undo Resolution
 repo-redo-pick = Redo Resolution
 repo-next-unpicked = Next Unresolved Block
 repo-search-output = Find in Output
+repo-confirm-output-link = Open this link from conflict output in your browser?

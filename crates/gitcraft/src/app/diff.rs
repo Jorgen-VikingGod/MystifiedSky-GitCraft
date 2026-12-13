@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 mod clipboard;
 mod collapse;
+mod conflict_output;
 mod cursor_history;
 mod display_aids;
 mod editing;
@@ -368,16 +369,30 @@ fn binary_file_details(ui: &mut Ui, tab: u64, target: &DiffTarget, file: &FileVe
 }
 
 impl App {
-    pub(super) fn file_editor_shortcut(&self, ctx: &egui::Context, key: egui::Key, mods: egui::Modifiers) -> bool {
+    pub(super) fn editor_focused(&self, ctx: &egui::Context) -> bool {
         self.repo(self.active).is_some_and(|r| {
-            r.ui.diff.is_some() && (r.diff_ui.file_view || r.diff_ui.editing) && editing::shortcut(key, mods)
-                && ctx.memory(|memory| memory.has_focus(editor_id(r.diff_ui.editor)) || memory.has_focus(editor_id(r.diff_ui.editor).with("folded")))
+            if let Some(file) = &r.ui.conflict {
+                return *file == r.conflict_ui.file && r.conflict_ui.manual.as_ref().is_some_and(|m| m.has_editor_focus(ctx));
+            }
+            r.ui.diff.is_some() && (r.diff_ui.file_view || r.diff_ui.editing) && r.diff_ui.has_editor_focus(ctx)
         })
+    }
+
+    pub(super) fn file_editor_shortcut(&self, ctx: &egui::Context, key: egui::Key, mods: egui::Modifiers) -> bool {
+        editing::shortcut(key, mods) && self.editor_focused(ctx)
     }
 
     /// Show Go to Line for the open text file. A diff switches to the file view, where lines
     /// are the file's own; the editor of an edit in progress stays.
     pub(crate) fn open_go_to_line(&mut self, tab: u64) {
+        let Some(r) = self.repo_mut(tab) else { return };
+        if let Some(file) = &r.ui.conflict {
+            if *file == r.conflict_ui.file && let Some(manual) = &mut r.conflict_ui.manual {
+                manual.go_to.show();
+                return;
+            }
+            return self.toast(false, tr!("diff-open-a-text-file-to-go-to"));
+        }
         let Some(r) = self.repo(tab) else { return };
         let text_file = r.ui.diff.as_ref().is_some_and(|target| {
             r.diff_ui.key == diff_key(target, false)
@@ -409,6 +424,19 @@ impl App {
 
     pub(crate) fn open_file_find(&mut self, replace: bool) -> bool {
         let tab = self.active;
+        if let Some(r) = self.repo_mut(tab) && let Some(file) = &r.ui.conflict {
+            let cu = &mut r.conflict_ui;
+            if *file != cu.file { return false; }
+            if let Some(manual) = &mut cu.manual {
+                if replace { manual.find.show_replace(); } else { manual.find.show(); }
+                return true;
+            }
+            if !replace && cu.output_visible {
+                cu.find.show();
+                return true;
+            }
+            return false;
+        }
         let mode = self.settings.string("diffMode", "hunk");
         let Some(r) = self.repo(tab) else { return false };
         let Some(target) = &r.ui.diff else { return false };

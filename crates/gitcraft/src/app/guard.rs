@@ -45,13 +45,14 @@ pub fn discard_conflict(c: &mut ConflictUi) {
     c.find.source_changed();
     c.history = Default::default();
     c.picks.clear();
-    c.manual = None;
+    c.end_manual();
 }
 
 #[test]
 fn discard_conflict_invalidates_find_for_the_same_editor() {
-    let mut conflict = ConflictUi { manual: Some("changed".into()), revision: 5, ..Default::default() };
-    conflict.find.show();
+    let mut conflict = ConflictUi { revision: 4, ..Default::default() };
+    conflict.begin_manual("changed".into());
+    conflict.manual.as_mut().unwrap().find.show();
     discard_conflict(&mut conflict);
     assert_eq!(conflict.revision, 6);
     assert!(conflict.find.open);

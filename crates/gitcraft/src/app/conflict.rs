@@ -4,6 +4,7 @@
 use super::widgets::Tip;
 use super::App;
 use super::ctxmenu::Later;
+use super::diff::DiffUi;
 use super::icons::{self, Icon};
 use super::repo::{Loaded, RepoTab};
 use super::theme::{BAD, p};
@@ -35,7 +36,9 @@ pub struct ConflictUi {
     pub picks: HashMap<usize, Pick>,
     pub history: ResolutionHistory,
     pub find: super::diff::find::FileFind,
-    pub manual: Option<String>,
+    pub output_visible: bool,
+    /// A separate file-editor session. Its draft is saved only through the conflict guard.
+    pub manual: Option<Box<DiffUi>>,
     pub current: usize,
     pub jump: bool,
     pub ai_busy: bool,
@@ -62,6 +65,28 @@ pub struct ResolutionHistory {
 }
 
 impl ConflictUi {
+    pub(super) fn begin_manual(&mut self, text: String) {
+        let mut find = std::mem::take(&mut self.find);
+        find.source_changed();
+        // A fresh id prevents undo, folded positions or cursors leaking across Reset.
+        self.manual = Some(Box::new(DiffUi {
+            editor: super::unique_id(), editing: true, file_view: true,
+            draft: Some(text), find, ..Default::default()
+        }));
+        self.revision += 1;
+    }
+
+    pub(super) fn end_manual(&mut self) {
+        if let Some(manual) = self.manual.take() {
+            self.find = manual.find;
+        }
+        self.find.source_changed();
+    }
+
+    fn output_text(&self) -> Option<&str> {
+        self.manual.as_ref()?.draft.as_deref()
+    }
+
     fn remember(&mut self, indices: &[usize]) {
         self.history.redo.clear();
         if self.history.undo.len() >= 64 {self.history.undo.pop_front();}
@@ -298,7 +323,7 @@ impl App {
         }
         let working = info.working.clone().unwrap_or_default();
         let segments = parse_conflicts(&working, info.marker_size);
-        let output = cu.manual.clone().unwrap_or_else(|| conflict_output(&segments, &cu.picks, &working));
+        let output = cu.output_text().map(str::to_owned).unwrap_or_else(|| conflict_output(&segments, &cu.picks, &working));
         let crlf = working.contains("\r\n");
         let normalized = output.replace("\r\n", "\n");
         let text = if crlf { normalized.replace('\n', "\r\n") } else { normalized };
@@ -330,7 +355,7 @@ impl App {
             r.conflict_ui.base = None;
             r.conflict_ui.history = Default::default();
             r.conflict_ui.picks.clear();
-            r.conflict_ui.manual = None;
+            r.conflict_ui.end_manual();
             if r.ui.conflict.as_deref() == Some(file) {
                 r.ui.conflict = None;
             }
@@ -356,7 +381,7 @@ impl App {
                     r.conflict_ui.base = None;
                     r.conflict_ui.history = Default::default();
                     r.conflict_ui.picks.clear();
-                    r.conflict_ui.manual = None;
+                    r.conflict_ui.end_manual();
                     r.conflict_ui.info = None;
                 }
                 self.toast(true, text);
@@ -385,6 +410,17 @@ impl App {
         }
     }
 
+    fn confirm_output_link(&mut self, link: String) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(url) = super::markdown::web_url(&link, "") else { return };
+        self.dialog = Some(super::dialogs::Dialog::confirm_with(
+            tr!("repo-confirm-output-link"), &url, tr!("hosting-open-in-browser-2"), false,
+            move |app, _| app.open_url(&link),
+        ).width(580.0));
+    }
+
     pub(crate) fn conflict_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, file: &str, later: &mut Vec<Later>) {
         let c = p();
         let installing = self.update.installing();
@@ -406,6 +442,7 @@ impl App {
             r.conflict_ui.info = Some(Loaded::Loading);
         }
         let cu = &mut r.conflict_ui;
+        cu.output_visible = false;
         let info = match (&cu.base, &cu.info) {
             (Some(b), _) => b.clone(),
             (None, Some(Loaded::Ready(i))) => i.clone(),
@@ -435,6 +472,7 @@ impl App {
             None if ours => tr!("repo-take-current", branch = ours_label),
             None => tr!("repo-take-incoming", branch = theirs_label),
         };
+        cu.output_visible = modify_delete.is_none() && !info.binary && !chunks.is_empty();
         let unresolved_files: Vec<_> = r.view.as_ref().into_iter()
             .flat_map(|view| &view.data.status.unstaged).filter(|entry| entry.status == 'U')
             .map(|entry| entry.path.as_str()).collect();
@@ -488,7 +526,21 @@ impl App {
                         cu.current=next;
                         cu.jump=true;
                     }
-                    if widgets::small(ui,Kind::Default,tr!("repo-search-output")).clicked() {cu.find.show();}
+                }
+                if cu.output_visible {
+                    if widgets::small(ui, Kind::Default, tr!("repo-search-output")).clicked() {
+                        if let Some(manual) = &mut cu.manual {
+                            manual.find.show();
+                        } else {
+                            cu.find.show();
+                        }
+                    }
+                    if let Some(manual) = &mut cu.manual {
+                        if widgets::small(ui, Kind::Default, tr!("commands-go-to-line")).clicked() {
+                            manual.go_to.show();
+                        }
+                        ui.toggle_value(&mut manual.outline.open, tr!("diff-outline"));
+                    }
                 }
                 if let Some(next) = &next_file {
                     move_file = widgets::button(ui, Kind::Default, None, tr!("repo-next-unresolved-file"), 22.0, !saving).tip(next).clicked();
@@ -518,8 +570,14 @@ impl App {
             r.ui.conflict = next_file;
             return;
         }
-        if !ui.ctx().egui_wants_keyboard_input() && !super::dialog_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
+        if !super::dialog_open(ui.ctx()) && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if let Some(manual) = &mut cu.manual && manual.close_output_tool(ui) {
+                // The editor has reclaimed keyboard focus.
+            } else if cu.find.open {
+                cu.find.open = false;
+            } else if !ui.ctx().egui_wants_keyboard_input() {
+                close = true;
+            }
         }
         if close {
             r.ui.conflict = None;
@@ -674,10 +732,11 @@ impl App {
             }
         }
         // Output.
-        let built = conflict_output(&segments, &cu.picks, &working);
-        let output = cu.manual.clone().unwrap_or_else(|| built.clone());
-        let unresolved = if cu.manual.is_none() { chunks.iter().filter(|i| !cu.picks.get(i).is_some_and(|p| p.touched)).count() } else { parse_conflicts(&output, marker).iter().filter(|s| matches!(s, Segment::Conflict { .. })).count() };
-        let all_done = !has_conflict_markers(&output, marker);
+        // Assembling unused picks and cloning the whole draft on every keystroke is unnecessary.
+        let mut built = if cu.manual.is_none() { conflict_output(&segments, &cu.picks, &working) } else { String::new() };
+        let output = cu.output_text().unwrap_or(&built);
+        let unresolved = if cu.manual.is_none() { chunks.iter().filter(|i| !cu.picks.get(i).is_some_and(|p| p.touched)).count() } else { parse_conflicts(output, marker).iter().filter(|s| matches!(s, Segment::Conflict { .. })).count() };
+        let all_done = !has_conflict_markers(output, marker);
         let out_color = hex(&gitcraft_core::metrics::metrics().conflict_output);
         let orect = Rect::from_min_max(pos2(body.left(), output_top), body.max);
         let mut oui = ui.new_child(egui::UiBuilder::new().max_rect(orect).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -705,7 +764,8 @@ impl App {
                     if widgets::button(ui, Kind::Default, None, tr!("repo-reset"), 22.0, !saving).clicked() {
                         cu.history = Default::default();
                         cu.picks.clear();
-                        cu.manual = None;
+                        cu.end_manual();
+                        built = conflict_output(&segments, &cu.picks, &working);
                         cu.base = None;
                         cu.current = 0;
                         cu.revision += 1;
@@ -715,8 +775,7 @@ impl App {
                         if cu.base.is_none() {
                             cu.base = Some(info.clone());
                         }
-                        cu.manual = Some(built.clone());
-                        cu.revision += 1;
+                        cu.begin_manual(built.clone());
                     }
                     let ai_label = if cu.ai_busy { tr!("repo-resolving") } else { tr!("repo-auto-resolve-with-ai") };
                     if self.ai_on() && widgets::button(ui, Kind::Ai, Some(Icon::Sparkles), ai_label, 22.0, !cu.ai_busy && !installing).tip(tr!("repo-ask-the-ai-preferences-ai-to")).clicked() {
@@ -746,18 +805,20 @@ impl App {
                 }
             });
         }
-        // Read-only while its save runs, so nothing typed meanwhile is cleared by that save.
-        let saving = cu.saving || installing;
         match cu.manual.as_mut() {
-            Some(text) => {
-                egui::ScrollArea::vertical().id_salt("conflict_manual").auto_shrink([false, false]).show(&mut oui, |ui| {
-                    if ui.add(egui::TextEdit::multiline(text).interactive(!saving).code_editor().frame(egui::Frame::NONE.inner_margin(egui::Margin::same(8))).desired_width(f32::INFINITY)).changed() {
-                        cu.revision += 1;
-                    }
-                });
+            Some(manual) => {
+                let edits = manual.edits;
+                self.conflict_output_editor(&mut oui, manual, file, !saving);
+                if manual.edits != edits {
+                    cu.revision += 1;
+                }
+                if let Some(link) = manual.follow_link.take() {
+                    later.push(Box::new(move |app| app.confirm_output_link(link)));
+                }
             }
             None => {
-                let reveal=cu.find.bar(&mut oui,&output,(cu.editor,Some(cu.revision)));
+                let output = &built;
+                let reveal = cu.find.bar(&mut oui, output, (cu.editor, Some(cu.revision)));
                 let hit=cu.find.hit();
                 egui::ScrollArea::both().id_salt("conflict_output").auto_shrink([false, false]).show(&mut oui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -791,6 +852,7 @@ impl App {
     /// The AI's merge of both sides, put in the Output for review.
     pub(crate) fn ai_merged(&mut self, tab: u64, file: &str, editor: u64, revision: u64, result: Result<(String, Vec<gitcraft_core::ai::ConflictNote>), String>) {
         let installing = self.update.installing();
+        let ctx = self.ctx.clone();
         let Some(r) = self.repo_mut(tab) else { return };
         // A suggestion for another file, or for an editor of this file closed since, changes
         // nothing here.
@@ -816,8 +878,13 @@ impl App {
                 {
                     cu.base = Some(i.clone());
                 }
-                cu.manual = Some(text.replace("\r\n", "\n"));
-                cu.revision += 1;
+                let text = text.replace("\r\n", "\n");
+                if let Some(manual) = &mut cu.manual {
+                    manual.replace_output(&ctx, text);
+                    cu.revision += 1;
+                } else {
+                    cu.begin_manual(text);
+                }
                 self.toast(true, tr!("repo-ai-suggestion-is-in-the-output"));
             }
             Err(e) => self.toast(false, e),
@@ -829,6 +896,19 @@ use super::Msg;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conflict_links_show_the_destination_and_allow_cancel() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        app.confirm_output_link("file:///test".into());
+        assert!(app.dialog.is_none());
+        let link = "https://example.org/path?item=42";
+        app.confirm_output_link(link.into());
+        let prompt = app.dialog.unwrap();
+        assert!(matches!(prompt.body, crate::app::dialogs::Body::Text(text) if text == link));
+        assert!(prompt.cancel.is_some());
+    }
+
     #[test]
     fn resolution_history_groups_picks_and_skips_resolved_chunks() {
         let mut c=super::ConflictUi::default();

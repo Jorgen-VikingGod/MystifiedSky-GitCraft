@@ -521,7 +521,7 @@ impl App {
             };
             let shortcut = shortcut_key(key, physical_key, mods);
             let Some(cmd) = find(key).or_else(|| if shortcut != key { find(shortcut) } else { None }) else { continue };
-            if typing && !cmd.in_inputs {
+            if typing && !cmd.in_inputs && !(cmd.id == "repo:searchCommits" && self.editor_focused(ctx)) {
                 continue;
             }
             // A dialog keeps the repository behind it, and the tab it belongs to, as they are.

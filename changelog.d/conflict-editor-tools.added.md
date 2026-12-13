@@ -1,0 +1,1 @@
+Edit conflict output with the file editor's syntax highlighting, line numbers, folding, multi-cursor tools, outline, Find and Replace, and Go to Line. Undo can restore manual edits after applying a merge suggestion. Review the destination before opening a link from conflict output in your browser.

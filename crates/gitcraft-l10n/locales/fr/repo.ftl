@@ -503,3 +503,4 @@ repo-locate = Localiser…
 repo-unavailable = Indisponible
 repo-conflicts = Conflits
 repo-clean = Propre
+repo-confirm-output-link = Ouvrir ce lien du résultat du conflit dans le navigateur ?

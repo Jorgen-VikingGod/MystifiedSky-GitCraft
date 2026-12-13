@@ -395,3 +395,4 @@ repo-locate = 定位…
 repo-unavailable = 不可用
 repo-conflicts = 衝突
 repo-clean = 乾淨
+repo-confirm-output-link = 在瀏覽器中開啟衝突輸出中的此連結嗎？
