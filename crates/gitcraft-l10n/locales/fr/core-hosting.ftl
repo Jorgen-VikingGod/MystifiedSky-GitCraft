@@ -15,7 +15,6 @@ core-hosting-choose-an-ssh-public-key-file = Choisissez un fichier de clé publi
 
 ## avatars.rs
 
-core-hosting-gravatar-answered = Gravatar a répondu { $status }.
 core-hosting-the-picture-is-too-large = L’image est trop volumineuse.
 
 ## hosting.rs

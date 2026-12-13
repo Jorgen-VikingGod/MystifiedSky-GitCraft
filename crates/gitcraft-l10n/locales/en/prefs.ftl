@@ -290,6 +290,7 @@ prefs-show-commit-tree-in-graph = Show commit tree in graph
 prefs-compact-graph-column = Compact Graph Column
 prefs-reset-columns-to-default-layout = Reset columns to default layout
 prefs-reset-columns-to-compact-layout = Reset columns to compact layout
+prefs-avatar-lookup-help = With avatars enabled, GitHub receives commit IDs, GitLab receives author email addresses and Gravatar receives hashed addresses. Pictures are cached locally.
 prefs-display-author-initials-and-generic-remote = Display author initials and generic remote icons instead of avatars
 prefs-show-ghost-branch-tag-when-hovering = Show ghost branch/tag when hovering over or selecting a commit
 prefs-highlight-associated-rows-when-hovering-over = Highlight associated rows when hovering over a branch

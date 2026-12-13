@@ -1710,7 +1710,7 @@ impl App {
                         gp.circle_filled(pos2(x, yc), NODE / 2.0, color.gamma_multiply(fade));
                         let center = pos2(x, yc);
                         let inner = m::AVATAR_INNER_DIAMETER as f32;
-                        match super::avatars::texture(ui.ctx(), &commit.email) {
+                        match super::avatars::author_texture(ui.ctx(), &commit.email, v.data.avatar_source.as_ref(), &commit.sha) {
                             Some(picture) => super::avatars::paint(&gp, &picture, center, inner, fade),
                             None => {
                                 gp.circle_filled(center, inner / 2.0, widgets::author_color(&commit.email.trim().to_lowercase()).gamma_multiply(fade));

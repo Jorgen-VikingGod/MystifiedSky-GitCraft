@@ -6,7 +6,6 @@ core-hosting-already-exists = { $file } ya existe
 core-hosting-could-not-generate-the-ssh-key = No se pudo generar la clave SSH. { $message }
 core-hosting-the-ssh-key-was-created-start = Se creó la clave SSH. Inicia tu agente SSH para añadirla. { $error }
 core-hosting-choose-an-ssh-public-key-file = Elige un archivo de clave pública SSH (.pub).
-core-hosting-gravatar-answered = Gravatar respondió { $status }.
 core-hosting-the-picture-is-too-large = La imagen es demasiado grande.
 core-hosting-settings = Preferencias > Integraciones
 core-hosting-unlock-your-login-keychain-and-allow = Desbloquea tu llavero de inicio de sesión y permite que GitCraft acceda a él.

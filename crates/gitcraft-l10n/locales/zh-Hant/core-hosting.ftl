@@ -6,7 +6,6 @@ core-hosting-already-exists = { $file } 已存在
 core-hosting-could-not-generate-the-ssh-key = 無法產生 SSH 金鑰。{ $message }
 core-hosting-the-ssh-key-was-created-start = SSH 金鑰已建立。請啟動 SSH 代理以新增它。{ $error }
 core-hosting-choose-an-ssh-public-key-file = 請選擇 SSH 公鑰檔案（.pub）。
-core-hosting-gravatar-answered = Gravatar 傳回了 { $status }。
 core-hosting-the-picture-is-too-large = 圖片太大。
 # Where hosting accounts are connected. Use the translated Preferences window title and Integrations section name.
 core-hosting-settings = 偏好設定 > 整合

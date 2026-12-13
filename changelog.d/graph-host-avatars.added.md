@@ -1,0 +1,1 @@
+The graph looks up public GitHub and GitLab author pictures and caches them on disk. GitLab receives the commit author email for these lookups. Turn on author initials in UI Customization to skip avatar requests.

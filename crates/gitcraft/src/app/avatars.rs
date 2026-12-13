@@ -1,5 +1,6 @@
-//! Author pictures for the graph, the commit details and hosted content: fetched from Gravatar
-//! once per address, at most a few at a time, and kept as textures. An address without a
+//! Author pictures for the graph, commit details and hosted content: fetched by the public avatar service
+//! once per lookup key (including the commit for GitHub), with at most four concurrent requests.
+//! Successful lookups are kept as textures. An address without a
 //! picture is asked again after a minute (the network may have been away); until then, and
 //! when *Display author initials* is on, callers draw the initials.
 
@@ -37,11 +38,16 @@ pub fn enable(on: bool) {
 
 /// The author's picture when it has arrived; starts fetching it otherwise.
 pub fn texture(ctx: &egui::Context, email: &str) -> Option<TextureHandle> {
+    author_texture(ctx, email, None, "")
+}
+
+pub fn author_texture(ctx: &egui::Context, email: &str, source: Option<&gitcraft_core::avatars::Source>, sha: &str) -> Option<TextureHandle> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
-    let key = email.trim().to_lowercase();
-    gitcraft_core::avatars::url(&key, PX)?;
+    let email = email.trim().to_lowercase();
+    if !email.contains('@') || email.len() > 320 || email.chars().any(char::is_control) { return None; }
+    let key = source.map_or_else(|| email.clone(), |source| source.key(&email, sha));
     let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
     match map.get_mut(&key) {
         Some(State::Ready(t, used)) => {
@@ -67,10 +73,12 @@ pub fn texture(ctx: &egui::Context, email: &str) -> Option<TextureHandle> {
     map.insert(key.clone(), State::Loading);
     RUNNING.fetch_add(1, Ordering::Relaxed);
     let ctx = ctx.clone();
+    let source = source.cloned();
+    let sha = sha.to_owned();
     std::thread::spawn(move || {
-        let picture = gitcraft_core::avatars::fetch(&key, PX).ok().flatten().and_then(|bytes| decode(&bytes));
+        let picture = gitcraft_core::avatars::fetch_author(&email, PX, source.as_ref(), &sha, decode).ok().flatten();
         let state = match picture {
-            Some(image) => State::Ready(ctx.load_texture(format!("avatar:{key}"), image, TextureOptions::LINEAR), Instant::now()),
+            Some(image) => State::Ready(ctx.load_texture("avatar", image, TextureOptions::LINEAR), Instant::now()),
             None => State::Missing(Instant::now()),
         };
         cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, state);

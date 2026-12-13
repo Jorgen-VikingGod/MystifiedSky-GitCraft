@@ -577,7 +577,7 @@ fn refresh_managed_sign_in(id: &str, expired: &str) -> Result<Option<String>, St
     if !output.ok || token.is_empty() || token == expired { return Ok(None); }
     if secret_lookup(&managed_name(id))?.as_deref() != Some("gcm") { return Ok(None); }
     secret_set(&key, token)?;
-    sync_git_credentials("");
+    sync_git_credentials();
     Ok(Some(token.to_owned()))
 }
 
@@ -596,14 +596,9 @@ pub fn gh_cli_token() -> Result<String, String> {
 }
 
 /// Give Git the tokens of the connected hosting services, for HTTPS remotes.
-pub fn sync_git_credentials(gitlab_host: &str) {
-    if !gitlab_host.trim().is_empty() {
-        let mut c = config();
-        if c.gitlab_host.trim().is_empty() {
-            c.gitlab_host = gitlab_host.trim().to_string();
-            set_config(c);
-        }
-    }
+/// Read the current settings only. An old background task must never restore
+/// a host that the user has since removed.
+pub fn sync_git_credentials() {
     let c = config();
     let mut t = Vec::new();
     for id in ["github", "github-enterprise", "gitlab", "gitlab-self", "bitbucket", "bitbucket-server", "azure", "azure-server", "gitea", "forgejo", "codeberg"] {

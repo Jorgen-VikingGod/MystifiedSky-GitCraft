@@ -228,6 +228,7 @@ Recorded results:
 3. Open the menu, change the branch's upstream from a terminal, then confirm. Nothing must be deleted. Repeat with the remote unreachable: nothing must be deleted either.
 
 ### Repository, history, and diff workflows
+- In a public GitHub repository with a commit attributed to a work email, check the graph shows the matching author picture. For GitLab check an uploaded user picture and a user without an upload. The latter should show initials if Gravatar has no real picture. Restart offline to check cached pictures. Enable **Display author initials and generic remote icons instead of avatars** and verify initials replace all pictures.
 
 - In a disposable repository, start with two committed lines, `unchanged` and `old`. Replace `old` with `staged` and stage the file. Replace `staged` with `changed` and insert `inserted` at the top. Keep the original `unchanged` line between the insertion and the replacement so Git reports two edit blocks. Open File view with the minimap enabled. Check the replacement has a blue left marker and both right lanes. The insertion should have a green left marker and only the outer right lane. Start a draft and confirm the Git lanes disappear. Scroll a long file and verify the markers follow the text.
 

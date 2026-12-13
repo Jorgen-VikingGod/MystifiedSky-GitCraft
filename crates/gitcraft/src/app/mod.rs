@@ -504,10 +504,10 @@ impl App {
             app.new_tab();
         }
         if app.screenshot.is_none() {
-            let (git, gitlab) = (app.settings.string("gitPath", ""), app.settings.string("gitlabHost", ""));
+            let git = app.settings.string("gitPath", "");
             app.spawn(move || {
                 let r = gitcraft_core::git::check_version(&git);
-                gitcraft_core::hosting::sync_git_credentials(&gitlab);
+                gitcraft_core::hosting::sync_git_credentials();
                 Msg::Apply(Box::new(move |app: &mut App| {
                     if let Err(e) = r {
                         app.toast(false, e);

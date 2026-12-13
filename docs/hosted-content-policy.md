@@ -5,7 +5,8 @@ Pull request and issue descriptions, comments and reviews come from hosting serv
 - Raw HTML in Markdown is left out, not rendered.
 - Links open only `http` and `https` addresses without a user name or password, resolved against the page they came from, and only through the system browser when clicked.
 - Pictures are shown as their alternative text. GitCraft does not download images named in hosted content.
-- Author pictures come only from Gravatar (`gravatar.com`, over HTTPS), looked up by the SHA-256 hash of the commit author's address ([avatars.rs](../crates/gitcraft-core/src/avatars.rs)). Turning on **Display author initials and generic remote icons instead of avatars** in Preferences → UI Customization stops those requests.
+- The commit graph can load public author pictures over HTTPS. For GitHub.com repositories it sends the repository path and commit ID to GitHub and checks that the returned commit author matches. For GitLab.com or the configured GitLab server, it sends the author email address to that server's public avatar endpoint. GitCraft accepts uploaded GitLab user pictures on that server and skips generated placeholders.
+- GitHub no-reply addresses use the public profile picture directly. The Gravatar fallback sends a SHA-256 hash of the normalized address and asks for no default image. Without a picture, GitCraft shows initials. The app caches pictures locally for one day and missing results for 15 minutes in 1,024 replaceable slots in the application data directory. Turning on **Display author initials and generic remote icons instead of avatars** in Preferences → UI Customization skips these lookups, including the disk cache.
 - Check links from CI services open only over HTTPS.
 - Hosting, AI and update requests are made by the back end; hosted content can't start requests of its own.
 

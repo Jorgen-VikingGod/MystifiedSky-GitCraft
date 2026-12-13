@@ -138,6 +138,9 @@ pub struct RepoData {
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<String>,
     pub remotes: Vec<String>,
+    /// A sanitized hint for public author pictures. Never store a remote URL here.
+    #[serde(skip)]
+    pub avatar_source: Option<crate::avatars::Source>,
     pub head_branch: Option<String>,
     pub head_sha: String,
     pub status: WorkStatus,
@@ -947,7 +950,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
         let st = files.stash_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["stash", "list", "--format=%H%x1f%gs%x1f%P%x1f%aN%x1f%aE%x1f%at"]))));
         let wt = s.spawn(crate::read_jobs::inherit(|| run(dir, &["worktree", "list", "--porcelain", "-z"])));
         let sm = files.submodules_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["config", "--file", ".gitmodules", "--get-regexp", "path"]))));
-        let remotes = s.spawn(crate::read_jobs::inherit(|| run(dir, &["remote"])));
+        let remotes = s.spawn(crate::read_jobs::inherit(|| run(dir, &["remote", "-v"])));
         let gitdir = files.git_dir.is_none().then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["rev-parse", "--git-dir"]))));
         let failed = || GitOut::failed(tr!("core-system-a-git-read-stopped-unexpectedly"));
         // A read that was skipped has nothing to say: an empty result.
@@ -1068,7 +1071,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
         }
     }
 
-    d.remotes = remotes.stdout.lines().map(|s| s.to_string()).collect();
+    (d.remotes, d.avatar_source) = crate::avatars::remote_hint(&remotes.stdout);
     d.status = work?;
 
     let gitdir = files.git_dir.clone().unwrap_or_else(|| gitdir.stdout.trim().to_string());

@@ -393,10 +393,9 @@ impl App {
     }
 
     pub(crate) fn sign_out_all(&mut self) {
-        let gitlab = self.settings.string("gitlabHost", "");
         self.spawn(move || {
             let failed = gitcraft_core::hosting::SERVICES.iter().filter(|id| gitcraft_core::hosting::save_secret_manually(&gitcraft_core::hosting::secret_name(id), "").is_err()).count();
-            gitcraft_core::hosting::sync_git_credentials(&gitlab);
+            gitcraft_core::hosting::sync_git_credentials();
             super::Msg::Apply(Box::new(move |app: &mut App| {
                 app.hosting_changed();
                 if failed > 0 {
