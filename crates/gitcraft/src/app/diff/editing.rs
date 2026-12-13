@@ -616,10 +616,11 @@ fn replacement(
             };
             inserted.push_str(&indent);
             if line.trim_end().ends_with(['{', '[', '(']) {
-                inserted.extend(std::iter::repeat_n(' ', prefs.tab));
+                inserted.push_str(&indent_unit(prefs.tab, prefs.hard_tabs));
             }
             (chars, inserted)
         }
+        Change::Tab if prefs.hard_tabs => (chars, "\t".to_owned()),
         Change::Tab => {
             let column = line.chars().count();
             (chars, " ".repeat(prefs.tab - column % prefs.tab))
@@ -715,12 +716,18 @@ enum LinePrefix {
     Comment(&'static str),
 }
 
+/// One level of indentation: a tab, or `tab` spaces.
+fn indent_unit(tab: usize, hard_tabs: bool) -> String {
+    if hard_tabs { "\t".to_owned() } else { " ".repeat(tab) }
+}
+
 fn prefix_lines(
     text: &str,
     primary: CCursorRange,
     cursors: &Cursors,
     command: LinePrefix,
     tab: usize,
+    hard_tabs: bool,
 ) -> (String, CCursorRange, Vec<CCursorRange>) {
     let index = Index::new(text);
     let mut lines = BTreeSet::new();
@@ -754,7 +761,7 @@ fn prefix_lines(
     } else {
         false
     };
-    let padding = " ".repeat(tab);
+    let padding = indent_unit(tab, hard_tabs);
     let comment = match command {
         LinePrefix::Comment(marker) => format!("{marker} "),
         _ => String::new(),
@@ -1039,7 +1046,7 @@ pub fn input(
             _ => None,
         };
         if let Some(prefix) = prefix {
-            let (next, cursor, others) = prefix_lines(text, primary, cursors, prefix, prefs.tab);
+            let (next, cursor, others) = prefix_lines(text, primary, cursors, prefix, prefs.tab, prefs.hard_tabs);
             changed |= record_change(&mut state, text, primary, cursor, next);
             primary = cursor;
             cursors.others = others;
@@ -1139,6 +1146,7 @@ fn headless_multiple_cursors_edit_unicode_and_crlf_in_document_order() {
         font: egui::FontId::monospace(12.0),
         tab: 4,
         crlf: true,
+        hard_tabs: false,
         syntax: true,
         numbers: true,
         minimap: false,
@@ -1155,18 +1163,63 @@ fn headless_editor_indents_and_comments_without_replacing_selected_text() {
     let text = "  α()\r\n  β()\r\nγ()";
     let cursor = selection(0..text.split_once("γ").unwrap().0.chars().count());
     let cursors = Cursors::default();
-    let (indented, shifted, _) = prefix_lines(text, cursor, &cursors, LinePrefix::Indent, 2);
+    let (indented, shifted, _) = prefix_lines(text, cursor, &cursors, LinePrefix::Indent, 2, false);
     assert_eq!(indented, "    α()\r\n    β()\r\nγ()");
     let (restored, shifted, _) =
-        prefix_lines(&indented, shifted, &cursors, LinePrefix::Unindent, 2);
+        prefix_lines(&indented, shifted, &cursors, LinePrefix::Unindent, 2, false);
     assert_eq!(restored, text);
     let (commented, shifted, _) =
-        prefix_lines(text, shifted, &cursors, LinePrefix::Comment("//"), 2);
+        prefix_lines(text, shifted, &cursors, LinePrefix::Comment("//"), 2, false);
     assert_eq!(commented, "  // α()\r\n  // β()\r\nγ()");
     assert_eq!(
-        prefix_lines(&commented, shifted, &cursors, LinePrefix::Comment("//"), 2).0,
+        prefix_lines(&commented, shifted, &cursors, LinePrefix::Comment("//"), 2, false).0,
         text
     );
+}
+
+#[cfg(test)]
+#[test]
+fn headless_editorconfig_sets_the_indentation_and_new_line_endings() {
+    use gitcraft_core::editorconfig::{EditorConfig, IndentStyle};
+    use gitcraft_core::files::LineEnding;
+    let user = EditorPrefs {
+        font: egui::FontId::monospace(12.0),
+        tab: 4,
+        crlf: true,
+        hard_tabs: false,
+        syntax: true,
+        numbers: true,
+        minimap: false,
+    };
+    let tabs = user.clone().follow(&EditorConfig {
+        indent_style: Some(IndentStyle::Tab),
+        indent_size: Some(2),
+        tab_width: Some(8),
+        end_of_line: Some(LineEnding::Lf),
+        ..Default::default()
+    });
+    assert!(tabs.hard_tabs && !tabs.crlf);
+    assert_eq!(tabs.tab, 8, "a tab is as wide as tab_width");
+    let spaces = user.clone().follow(&EditorConfig {
+        indent_style: Some(IndentStyle::Space),
+        indent_size: Some(2),
+        tab_width: Some(8),
+        ..Default::default()
+    });
+    assert!(!spaces.hard_tabs && spaces.crlf, "without end_of_line the preference stays");
+    assert_eq!(spaces.tab, 2);
+    let unset = user.clone().follow(&EditorConfig::default());
+    assert_eq!((unset.tab, unset.hard_tabs, unset.crlf), (4, false, true));
+
+    let cursors = Cursors::default();
+    let at = |offset| CCursorRange::one(CCursor::new(offset));
+    assert_eq!(apply("ab", at(1), &cursors, Change::Tab, &tabs).0, "a\tb");
+    assert_eq!(apply("ab", at(1), &cursors, Change::Tab, &spaces).0, "a b", "spaces to the next indent");
+    assert_eq!(apply("\tf() {", at(6), &cursors, Change::Enter, &tabs).0, "\tf() {\n\t\t");
+    let text = "a\nb";
+    let (indented, shifted, _) = prefix_lines(text, selection(0..3), &cursors, LinePrefix::Indent, 8, true);
+    assert_eq!(indented, "\ta\n\tb");
+    assert_eq!(prefix_lines(&indented, shifted, &cursors, LinePrefix::Unindent, 8, true).0, text);
 }
 
 #[cfg(test)]

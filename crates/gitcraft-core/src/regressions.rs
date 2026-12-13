@@ -2187,7 +2187,7 @@ fn reviewed_file_format_writes_exact_bytes_and_rejects_stale_input() {
     std::fs::write(dir.join(name), before).unwrap();
     let expected = content_token(Some(before));
     let content = std::str::from_utf8(before).unwrap();
-    let format = SaveFormat { utf8_bom: true, line_ending: Some(LineEnding::Lf) };
+    let format = SaveFormat { utf8_bom: true, line_ending: Some(LineEnding::Lf), ..Default::default() };
     let preview = preview_save_format(dir, name, content, Some(&expected), format).unwrap();
     assert_eq!(preview.original_lines, "1 CRLF · 1 LF · 1 CR");
     assert_eq!(preview.output_lines, "3 LF");
@@ -2206,6 +2206,35 @@ fn reviewed_file_format_writes_exact_bytes_and_rejects_stale_input() {
     assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"\xef\xbb\xbffirst\nsecond\nthird\n");
 }
 
+#[test]
+fn saves_follow_editorconfig_and_the_trim_preference() {
+    use crate::files::{LineEnding, SaveFormat, content_token, preview_save_format, save_formatted_token};
+    let folder = fixture("gitcraft-editorconfig-save-");
+    let dir = folder.path();
+    std::fs::create_dir_all(dir.join("docs")).unwrap();
+    std::fs::write(
+        dir.join(".editorconfig"),
+        "root = true\n[*.txt]\nend_of_line = crlf\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n[docs/*.md]\ntrim_trailing_whitespace = false\n",
+    )
+    .unwrap();
+    let follow = SaveFormat { editorconfig: true, ..Default::default() };
+    let save = |name: &str, content: &str, format: SaveFormat| {
+        let path = dir.join(name);
+        let expected = std::fs::read(&path).ok().map(|bytes| content_token(Some(&bytes)));
+        let preview = preview_save_format(dir, name, content, expected.as_deref(), format).unwrap();
+        save_formatted_token(dir, name, content, expected.as_deref(), format, Some(&preview.output_token)).unwrap();
+        std::fs::read(path).unwrap()
+    };
+
+    assert_eq!(save("a.txt", "one  \ntwo\t\nthree ", follow), b"one\r\ntwo\r\nthree\r\n", "the preview and the save agree");
+    std::fs::write(dir.join("b.txt"), "old\n").unwrap();
+    let chosen = SaveFormat { line_ending: Some(LineEnding::Lf), ..follow };
+    assert_eq!(save("b.txt", "kept \nlf", chosen), b"kept\nlf\n", "line endings chosen for the save come first");
+    assert_eq!(save("docs/c.md", "hard break  \n", SaveFormat { trim_whitespace: true, ..follow }), b"hard break  \n", "EditorConfig's false beats the preference");
+    assert_eq!(save("d.rs", "x  \ny", SaveFormat { trim_whitespace: true, ..follow }), b"x\ny", "the preference where EditorConfig doesn't say");
+    assert_eq!(save("e.txt", "as typed  \nno break", SaveFormat::default()), b"as typed  \nno break", "a save that doesn't follow EditorConfig writes the text as it is");
+}
+
 #[cfg(unix)]
 #[test]
 fn reviewed_format_follows_attributes_and_rejects_a_changed_symlink_target() {
@@ -2217,7 +2246,7 @@ fn reviewed_format_follows_attributes_and_rejects_a_changed_symlink_target() {
         std::fs::write(dir.join(filename), b"same\n").unwrap();
     }
     std::os::unix::fs::symlink("first.txt", &alias).unwrap();
-    let format = SaveFormat { utf8_bom: true, line_ending: None };
+    let format = SaveFormat { utf8_bom: true, ..Default::default() };
     let review = preview_save_format(dir, "alias.txt", "same\n", None, format).unwrap();
     std::fs::remove_file(&alias).unwrap();
     std::os::unix::fs::symlink("second.txt", &alias).unwrap();

@@ -59,6 +59,8 @@ pub struct DiffCache {
     /// The hunk highlighting being worked out (dark).
     pub highlighting: Option<bool>,
     images: Option<[Option<ImageSide>; 2]>,
+    /// The file's EditorConfig, read with its versions.
+    pub editorconfig: gitcraft_core::editorconfig::EditorConfig,
 }
 
 impl DiffCache {
@@ -378,7 +380,10 @@ impl App {
             // The versions already found where a renamed file came from: the diff reuses that.
             let original = versions.original_path.as_deref().unwrap_or(&target.file);
             let lines = (!versions.too_large && !versions.binary).then(|| gitcraft_core::git::file_diff_from(dir, &target.source, &target.file, target.untracked, target.parent.as_deref(), &options, original));
-            super::Msg::Diff { tab, key, generation, versions: Box::new(versions), lines, options }
+            let displayed = dir.join(&target.file);
+            let destination = displayed.canonicalize().unwrap_or(displayed);
+            let editorconfig = Box::new(gitcraft_core::editorconfig::EditorConfig::for_path(&destination));
+            super::Msg::Diff { tab, key, generation, versions: Box::new(versions), lines, options, editorconfig }
         });
     }
 
@@ -423,8 +428,10 @@ impl App {
 
     /// A finished read: it fills the cache entry it was started for, and nothing once that entry
     /// was dropped (the file changed) or replaced by a newer read.
-    pub(crate) fn diff_loaded(&mut self, tab: u64, key: String, generation: u64, versions: FileVersions, lines: Option<Vec<DiffLine>>, options: DiffOptions) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn diff_loaded(&mut self, tab: u64, key: String, generation: u64, versions: FileVersions, lines: Option<Vec<DiffLine>>, options: DiffOptions, editorconfig: gitcraft_core::editorconfig::EditorConfig) {
         let Some(entry) = self.diffs.get_mut(&(tab, key.clone())).filter(|e| e.generation == generation) else { return };
+        entry.editorconfig = editorconfig;
         let images = (versions.old_image.is_some() || versions.new_image.is_some()).then(|| [
             versions.old_image.as_deref().and_then(|url| ImageSide::read(&key, "old", url)),
             versions.new_image.as_deref().and_then(|url| ImageSide::read(&key, "new", url)),
@@ -466,7 +473,28 @@ impl App {
 
     /// Save the editor's text to the working-folder copy. Returns whether a save was started.
     pub(crate) fn save_draft(&mut self, tab: u64, utf8: bool) -> bool {
-        self.save_draft_format(tab, gitcraft_core::files::SaveFormat { utf8_bom: utf8, line_ending: None }, None)
+        let format = self.save_format(tab, gitcraft_core::files::SaveFormat { utf8_bom: utf8, ..Default::default() });
+        self.save_draft_format(tab, format, None)
+    }
+
+    /// `format` with the whitespace and EditorConfig preferences for the open file.
+    fn save_format(&self, tab: u64, format: gitcraft_core::files::SaveFormat) -> gitcraft_core::files::SaveFormat {
+        let markdown = self.repo(tab).and_then(|r| r.diff_ui.target.as_ref()).is_some_and(|target| is_markdown(&target.file));
+        gitcraft_core::files::SaveFormat {
+            editorconfig: self.settings.flag("editorConfig", true),
+            // A Markdown line break is two spaces at the end of a line.
+            trim_whitespace: self.settings.flag("editorTrimWhitespace", false) && !markdown,
+            ..format
+        }
+    }
+
+    /// The editor preferences for a file: the user's, as its EditorConfig changes them.
+    fn file_editor_prefs(&self, ctx: &egui::Context, cache: Option<&DiffCache>) -> EditorPrefs {
+        let prefs = self.editor_prefs(ctx);
+        match cache {
+            Some(cache) if self.settings.flag("editorConfig", true) => prefs.follow(&cache.editorconfig),
+            _ => prefs,
+        }
     }
 
     fn save_draft_format(&mut self, tab: u64, format: gitcraft_core::files::SaveFormat, reviewed: Option<String>) -> bool {
@@ -520,14 +548,15 @@ impl App {
             ])),
         ];
         self.dialog = Some(Dialog::form(tr!("diff-review-file-format"), fields, tr!("diff-preview"), move |app, values| {
-            let format = SaveFormat {
+            let format = app.save_format(tab, SaveFormat {
                 utf8_bom: values.text("encoding") == "utf8",
                 line_ending: match values.text("endings").as_str() {
                     "lf" => Some(LineEnding::Lf),
                     "crlf" => Some(LineEnding::Crlf),
                     _ => None,
                 },
-            };
+                ..Default::default()
+            });
             app.spawn(move || {
                 let preview = gitcraft_core::files::preview_save_format(std::path::Path::new(&path), &file, &text, Some(&token), format);
                 super::Msg::Apply(Box::new(move |app| {
@@ -1016,7 +1045,7 @@ impl App {
             return;
         }
         if r.diff_ui.file_view {
-            let prefs = self.editor_prefs(ui.ctx());
+            let prefs = self.file_editor_prefs(ui.ctx(), cache);
             let file = FileEditor { file: &target.file, base: v.new.as_deref().or(v.old.as_deref()).unwrap_or(""),
                 generation, wrap, dark, prefs: &prefs, editable: editing, changed: &[], removed: &[], old_runs: &[], jump: None, scroll: None, spacers: false };
             file_editor(ui, &mut r.diff_ui, file);
@@ -1047,14 +1076,14 @@ impl App {
             let hl = cache.hl.as_ref().filter(|h| h.0 == dark).unwrap_or(&empty);
             let comparison_id = ui.scope_id().with(("cmp", &key));
             if editing {
-                let prefs = self.editor_prefs(ui.ctx());
+                let prefs = self.file_editor_prefs(ui.ctx(), Some(cache));
                 let file = FileEditor { file: &target.file, base: v.new.as_deref().unwrap_or(""),
                     generation, wrap, dark, prefs: &prefs, editable: true, changed: &[], removed: &[], old_runs: &[], jump: None, scroll: None, spacers: false };
                 let previous = cache.comparison.as_ref().map(|(_, cmp)| cmp);
                 return edit_comparison(ui, comparison_id, mode, v.old.as_deref().unwrap_or(""), comparison, previous, hl, cache.unicode.as_ref().map(|reports| reports[0].as_ref()), file, &mut r.diff_ui, (next, prev));
             }
             if let Some(comparison) = comparison {
-                let prefs = self.editor_prefs(ui.ctx());
+                let prefs = self.file_editor_prefs(ui.ctx(), Some(cache));
                 if r.diff_ui.find.open && v.old.is_some() && v.new.is_some() {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
@@ -1854,7 +1883,7 @@ fn headless_split_overview_paints_both_sides_and_navigates_at_high_dpi() {
     let id = egui::Id::unique("split_overview_test");
     let text: String = (0..900).map(|i| format!("Line {i} stays the same.\n")).collect();
     let cmp = textdiff::compare(&format!("Removed\n{text}"), &format!("{text}Added\n"), false);
-    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, syntax: false, numbers: true, minimap: false };
+    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, hard_tabs: false, syntax: false, numbers: true, minimap: false };
     let run = |split, events| {
         let mut out = ctx.run_ui(
             RawInput {
@@ -1906,7 +1935,7 @@ fn headless_unicode_decorations_cover_original_and_modified_comparisons() {
     let new = "café 👩🏽‍💻\nmodified payp\u{430}l\n";
     let cmp = textdiff::compare(old, new, false);
     let data = [old, new].map(|text| Arc::new(unicode_highlight::Report::scan("fixture.txt", text)));
-    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, syntax: false, numbers: true, minimap: false };
+    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, hard_tabs: false, syntax: false, numbers: true, minimap: false };
     let color = unicode_highlight::ink(p().dark);
     for split in [false, true] {
         let mut outcome = ctx.run_ui(
@@ -1940,7 +1969,7 @@ fn headless_read_only_split_selects_and_copies_each_source() {
     let old = "old first\r\ncafé 👩🏽‍💻\r\nold third\r\n";
     let new = "new first\ncafé 👩🏽‍💻\nnew third\n";
     let cmp = textdiff::compare(old, new, false);
-    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, syntax: false, numbers: true, minimap: false };
+    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, hard_tabs: false, syntax: false, numbers: true, minimap: false };
     let run = |events| {
         let mut outcome = ctx.run_ui(
             RawInput {
@@ -1986,7 +2015,7 @@ fn headless_read_only_copy_uses_the_draft_after_a_disk_view() {
     let draft: String = (0..70).map(|_| "x\n").collect();
     let cmp_disk = textdiff::compare(old, &disk, false);
     let cmp_draft = textdiff::compare(old, &draft, false);
-    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, syntax: false, numbers: true, minimap: false };
+    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, hard_tabs: false, syntax: false, numbers: true, minimap: false };
     for (n, split) in [false, true].into_iter().enumerate() {
         let id = egui::Id::unique(("draft_copy", n));
         let editor = 10 + n as u64;
@@ -2445,6 +2474,44 @@ mod tests {
         assert_eq!(visible_rows(&tops, LINE * 2.0, LINE * 3.0), 1..2);
         assert_eq!(visible_rows(&tops, 0.0, LINE * 10.0), 0..3);
         assert_eq!(visible_rows(&tops, LINE * 4.5, LINE * 10.0), 2..3);
+    }
+
+    #[test]
+    fn editor_preferences_and_saves_follow_editorconfig_unless_turned_off() {
+        use super::{App, DiffCache};
+        use crate::app::repo::DiffTarget;
+        use gitcraft_core::editorconfig::{EditorConfig, IndentStyle};
+        use gitcraft_core::files::SaveFormat;
+        use gitcraft_core::git::DiffSource;
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        let tab = 7;
+        app.ensure_repo(tab, "editorconfig-fixture");
+        let open = |app: &mut App, file: &str| {
+            app.repos.get_mut(&tab).unwrap().diff_ui.target =
+                Some(DiffTarget { source: DiffSource::Unstaged, file: file.into(), untracked: false, parent: None });
+        };
+        let cache = DiffCache {
+            editorconfig: EditorConfig { indent_style: Some(IndentStyle::Tab), tab_width: Some(8), ..Default::default() },
+            ..Default::default()
+        };
+
+        open(&mut app, "src/main.rs");
+        let format = app.save_format(tab, SaveFormat { utf8_bom: true, ..Default::default() });
+        assert!(format.utf8_bom && format.editorconfig && !format.trim_whitespace, "EditorConfig on, trimming off by default");
+        let prefs = app.file_editor_prefs(&app.ctx, Some(&cache));
+        assert!(prefs.hard_tabs);
+        assert_eq!(prefs.tab, 8);
+
+        app.settings.set("editorTrimWhitespace", true);
+        assert!(app.save_format(tab, SaveFormat::default()).trim_whitespace);
+        open(&mut app, "docs/README.md");
+        assert!(!app.save_format(tab, SaveFormat::default()).trim_whitespace, "Markdown keeps its line-break spaces");
+
+        app.settings.set("editorConfig", false);
+        assert!(!app.save_format(tab, SaveFormat::default()).editorconfig);
+        let prefs = app.file_editor_prefs(&app.ctx, Some(&cache));
+        assert!(!prefs.hard_tabs, "turned off, the file's EditorConfig is ignored");
     }
 }
 

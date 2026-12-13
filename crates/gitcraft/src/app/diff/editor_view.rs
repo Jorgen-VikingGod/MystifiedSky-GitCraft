@@ -27,9 +27,30 @@ pub struct EditorPrefs {
     pub tab: usize,
     /// New lines typed or pasted are CRLF.
     pub crlf: bool,
+    /// Tab and indentation insert a tab character instead of spaces.
+    pub hard_tabs: bool,
     pub syntax: bool,
     pub numbers: bool,
     pub minimap: bool,
+}
+
+impl EditorPrefs {
+    /// These preferences as a file's EditorConfig changes them: its indentation, and the line
+    /// endings of new lines.
+    pub(in crate::app) fn follow(mut self, config: &gitcraft_core::editorconfig::EditorConfig) -> Self {
+        use gitcraft_core::editorconfig::IndentStyle;
+        if let Some(style) = config.indent_style {
+            self.hard_tabs = style == IndentStyle::Tab;
+        }
+        let width = if self.hard_tabs { config.tab_width.or(config.indent_size) } else { config.indent_size.or(config.tab_width) };
+        if let Some(width) = width {
+            self.tab = width.clamp(1, 64);
+        }
+        if let Some(ending) = config.end_of_line {
+            self.crlf = ending == gitcraft_core::files::LineEnding::Crlf;
+        }
+        self
+    }
 }
 
 pub(super) fn editor_line_height(font: &FontId) -> f32 {
@@ -47,6 +68,7 @@ impl App {
                 .settings
                 .string("editorEol", if cfg!(windows) { "crlf" } else { "lf" })
                 == "crlf",
+            hard_tabs: false,
             syntax: self.settings.flag("editorSyntax", true),
             numbers: self.settings.flag("editorLineNumbers", true),
             minimap: self.settings.flag("editorMinimap", true),
@@ -1606,6 +1628,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: true,
+            hard_tabs: false,
             syntax: false,
             numbers: true,
             minimap: false,
@@ -1708,6 +1731,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: false,
+            hard_tabs: false,
             syntax: false,
             numbers: true,
             minimap: false,
@@ -1805,6 +1829,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: false,
+            hard_tabs: false,
             syntax: false,
             numbers: true,
             minimap: false,
@@ -1958,6 +1983,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: true,
+            hard_tabs: false,
             syntax: false,
             numbers: true,
             minimap: false,
@@ -2095,6 +2121,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: false,
+            hard_tabs: false,
             syntax: false,
             numbers: true,
             minimap: false,
@@ -2170,6 +2197,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: true,
+            hard_tabs: false,
             syntax: false,
             numbers: true,
             minimap: false,
@@ -2241,6 +2269,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: true,
+            hard_tabs: false,
             syntax: false,
             numbers: true,
             minimap: false,
@@ -2324,6 +2353,7 @@ mod editor_tests {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: true,
+            hard_tabs: false,
             syntax: true,
             numbers: true,
             minimap: false,
@@ -2391,6 +2421,7 @@ fn headless_minimap_shows_beside_the_editor_and_drags_the_text() {
             font: egui::FontId::monospace(12.0),
             tab: 4,
             crlf: false,
+            hard_tabs: false,
             syntax: true,
             numbers: true,
             minimap,
@@ -2473,6 +2504,7 @@ fn headless_split_view_has_no_minimap_even_when_its_rows_are_aligned() {
         font: egui::FontId::monospace(12.0),
         tab: 4,
         crlf: false,
+        hard_tabs: false,
         syntax: false,
         numbers: true,
         minimap: true,

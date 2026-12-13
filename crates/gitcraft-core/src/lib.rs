@@ -16,6 +16,7 @@ pub mod ai_models;
 pub mod ai;
 pub mod diagnostics;
 pub mod discard_backups;
+pub mod editorconfig;
 pub mod external;
 pub mod extras;
 pub mod files;

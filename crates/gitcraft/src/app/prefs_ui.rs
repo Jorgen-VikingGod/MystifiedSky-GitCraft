@@ -89,7 +89,7 @@ const GENERAL_SECTIONS: [PrefSection; 14] = [
     PrefSection { id: "gpg", label: msg!("prefs-commit-signing"), icon: Icon::FileSignature, tasks: msg!("prefs-sign-commits-gpg-keys-ssh-signing") },
     PrefSection { id: "ui", label: msg!("prefs-ui-customization"), icon: Icon::Paintbrush, tasks: msg!("prefs-theme-zoom-title-bar-menus-graph") },
     PrefSection { id: "notifications", label: msg!("prefs-notifications"), icon: Icon::Bell, tasks: msg!("prefs-desktop-notifications-success-toasts-notificatio") },
-    PrefSection { id: "editor", label: msg!("prefs-editor"), icon: Icon::Code, tasks: msg!("prefs-fonts-line-numbers-syntax-highlighting-whitespac") },
+    PrefSection { id: "editor", label: msg!("prefs-editor"), icon: Icon::Code, tasks: msg!("prefs-fonts-line-numbers-syntax-highlighting-editorconfig") },
     PrefSection { id: "cli", label: msg!("prefs-in-app-terminal"), icon: Icon::SquareTerminal, tasks: msg!("prefs-shell-terminal-font-line-height-cursor") },
     PrefSection { id: "tools", label: msg!("prefs-external-tools"), icon: Icon::Wrench, tasks: msg!("prefs-open-in-editor-test-external-editor") },
     PrefSection { id: "ai", label: msg!("prefs-ai"), icon: Icon::Sparkles, tasks: msg!("prefs-commit-message-generation-model-provider-github") },
@@ -214,7 +214,7 @@ pub fn token_url(id: &str, i: &Value) -> String {
 fn default_of(key: &str) -> Value {
     match key {
         "autoFetchMin" => json!(super::DEFAULT_AUTO_FETCH_MINUTES),
-        "autoPrune" | "autoUpdateSubmodules" | "rememberTabs" | "lazyLoad" | "conflictDetection" | "autoUpdate" | "ghostRefs" | "highlightRowsOnHover" | "toolbarLabels" | "menusInTitleBar" | "showAgentsView" | "autogroupWorktreeTabs" | "spellcheck" | "notifySuccess" | "monospaceOnly" | "editorLineNumbers" | "editorMinimap" | "editorSyntax" | "termDim" | "useCommitTemplate" | "sshUseAgent" | "keepGitconfigUpdated" | "worktreeWipInGraph" => json!(true),
+        "autoPrune" | "autoUpdateSubmodules" | "rememberTabs" | "lazyLoad" | "conflictDetection" | "autoUpdate" | "ghostRefs" | "highlightRowsOnHover" | "toolbarLabels" | "menusInTitleBar" | "showAgentsView" | "autogroupWorktreeTabs" | "spellcheck" | "notifySuccess" | "monospaceOnly" | "editorLineNumbers" | "editorMinimap" | "editorSyntax" | "editorConfig" | "termDim" | "useCommitTemplate" | "sshUseAgent" | "keepGitconfigUpdated" | "worktreeWipInGraph" => json!(true),
         "defaultBranch" => json!("main"),
         "initialCommits" => json!(2000),
         "pullMode" => json!("ff"),
@@ -1240,6 +1240,8 @@ impl App {
                 row(ui, tr!("prefs-font-size"), "", None, None, false, |ui| self.num(ui, pui, s("editorFontSize"), 8.0, 32.0, 90.0));
                 row(ui, tr!("prefs-tab-size"), "", None, None, false, |ui| self.num(ui, pui, s("editorTabSize"), 1.0, 16.0, 90.0));
                 row(ui, tr!("prefs-end-of-line-character"), tr!("prefs-used-for-new-lines-you-type"), None, None, false, |ui| self.select(ui, s("editorEol"), &[("lf", "LF"), ("crlf", "CRLF")]));
+                row(ui, tr!("prefs-trim-trailing-whitespace-on-save"), tr!("prefs-removes-spaces-and-tabs-at-line-ends"), None, None, false, |ui| self.toggle(ui, s("editorTrimWhitespace"), true));
+                row(ui, tr!("prefs-follow-editorconfig-files"), tr!("prefs-use-the-indentation-line-endings-and"), None, None, false, |ui| self.toggle(ui, s("editorConfig"), true));
                 row(ui, tr!("prefs-show-line-numbers"), "", None, None, false, |ui| self.toggle(ui, s("editorLineNumbers"), true));
                 row(ui, tr!("prefs-show-minimap"), "", None, None, false, |ui| self.toggle(ui, s("editorMinimap"), true));
                 row(ui, tr!("prefs-syntax-highlighting"), "", None, None, false, |ui| self.toggle(ui, s("editorSyntax"), true));

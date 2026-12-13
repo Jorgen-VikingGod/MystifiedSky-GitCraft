@@ -1,0 +1,1 @@
+The file editor follows a project's `.editorconfig` files: Tab and new indentation use tabs or the set number of spaces, new lines use the set line endings, and saving converts line endings, trims trailing whitespace and adds a final line break as the file asks. Turn it off with **Follow EditorConfig Files** in Preferences > Editor.
