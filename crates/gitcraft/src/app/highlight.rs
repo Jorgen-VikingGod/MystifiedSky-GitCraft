@@ -91,15 +91,16 @@ pub fn syntax_for(path: &str) -> Option<&'static SyntaxReference> {
 }
 
 /// A highlighter that carries its state from line to line.
-pub struct Lines {
-    inner: HighlightLines<'static>,
+pub struct Lines<'a> {
+    inner: HighlightLines<'a>,
     /// A line was too long to colour, so the state after it is unknown: the rest stays plain.
     lost: bool,
 }
 
-impl Lines {
-    pub fn new(syntax: &'static SyntaxReference, dark: bool) -> Lines {
-        Lines { inner: HighlightLines::new(syntax, if dark { &DARK } else { &LIGHT }), lost: false }
+impl<'a> Lines<'a> {
+    pub fn new(syntax: &'static SyntaxReference, dark: bool, selected: Option<&'a Theme>) -> Self {
+        let theme = selected.unwrap_or_else(|| if dark { &DARK } else { &LIGHT });
+        Lines { inner: HighlightLines::new(syntax, theme), lost: false }
     }
 
     /// Colours of one line (without its newline).
@@ -139,7 +140,8 @@ pub fn whole(path: &str, text: &str, dark: bool) -> Vec<Runs> {
     if text.lines().take(LINE_LIMIT + 1).count() > LINE_LIMIT {
         return Vec::new();
     }
-    let mut h = Lines::new(syntax, dark);
+    let selected = super::vs_themes::syntax();
+    let mut h = Lines::new(syntax, dark, selected.as_deref());
     text.lines().map(|l| h.line(l)).collect()
 }
 
@@ -446,7 +448,7 @@ mod tests {
     #[test]
     fn advancing_keeps_multiline_state() {
         let syntax = syntax_for("a.rs").expect("Rust");
-        let mut lines = Lines::new(syntax, true);
+        let mut lines = Lines::new(syntax, true, None);
         lines.advance("/* start\nstill open\n", 0, 2);
         let runs = lines.line(" still open */ let a = 1;");
         assert_eq!(runs.first().map(|(color, _)| *color), Some(super::rgb(0x6a9955)));

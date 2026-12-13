@@ -669,6 +669,7 @@ fn visible_editor_rows(
 
 #[derive(PartialEq)]
 struct LayoutKey {
+    colors: u64,
     presentation: PresentationKey,
     font: FontId,
     dark: bool,
@@ -1020,7 +1021,7 @@ fn editor(
     let syntax = syntax_runs(
         &mut d.editor_cache.syntax,
         ui.ctx(),
-        (revision, dark, prefs.syntax),
+        (revision, dark, prefs.syntax, super::super::vs_themes::revision()),
         file,
         &text,
     );
@@ -1080,6 +1081,7 @@ fn editor(
         let source = buf.as_str();
         let mut job = if mutations.get() == 0 {
             let key = LayoutKey {
+                colors: super::super::vs_themes::revision(),
                 presentation: projection.key,
                 font: font.clone(),
                 dark,

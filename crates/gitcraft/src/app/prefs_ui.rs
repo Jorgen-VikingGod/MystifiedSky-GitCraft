@@ -219,6 +219,8 @@ fn default_of(key: &str) -> Value {
         "initialCommits" => json!(2000),
         "pullMode" => json!("ff"),
         "theme" => json!("system"),
+        "vscodeTheme" => json!(""),
+        "vscodeWindow" => json!(false),
         "notificationLocation" => json!("bottom-left"),
         "language" => json!("en"),
         "dateFormat" => json!("MM/DD/YYYY"),
@@ -408,6 +410,9 @@ impl App {
                     }
                 } else {
                     self.settings.set(k, value);
+                    if k == "vscodeTheme" || k == "vscodeWindow" {
+                        self.sync_vs_theme();
+                    }
                 }
             }
             Target::Repo(path, k) => {
@@ -1130,6 +1135,23 @@ impl App {
                 let themes: Vec<(&str, &str)> = super::theme::Theme::ALL.iter().map(|t| (t.id(), t.label())).collect();
                 row(ui, tr!("prefs-theme"), "", None, None, false, |ui| self.select(ui, s("theme"), &themes));
                 theme_preview(ui, &mut pui.theme_preview);
+                if self.vs_themes.entries.is_none() {
+                    self.scan_vs_themes();
+                }
+                let entries = self.vs_themes.entries.clone();
+                let mut options = vec![("", tr!("prefs-vscode-default"))];
+                if let Some(entries) = entries.as_ref() {
+                    options.extend(entries.iter().map(|entry| (entry.id.as_str(), entry.label.as_str())));
+                }
+                let help = if self.vs_themes.missing { tr!("prefs-vscode-missing") }
+                    else if options.len() == 1 && entries.is_some() { tr!("prefs-vscode-empty") }
+                    else { tr!("prefs-vscode-help") };
+                row(ui, tr!("prefs-vscode-theme"), help, None, None, false, |ui| self.select(ui, s("vscodeTheme"), &options));
+                let enabled = !self.settings.string("vscodeTheme", "").is_empty();
+                row(ui, tr!("prefs-vscode-window"), tr!("prefs-vscode-window-help"), None, None, false, |ui| self.toggle(ui, s("vscodeWindow"), enabled));
+                if widgets::small(ui, Kind::Default, tr!("prefs-vscode-rescan")).clicked() {
+                    self.scan_vs_themes();
+                }
                 row(ui, tr!("prefs-notification-location"), "", None, None, false, |ui| self.select(ui, s("notificationLocation"), &[("top-left", tr!("prefs-top-left")), ("top-right", tr!("prefs-top-right")), ("bottom-left", tr!("prefs-bottom-left")), ("bottom-right", tr!("prefs-bottom-right"))]));
                 // Each language is named in itself, so anyone can find their own.
                 let mut languages = vec![("system", tr!("prefs-language-system"))];

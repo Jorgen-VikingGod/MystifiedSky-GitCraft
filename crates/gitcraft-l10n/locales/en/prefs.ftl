@@ -686,3 +686,12 @@ prefs-formatter = External Formatter
 prefs-formatter-help = Choose a trusted program. Format with External Tool sends the current text to its standard input and previews standard output.
 prefs-formatter-args = Formatter Arguments
 prefs-formatter-args-help = Use quotes around arguments with spaces. The formatter runs in a temporary folder without file arguments from GitCraft.
+
+prefs-vscode-theme = VS Code syntax colors
+prefs-vscode-default = Follow the GitCraft theme
+prefs-vscode-help = Choose a color theme from VS Code, VS Code Insiders or VSCodium. Match the light or dark appearance of your window for readable text.
+prefs-vscode-empty = No installed VS Code color themes were found.
+prefs-vscode-missing = This theme could not be loaded. GitCraft is using its own colors.
+prefs-vscode-window = Use VS Code window colors
+prefs-vscode-window-help = Also use the selected theme for the editor background, selection, sidebar and other window colors.
+prefs-vscode-rescan = Rescan installed themes

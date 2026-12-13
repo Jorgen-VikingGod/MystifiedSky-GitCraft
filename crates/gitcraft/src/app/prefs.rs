@@ -178,6 +178,7 @@ impl App {
         self.reset_launchpad();
         let theme = self.settings.theme();
         super::theme::choose(super::theme::Theme::from_id(&theme), &self.ctx);
+        self.sync_vs_theme();
         self.ctx.set_zoom_factor(self.settings.zoom());
         self.prefs_data.account = None;
         self.prefs_data.config.clear();

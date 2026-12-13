@@ -1,0 +1,1 @@
+Choose installed VS Code, VS Code Insiders or VSCodium themes for syntax colors in UI Customization. Optionally apply the theme to the window as well. Keep comparisons and Unicode markers visible while syntax colors reload. If an update moves the theme to another folder, select it again.

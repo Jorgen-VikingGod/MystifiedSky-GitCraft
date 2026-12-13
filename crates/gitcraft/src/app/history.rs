@@ -350,32 +350,30 @@ impl App {
         }
         let matching = super::textdiff::Matching::of(&self.diff_options());
         let dark = c.dark;
-        match &cache.comparison {
-            Some((matched, cmp)) if *matched == matching && cache.compared_edits.is_none() && cache.hl.as_ref().is_some_and(|h| h.0 == dark) => {
-                let empty = (dark, Vec::new(), Vec::new());
-                let hl = cache.hl.as_ref().filter(|h| h.0 == dark).unwrap_or(&empty);
-                let split = self.settings.string("diffMode", "hunk") == "split";
-                let wrap = self.settings.flag("wordWrap", false);
-                let prefs = self.editor_prefs(ui.ctx());
-                let source = super::diff::ComparisonSource {
-                    characters: self.settings.flag("diffCharacters",false),
-                    blame: None,
-                    texts: [v.old.as_deref().unwrap_or(""), v.new.as_deref().unwrap_or("")],
-                    unicode: cache.unicode.as_ref(),
-                    collapse: self.settings.flag("diffCollapseUnchanged", true),
-                };
-                if let Some([old, new]) = cmp.line_endings {
-                    ui.label(tr!("diff-only-the-line-endings-changed", old = old.key(), new = new.key()));
-                }
-                super::diff::compare_view(ui, ui.scope_id().with(("hist_cmp", &key)), (cache.generation, matching), None, cmp, &prefs, split, wrap, hl, source, false, false, &mut r.diff_ui.jump, None, None);
+        let comparison = cache.current_comparison(matching, None);
+        if cache.comparing.is_none() && (comparison.is_none() || cache.hl.as_ref().is_none_or(|h| h.0 != dark)) {
+            let wanted = (matching, None, dark);
+            let (old, new, file) = (v.old.clone().unwrap_or_default(), v.new.clone().unwrap_or_default(), target.file.clone());
+            let target_key = key.clone();
+            later.push(Box::new(move |app| app.compare_later(tab, target_key, file, old, new, wanted)));
+        }
+        if let Some(cmp) = comparison {
+            let empty = (dark, Vec::new(), Vec::new());
+            let hl = cache.hl.as_ref().filter(|h| h.0 == dark).unwrap_or(&empty);
+            let split = self.settings.string("diffMode", "hunk") == "split";
+            let wrap = self.settings.flag("wordWrap", false);
+            let prefs = self.editor_prefs(ui.ctx());
+            let source = super::diff::ComparisonSource {
+                characters: self.settings.flag("diffCharacters",false),
+                blame: None,
+                texts: [v.old.as_deref().unwrap_or(""), v.new.as_deref().unwrap_or("")],
+                unicode: cache.unicode.as_ref(),
+                collapse: self.settings.flag("diffCollapseUnchanged", true),
+            };
+            if let Some([old, new]) = cmp.line_endings {
+                ui.label(tr!("diff-only-the-line-endings-changed", old = old.key(), new = new.key()));
             }
-            _ => {
-                let wanted = (matching, None, dark);
-                if cache.comparing.is_none() {
-                    let (old, new, file) = (v.old.clone().unwrap_or_default(), v.new.clone().unwrap_or_default(), target.file.clone());
-                    later.push(Box::new(move |app| app.compare_later(tab, key, file, old, new, wanted)));
-                }
-            }
+            super::diff::compare_view(ui, ui.scope_id().with(("hist_cmp", &key)), (cache.generation, matching), None, cmp, &prefs, split, wrap, hl, source, false, false, &mut r.diff_ui.jump, None, None);
         }
     }
 }

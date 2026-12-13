@@ -127,7 +127,7 @@ impl Text {
 }
 
 /// Colours for dark or light, of these lines.
-pub type Colours = (bool, Vec<RangeInclusive<usize>>);
+pub type Colours = (bool, Vec<RangeInclusive<usize>>, u64);
 
 /// What the Hunk view shows besides the hunks, for one diff.
 #[derive(Default)]
@@ -146,6 +146,11 @@ pub struct HunkContext {
 }
 
 impl HunkContext {
+    pub fn current_runs(&self, dark: bool, revision: u64) -> Option<Arc<HashMap<usize, Runs>>> {
+        let (mode, _, colors) = self.coloured.as_ref()?;
+        (*mode == dark && *colors == revision).then(|| self.runs.clone())
+    }
+
     /// Start over for a new diff, and find the lines of its new version once.
     pub fn sync(&mut self, generation: u64, text: Option<&str>) {
         if self.generation != Some(generation) {
@@ -189,7 +194,8 @@ pub fn lines(text: &str, lines: &Text, gap: &Gap, range: RangeInclusive<usize>) 
 pub fn colours(file: &str, text: &str, ranges: &[RangeInclusive<usize>], dark: bool) -> HashMap<usize, Runs> {
     let mut out = HashMap::new();
     let Some(syntax) = highlight::syntax_for(file) else { return out };
-    let mut lines = highlight::Lines::new(syntax, dark);
+    let selected = super::super::vs_themes::syntax();
+    let mut lines = highlight::Lines::new(syntax, dark, selected.as_deref());
     let mut read = 0;
     let mut all = text.lines();
     for range in ranges {
@@ -208,6 +214,14 @@ pub fn colours(file: &str, text: &str, ranges: &[RangeInclusive<usize>], dark: b
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hunk_context_hides_cached_runs_on_theme_change() {
+        let context = super::HunkContext { coloured: Some((true, Vec::new(), 5)), ..Default::default() };
+        assert!(context.current_runs(true, 5).is_some());
+        assert!(context.current_runs(false, 5).is_none());
+        assert!(context.current_runs(true, 6).is_none());
+    }
+
     use super::*;
 
     #[test]

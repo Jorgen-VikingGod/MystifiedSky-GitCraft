@@ -133,7 +133,6 @@ impl<'a> PreviewSelection<'a> {
         }
         let start = text[..start].chars().count();
         let end = text[..end].chars().count();
-        let color = color.gamma_multiply(0.27);
         let mut offset = 0;
         for row in &glyphs.rows {
             let count = row.char_count_excluding_newline().0;

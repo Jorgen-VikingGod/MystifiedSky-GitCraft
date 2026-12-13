@@ -169,10 +169,12 @@ craft-ipc = { git = "https://github.com/storytold/craft-libs", rev = "08da5e1486
 
 [target.'cfg(windows)'.dependencies]
 epaint = { version = "0.37", features = ["color_fonts"] }
-windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
+windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_HiDpi"] }
 
 # gitcraft:// links, the Finder's "Open in GitCraft" service and the preferred languages.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Validate the open theme file using Darwin F_GETPATH.
+libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSPasteboard", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSLocale", "NSObject", "NSString", "NSURL", "NSEnumerator"] }

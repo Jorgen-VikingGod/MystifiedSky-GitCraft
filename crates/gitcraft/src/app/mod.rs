@@ -32,6 +32,7 @@ pub mod placement;
 mod platform;
 mod prefs;
 mod prefs_ui;
+mod vs_themes;
 mod rebase;
 pub mod repo;
 mod right;
@@ -314,6 +315,7 @@ pub struct App {
     pub(crate) synced: u64,
     pub(crate) prefs: Option<prefs_ui::PrefsUi>,
     pub(crate) prefs_data: prefs_ui::PrefsData,
+    vs_themes: vs_themes::Catalog,
     editor_samples: Vec<gitcraft_core::external::EditorSample>,
     pub(crate) terminals: gitcraft_core::terminal::Terminals,
     pub(crate) term_panels: HashMap<u64, terminal::Panel>,
@@ -464,6 +466,7 @@ impl App {
             synced: 0,
             prefs: None,
             prefs_data: Default::default(),
+            vs_themes: Default::default(),
             editor_samples: Vec::new(),
             terminals: Default::default(),
             term_panels: HashMap::new(),
@@ -498,6 +501,7 @@ impl App {
         }));
         let choice = opts.theme.unwrap_or_else(|| app.settings.theme());
         theme::choose(theme::Theme::from_id(&choice), &cc.egui_ctx);
+        app.sync_vs_theme();
         cc.egui_ctx.set_zoom_factor(app.settings.zoom());
         // The zoom keys are commands of their own, so they step through the zoom levels and are saved.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -1166,6 +1170,7 @@ impl eframe::App for App {
         // Another window changed the preferences: follow its theme and zoom here too.
         if self.settings.take_reloaded() {
             theme::choose(theme::Theme::from_id(&self.settings.theme()), &ctx);
+            self.sync_vs_theme();
             ctx.set_zoom_factor(self.settings.zoom());
         }
         self.drive_screenshot(&ctx);

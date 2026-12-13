@@ -234,13 +234,18 @@ pub fn choose(choice: Theme, ctx: &egui::Context) {
     if let Ok(mut c) = CHOICE.write() {
         *c = choice;
     }
-    install(Palette::of(choice.resolve(ctx)), ctx);
+    install(super::vs_themes::palette(Palette::of(choice.resolve(ctx))), ctx);
+}
+
+pub(super) fn refresh(ctx: &egui::Context) {
+    let choice = CHOICE.read().map(|value| *value).unwrap_or(Theme::System);
+    choose(choice, ctx);
 }
 
 /// Once per frame: when following the system, switch with it.
 pub fn follow_system(ctx: &egui::Context) {
     if FOLLOW.load(Ordering::Relaxed) {
-        let now = Palette::of(Theme::System.resolve(ctx));
+        let now = super::vs_themes::palette(Palette::of(Theme::System.resolve(ctx)));
         if now != p() {
             install(now, ctx);
         }
@@ -353,7 +358,7 @@ pub fn apply_style(ctx: &egui::Context) {
     v.window_stroke = Stroke::new(1.0, c.line);
     v.window_corner_radius = CornerRadius::same(6);
     v.menu_corner_radius = CornerRadius::same(12);
-    v.selection.bg_fill = alpha(ACCENT, 0.4);
+    v.selection.bg_fill = super::vs_themes::selection().unwrap_or_else(|| alpha(ACCENT, 0.4));
     v.selection.stroke = Stroke::new(1.0, ACCENT);
     v.text_cursor.stroke = Stroke::new(1.5, c.fg);
     v.popup_shadow = egui::Shadow { offset: [0, 12], blur: 30, spread: 0, color: Color32::from_black_alpha(102) };
