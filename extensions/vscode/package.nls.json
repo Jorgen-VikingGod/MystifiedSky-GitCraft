@@ -1,0 +1,7 @@
+{
+  "description": "Open a local repository in GitCraft, browse its changes, and compare a file with an earlier revision.",
+  "open": "Open Repository in GitCraft",
+  "changes": "Browse Repository Changes",
+  "history": "Compare File with History",
+  "executable": "Absolute path to the trusted GitCraft desktop executable. Leave empty to look in standard installation folders."
+}

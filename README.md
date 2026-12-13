@@ -104,6 +104,8 @@ GitCraft is available in English, Spanish, French, Simplified Chinese and Tradit
 
 See [Preferences and application files](docs/STORAGE.md) for storage locations, Linux XDG overrides, and migration from `~/GitCraft`.
 
+Use the [VS Code companion extension](extensions/vscode/README.md) to open your repository in GitCraft, browse changes, and compare the active file with an earlier revision.
+
 ## Community
 
 [Join the GitCraft Discord](https://discord.gg/BsUgBu65YG) to ask questions, share tips, or talk through feature ideas. For bug reports and feature requests you want tracked, use [GitHub Issues](https://github.com/MystifiedSky/GitCraft/issues).

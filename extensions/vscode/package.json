@@ -1,0 +1,51 @@
+{
+  "name": "gitcraft-desktop",
+  "displayName": "GitCraft",
+  "description": "%description%",
+  "version": "0.1.0",
+  "publisher": "ThyMystifiedSky",
+  "license": "GPL-3.0-only",
+  "repository": { "type": "git", "url": "https://github.com/ThyMystifiedSky/GitCraft.git", "directory": "extensions/vscode" },
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "extensionDependencies": ["vscode.git"],
+  "scripts": { "test": "node --test" },
+  "contributes": {
+    "commands": [
+      { "command": "gitcraft.openRepository", "category": "GitCraft", "title": "%open%" },
+      { "command": "gitcraft.showChanges", "category": "GitCraft", "title": "%changes%" },
+      { "command": "gitcraft.fileHistory", "category": "GitCraft", "title": "%history%", "icon": "$(history)" }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "gitcraft.fileHistory", "when": "resourceScheme == file && !remoteName", "group": "navigation@95" }
+      ],
+      "editor/title/context": [
+        { "command": "gitcraft.openRepository", "when": "resourceScheme == file && !remoteName", "group": "gitcraft@1" },
+        { "command": "gitcraft.fileHistory", "when": "resourceScheme == file && !remoteName", "group": "gitcraft@2" }
+      ],
+      "explorer/context": [
+        { "command": "gitcraft.openRepository", "when": "resourceScheme == file && !remoteName", "group": "gitcraft@1" },
+        { "command": "gitcraft.showChanges", "when": "resourceScheme == file && !remoteName", "group": "gitcraft@2" },
+        { "command": "gitcraft.fileHistory", "when": "resourceScheme == file && !explorerResourceIsFolder && !remoteName", "group": "gitcraft@3" }
+      ]
+    },
+    "configuration": {
+      "title": "GitCraft",
+      "properties": {
+        "gitcraft.executablePath": {
+          "type": "string",
+          "scope": "application",
+          "default": "",
+          "description": "%executable%"
+        }
+      }
+    }
+  }
+}
