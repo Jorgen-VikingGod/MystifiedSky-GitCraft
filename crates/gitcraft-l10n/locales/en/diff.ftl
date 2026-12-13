@@ -111,6 +111,13 @@ diff-split-view = Split View
 diff-diff-display-settings = Diff display settings
 diff-display = Display
 diff-word-wrap = Word Wrap
+diff-collapse-unchanged-lines = Collapse Unchanged Lines
+# A row standing for unchanged lines folded away in the Inline and Split views; clicking it shows them.
+diff-show-hidden-unchanged-lines =
+    { $count ->
+        [one] Show 1 unchanged line
+       *[other] Show { $count } unchanged lines
+    }
 diff-diff-options = Diff Options
 diff-whitespace = Whitespace
 diff-show-all-whitespace-changes = Show All Whitespace Changes

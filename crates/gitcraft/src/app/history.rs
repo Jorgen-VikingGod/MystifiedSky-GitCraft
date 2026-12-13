@@ -360,6 +360,7 @@ impl App {
                 let source = super::diff::ComparisonSource {
                     texts: [v.old.as_deref().unwrap_or(""), v.new.as_deref().unwrap_or("")],
                     unicode: cache.unicode.as_ref(),
+                    collapse: self.settings.flag("diffCollapseUnchanged", true),
                 };
                 if let Some([old, new]) = cmp.line_endings {
                     ui.label(tr!("diff-only-the-line-endings-changed", old = old.key(), new = new.key()));

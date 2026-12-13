@@ -223,6 +223,10 @@ impl Report {
         report
     }
 
+    pub(super) fn contains_mark(&self, start: usize, count: usize) -> bool {
+        self.lines.range(start..start.saturating_add(count)).next().is_some()
+    }
+
     pub(super) fn line(&self, row: usize) -> &[Mark] {
         self.lines.get(&row).map_or(&[], Vec::as_slice)
     }

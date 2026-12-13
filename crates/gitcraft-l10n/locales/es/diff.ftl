@@ -100,6 +100,12 @@ diff-split-view = Vista dividida
 diff-diff-display-settings = Opciones de visualización del diff
 diff-display = Visualización
 diff-word-wrap = Ajuste de línea
+diff-collapse-unchanged-lines = Contraer las líneas sin cambios
+diff-show-hidden-unchanged-lines =
+    { $count ->
+        [one] Mostrar 1 línea sin cambios
+       *[other] Mostrar { $count } líneas sin cambios
+    }
 diff-diff-options = Opciones del diff
 diff-whitespace = Espacios en blanco
 diff-show-all-whitespace-changes = Mostrar todos los cambios de espacios

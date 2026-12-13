@@ -1,0 +1,1 @@
+The read-only Inline and synchronized Split views fold long runs of unchanged lines into one row, keeping three lines next to each change. Click the row to show its lines, or turn folding off with **Collapse Unchanged Lines** in the diff toolbar. Searching for text inside a fold opens it.
