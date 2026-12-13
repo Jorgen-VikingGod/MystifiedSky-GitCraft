@@ -14,6 +14,7 @@ use std::{
 };
 
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
+const CODEX_CHATGPT: &str = r#"forced_login_method="chatgpt""#;
 const CLAUDE_TEXT_ARGS: &[&str] = &[
     "--restricted",
     "-p",
@@ -265,7 +266,9 @@ impl Cli {
         }
         let mut cmd = self.command(dir);
         match self.agent {
-            Agent::Codex => cmd.args(["-c", "force_login_method=\"chatgpt\"", "login", "status"]),
+            // Inspect the existing login without imposing a method on the user's CLI.
+            // subscription_login accepts only ChatGPT before we start a session.
+            Agent::Codex => cmd.args(["login", "status"]),
             Agent::Claude => cmd.args(["auth", "status"]),
             Agent::Copilot => unreachable!("Copilot checks sign-in through its server"),
         };
@@ -286,7 +289,7 @@ impl Cli {
                     .map_err(|_| tr!("core-ai-gitcraft-could-not-write-the-response"))?;
                 cmd.args([
                     "-c",
-                    "force_login_method=\"chatgpt\"",
+                    CODEX_CHATGPT,
                     "-a",
                     "never",
                     "exec",
@@ -470,7 +473,7 @@ fn codex_models(cli: &Cli, dir: &Path) -> Result<Vec<Model>, String> {
     let mut command = cli.command(dir);
     command.args([
         "-c",
-        "force_login_method=\"chatgpt\"",
+        CODEX_CHATGPT,
         "-c",
         "model_provider=\"openai\"",
         "-c",
@@ -961,6 +964,7 @@ mod tests {
             let (pairs, flags, secret): (&[[&str; 2]], &[&str], &str) = match agent {
                 Agent::Codex => (
                     &[
+                        ["-c", r#"forced_login_method="chatgpt""#],
                         ["-a", "never"],
                         ["--sandbox", "read-only"],
                         ["--disable", "shell_tool"],
@@ -1016,6 +1020,13 @@ mod tests {
             serde_json::from_str::<Value>(&reply).unwrap(),
             serde_json::json!({"ok":true})
         );
+    }
+
+    #[test]
+    #[ignore = "requires a signed-in Codex CLI; does not send a prompt"]
+    fn live_codex_models() {
+        let program = detect_program(Agent::Codex).unwrap();
+        assert!(!list_models(Agent::Codex, &program.path, "").unwrap().is_empty());
     }
 
     #[test]
