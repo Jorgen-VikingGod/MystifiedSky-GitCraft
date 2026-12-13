@@ -37,6 +37,7 @@ mod outline;
 mod inline_blame;
 mod semantic;
 mod preview_selection;
+mod recovery;
 mod split_view;
 mod sticky;
 mod stage_parts;
@@ -87,6 +88,7 @@ impl DiffCache {
 /// What the open diff shows: the view, the edit in progress, picked lines.
 #[derive(Default)]
 pub struct DiffUi {
+    pub(super) recovery: recovery::Recovery,
     pub(super) inline_blame: inline_blame::InlineBlame,
     pub(super) format_preview: Option<u64>,
     pub(super) formatting_editor: Option<u64>,
@@ -626,7 +628,7 @@ impl App {
                     let current_file = file.clone();
                     let is_current = move |app: &App| app.active == tab && app.repo(tab).is_some_and(|repo| {
                         let diff = &repo.diff_ui;
-                        diff.editing && !diff.saving && diff.editor == editor && diff.edits == edits
+                        diff.editing && diff.recovery.ready() && !diff.saving && diff.editor == editor && diff.edits == edits
                             && diff.format_preview == Some(request)
                             && diff.token.as_deref() == Some(token.as_str())
                             && repo.ui.diff.as_ref().is_some_and(|target| target.file == current_file)
@@ -675,17 +677,25 @@ impl App {
         match result {
             Ok(()) => {
                 let mut all_saved = false;
+                let mut cleaned = true;
                 if same_editor && let Some(r) = self.repo_mut(tab) {
                     if r.diff_ui.edits == edits {
-                        r.diff_ui.draft = None;
-                        r.diff_ui.editing = false;
-                        all_saved = true;
+                        cleaned = r.diff_ui.recovery.clear();
+                        if cleaned {
+                            r.diff_ui.draft = None;
+                            r.diff_ui.editing = false;
+                            all_saved = true;
+                        } else {
+                            // The file was written. Keep cleanup retryable without using the stale token.
+                            r.diff_ui.token = token;
+                        }
                     } else if token.is_some() {
                         r.diff_ui.token = token;
                     }
                 }
                 let name = file.rsplit('/').next().unwrap_or(&file).to_owned();
                 self.toast(true, tr!("diff-saved", name = name));
+                if !cleaned { self.toast(false, tr!("diff-recovery-cleanup")); }
                 self.diff_changed(tab);
                 self.load_repo(tab);
                 // Edits made while saving are still unsaved: whatever waited for the save stays put.
@@ -1028,6 +1038,7 @@ impl App {
                         }
                         if widgets::button(ui, Kind::Default, None, tr!("diff-cancel"), 22.0, true).clicked() {
                             if r.diff_ui.draft.is_none() {
+                                r.diff_ui.recovery = Default::default();
                                 r.diff_ui.editing = false;
                             } else {
                                 later.push(Box::new(move |app| {
@@ -1035,6 +1046,9 @@ impl App {
                                 }));
                             }
                         }
+                    }
+                    // Format tools can replace the draft. Wait for the recovery decision first.
+                    if r.diff_ui.editing && !self.update.installing() && r.diff_ui.recovery.ready() {
                         if !self.settings.string("formatterPath", "").is_empty()
                             && widgets::button(ui, Kind::Default, None, tr!("diff-format-buffer"), 22.0, !r.diff_ui.saving && r.diff_ui.formatting_editor != Some(r.diff_ui.editor)).clicked()
                             && let Some(source) = r.diff_ui.draft.as_ref().or_else(|| v.and_then(|v| v.new.as_ref()))
@@ -1086,6 +1100,9 @@ impl App {
                 });
                 (next, prev)
             }).inner;
+        if r.diff_ui.editing && r.diff_ui.recovery.show(ui, &self.settings, &r.path, &target.file, &mut r.diff_ui.token, &mut r.diff_ui.draft, &mut r.diff_ui.edits) {
+            return;
+        }
         // F7 and Shift+F7 (or their bindings) press the buttons.
         let (next, prev) = match r.diff_ui.change_request.take().filter(|_| !r.diff_ui.file_view) {
             Some(true) => (true, prev),

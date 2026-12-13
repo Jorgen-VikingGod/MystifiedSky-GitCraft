@@ -1,0 +1,1 @@
+GitCraft keeps a local recovery copy of unsaved file edits. Reopen the file for editing after an interruption to restore the draft or copy its text if the file changed on disk. A failed update keeps discarded drafts recoverable until GitCraft can restart. If backup cleanup fails while closing several tabs, their edits remain available.\n

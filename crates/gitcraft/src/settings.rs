@@ -146,6 +146,10 @@ impl Store {
         }
     }
 
+    pub fn recovery_dir(&self) -> Option<PathBuf> {
+        Some(self.path.as_ref()?.parent()?.join("editor-recovery"))
+    }
+
     pub fn flag(&self, key: &str, default: bool) -> bool {
         self.get(key).unwrap_or(default)
     }

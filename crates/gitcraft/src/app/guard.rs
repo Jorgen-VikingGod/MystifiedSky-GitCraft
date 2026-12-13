@@ -44,12 +44,6 @@ pub fn discard_conflict(c: &mut ConflictUi) {
     c.manual = None;
 }
 
-fn discard(r: &mut RepoTab) {
-    r.diff_ui.draft = None;
-    r.diff_ui.editing = false;
-    discard_conflict(&mut r.conflict_ui);
-}
-
 /// The tab's editors with unsaved text, and the file each one is of.
 fn unsaved(r: &RepoTab) -> Vec<(Editor, String)> {
     let mut out = Vec::new();
@@ -112,6 +106,13 @@ impl App {
         let tabs: Vec<u64> = self.repos.keys().copied().collect();
         for tab in tabs {
             let Some(r) = self.repos.get_mut(&tab) else { continue };
+            let d = &mut r.diff_ui;
+            if d.editing && d.draft.is_some() {
+                d.recovery.tick(&self.ctx, &d.token, &d.draft, d.edits);
+            } else if r.ui.diff.is_none() {
+                d.recovery = Default::default();
+                d.editing = false;
+            }
             if unsaved(r).is_empty() {
                 r.guard = None;
                 continue;
@@ -175,16 +176,25 @@ impl App {
         };
         let then: Then = Rc::new(RefCell::new(Some(then)));
         let (discard_then, save_then) = (then.clone(), then);
-        let discard_tabs: Vec<u64> = pending.iter().map(|(id, ..)| *id).collect();
         let waiting: Vec<(u64, Editor)> = pending.iter().map(|(id, e, _)| (*id, *e)).collect();
         let mut dialog = Dialog::new(title, Body::Text(text))
             .choice(tr!("app-discard"), Kind::Danger, move |app, _| {
                 if clear {
-                    for id in &discard_tabs {
-                        if let Some(r) = app.repo_mut(*id) {
-                            discard(r);
-                            r.guard = None;
+                    let drafts = pending.iter().filter(|(_, editor, _)| *editor == Editor::File).map(|(id, _, _)| *id);
+                    if !app.prepare_discard(drafts) {
+                        return;
+                    }
+                    for (id, editor, _) in &pending {
+                        let Some(r) = app.repo_mut(*id) else { continue };
+                        match editor {
+                            Editor::File => {
+                                r.diff_ui.recovery = Default::default();
+                                r.diff_ui.draft = None;
+                                r.diff_ui.editing = false;
+                            }
+                            Editor::Conflict => discard_conflict(&mut r.conflict_ui),
                         }
+                        r.guard = None;
                     }
                 } else {
                     app.discarding = true;
@@ -251,6 +261,46 @@ impl App {
         }
     }
 
+    /// A restart can fail after Discard. Keep the snapshots until the installer has
+    /// succeeded, and authorize only the editor revisions covered by the prompt.
+    pub(crate) fn shutdown_drafts(&self) -> Vec<(u64, u64, u64)> {
+        if !self.discarding {
+            return Vec::new();
+        }
+        self.repos.iter().filter(|(_, repo)| file_dirty(&repo.diff_ui))
+            .map(|(&tab, repo)| (tab, repo.diff_ui.editor, repo.diff_ui.edits)).collect()
+    }
+
+    fn prepare_discard(&mut self, tabs: impl IntoIterator<Item = u64>) -> bool {
+        for tab in tabs {
+            if let Some(repo) = self.repo_mut(tab)
+                && !repo.diff_ui.recovery.prepare_clear()
+            {
+                self.toast(false, tr!("diff-recovery-cleanup"));
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn finish_shutdown(&mut self, drafts: &[(u64, u64, u64)]) {
+        let tabs: Vec<_> = drafts.iter().filter_map(|&(tab, editor, edits)| {
+            let d = &self.repo(tab)?.diff_ui;
+            (d.editor == editor && d.edits == edits && file_dirty(d)).then_some(tab)
+        }).collect();
+        if !self.prepare_discard(tabs.iter().copied()) {
+            self.discarding = false;
+            return;
+        }
+        for tab in tabs {
+            if let Some(repo) = self.repo_mut(tab) {
+                repo.diff_ui.recovery = Default::default();
+            }
+        }
+        self.discarding = true;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// The window was asked to close: hold it while editor text is unsaved. Runs in `logic`,
     /// which also runs while the window is minimized.
     pub(crate) fn guard_close(&mut self, ctx: &egui::Context) {
@@ -269,7 +319,10 @@ impl App {
             return;
         }
         self.close_pending = false;
-        self.ask_unsaved(Vec::new(), false, Box::new(|app: &mut App| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close)));
+        self.ask_unsaved(Vec::new(), false, Box::new(|app: &mut App| {
+            let drafts = app.shutdown_drafts();
+            app.finish_shutdown(&drafts);
+        }));
         ctx.request_repaint();
     }
 }

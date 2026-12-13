@@ -148,7 +148,7 @@ impl App {
     }
 
     /// "Update Ready (Restart GitCraft)": install, then start the new version.
-    pub(crate) fn install_update(&mut self, ctx: &egui::Context) {
+    pub(crate) fn install_update(&mut self, _ctx: &egui::Context) {
         if self.update.phase != Phase::Ready || self.update.busy {
             return;
         }
@@ -169,12 +169,12 @@ impl App {
         // Discard only authorizes the final window shutdown. Keep normal unsaved-text protection
         // while the installer waits for administrator permission, so closing a tab cannot drop
         // text that the failure path would otherwise keep.
+        let drafts = self.shutdown_drafts();
         self.discarding = false;
         // Asking for administrator permission and running a DEB or RPM transaction can take a
         // while, so keep the installer away from the window thread.
         self.update.busy = true;
         self.update.phase = Phase::Installing;
-        let ctx = ctx.clone();
         self.spawn(move || {
             let installed = updates::install(&file);
             Msg::Apply(Box::new(move |app: &mut App| {
@@ -193,16 +193,14 @@ impl App {
                             app.toast_category(e, super::NoticeCategory::Updates);
                             return;
                         }
-                        app.discarding = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        app.finish_shutdown(&drafts);
                     }
                     // The Windows installer is scheduled to run once this process has closed.
                     Ok(false) => {
                         if let Some(p) = app.primary.as_mut() {
                             p.shutdown();
                         }
-                        app.discarding = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        app.finish_shutdown(&drafts);
                     }
                     Err(e) => {
                         app.discarding = false;
