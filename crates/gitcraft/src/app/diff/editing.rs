@@ -822,11 +822,110 @@ fn adjacent_line(text: &str, primary: CCursorRange, up: bool) -> Option<CCursorR
 #[derive(Clone, Copy)]
 enum Change<'a> {
     Insert(&'a str),
-    Enter,
+    Enter(&'a str),
     Tab,
     Backspace(bool),
     Delete(bool),
     Cut,
+}
+
+/// Enter only examines the prefix of the current line. A hash following a quoted
+/// value starts a comment, but one inside a string does not.
+fn opens_block(file: &str, line: &str) -> bool {
+    let ext = file.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let python = matches!(ext, "py" | "pyi" | "pyw");
+    let yaml = matches!(ext, "yaml" | "yml");
+    let ruby = ext == "rb";
+    let shell = matches!(ext, "sh" | "bash" | "zsh");
+    let mut code = line.trim();
+    let mut command_start = 0;
+    if python || yaml || ruby || shell {
+        let mut quote = None;
+        let mut escaped = false;
+        for (byte, ch) in code.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' && !((shell || yaml) && quote == Some('\'')) {
+                escaped = true;
+            } else if quote == Some(ch) {
+                quote = None;
+            } else if quote.is_none() {
+                if shell && ch == ';' {
+                    command_start = byte + 1;
+                }
+                let previous = code.as_bytes().get(byte.wrapping_sub(1)).copied();
+                let boundary = previous.is_none_or(|b| b.is_ascii_whitespace());
+                let quoted_key = boundary || matches!(previous, Some(b'[' | b'{' | b',' | b':'));
+                if matches!(ch, '\'' | '"') && (!yaml || quoted_key) {
+                    quote = Some(ch);
+                } else if ch == '#' && (boundary || (!shell && !yaml)
+                    || (shell && matches!(previous, Some(b';' | b'|' | b'&' | b'(' | b')' | b'<' | b'>')))) {
+                    code = code[..byte].trim_end();
+                    break;
+                }
+            }
+        }
+        if quote.is_some() { return false; }
+    }
+    if code.ends_with(['{', '[', '(']) {
+        return true;
+    }
+    let first = code.split_whitespace().next().unwrap_or("");
+    if python {
+        code.ends_with(':') && (matches!(first.trim_end_matches(':'), "if" | "elif" | "else" | "for" | "while" | "with" | "def" | "class" | "try" | "except" | "except*" | "finally" | "match" | "case" | "async")
+            || code.ends_with("):") || code.starts_with("if("))
+    } else if yaml {
+        // Literal and folded scalars may specify chomping and indentation in either order.
+        let header = match code.rsplit_once(':') {
+            Some((_, value)) if value.starts_with(char::is_whitespace) => value.trim_start(),
+            _ => code.strip_prefix("- ").unwrap_or(code).trim_start(),
+        };
+        code.ends_with(':') || header.strip_prefix(['|', '>']).is_some_and(|suffix| {
+            matches!(suffix.as_bytes(),
+                [] | [b'+' | b'-' | b'1'..=b'9'] |
+                [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-'])
+        })
+    } else if ruby {
+        matches!(first, "def" | "module" | "class" | "if" | "unless" | "elsif" | "else" | "begin" | "case" | "when" | "while" | "until" | "for")
+            || code.ends_with(" do") || (code.contains(" do |") && code.ends_with('|'))
+    } else if shell {
+        matches!(code[command_start..].trim_start(), "then" | "do" | "else")
+    } else {
+        false
+    }
+}
+
+#[test]
+fn enter_uses_the_language_of_the_current_line() {
+    assert!(opens_block("a.py", "    if k == '#': # comment"));
+    assert!(opens_block("a.py", "async def example():"));
+    assert!(opens_block("a.py", "    else:"));
+    assert!(!opens_block("a.py", "  # if condition:"));
+    assert!(!opens_block("a.py", "    x = 'literal:"));
+    assert!(!opens_block("a.rs", "field:"));
+    assert!(opens_block("a.rs", "fn main() {"));
+    assert!(opens_block("a.yaml", "description: |"));
+    for header in ["|-", ">-", "|+", ">+2", "|2-", "|2"] {
+        assert!(opens_block("a.yaml", &format!("description: {header} # text")));
+    }
+    assert!(!opens_block("a.yaml", "literal:|-"));
+    for header in ["|--", ">0", "|20", "|words"] {
+        assert!(!opens_block("a.yaml", &format!("description: {header}")));
+    }
+    for keyword in ["then", "do", "else"] {
+        assert!(opens_block("a.sh", keyword));
+        assert!(!opens_block("a.sh", &format!("echo {keyword}")));
+    }
+    assert!(!opens_block("a.sh", r"echo \; then"));
+    assert!(opens_block("a.rb", "items.each do |item|"));
+    assert!(opens_block("a.sh", "if true; then # comment"));
+    assert!(opens_block("a.sh", r"printf '%s' '\' && {"));
+    assert!(opens_block("a.sh", "if [ $# -gt 0 ]; then"));
+    assert!(!opens_block("a.sh", "echo x;# then"));
+    assert!(opens_block("a.yaml", "don't:"));
+    assert!(opens_block("a.yaml", "\"don't\":"));
+    assert!(opens_block("a.yaml", "key#id:"));
+    assert!(!opens_block("a.yaml", "'unfinished:"));
 }
 
 fn replacement(
@@ -841,7 +940,7 @@ fn replacement(
     let line = before.rsplit('\n').next().unwrap_or_default();
     match change {
         Change::Insert(s) => (chars, inserted_text(s, prefs.crlf).into_owned()),
-        Change::Enter => {
+        Change::Enter(file) => {
             let indent: String = line
                 .chars()
                 .take_while(|&c| c == ' ' || c == '\t')
@@ -852,7 +951,7 @@ fn replacement(
                 "\n".to_owned()
             };
             inserted.push_str(&indent);
-            if line.trim_end().ends_with(['{', '[', '(']) {
+            if opens_block(file, line) {
                 inserted.push_str(&indent_unit(prefs.tab, prefs.hard_tabs));
             }
             (chars, inserted)
@@ -1385,7 +1484,7 @@ pub fn input(
             Event::Text(s) | Event::Paste(s) => (!s.is_empty()).then_some(Change::Insert(s)),
             Event::Key {
                 key: Key::Enter, ..
-            } => Some(Change::Enter),
+            } => Some(Change::Enter(file)),
             Event::Key { key: Key::Tab, .. } => Some(Change::Tab),
             Event::Key {
                 key: Key::Backspace,
@@ -1507,7 +1606,7 @@ fn headless_editorconfig_sets_the_indentation_and_new_line_endings() {
     let at = |offset| CCursorRange::one(CCursor::new(offset));
     assert_eq!(apply("ab", at(1), &cursors, Change::Tab, &tabs).0, "a\tb");
     assert_eq!(apply("ab", at(1), &cursors, Change::Tab, &spaces).0, "a b", "spaces to the next indent");
-    assert_eq!(apply("\tf() {", at(6), &cursors, Change::Enter, &tabs).0, "\tf() {\n\t\t");
+    assert_eq!(apply("\tf() {", at(6), &cursors, Change::Enter("main.rs"), &tabs).0, "\tf() {\n\t\t");
     let text = "a\nb";
     let (indented, shifted, _) = prefix_lines(text, selection(0..3), &cursors, LinePrefix::Indent, 8, true);
     assert_eq!(indented, "\ta\n\tb");
