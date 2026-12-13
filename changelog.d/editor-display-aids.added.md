@@ -1,0 +1,1 @@
+The file editor draws indent guides, faint lines at each indentation level, which continue through blank lines inside a block. Turn them off with **Preferences > Editor > Show Indent Guides**. **Show Whitespace** marks spaces with dots and tabs with arrows, either at line starts and ends or everywhere; it is off by default.

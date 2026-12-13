@@ -23,7 +23,7 @@ Usage: gitcraft [options] [repository folders...]
 Options:
   --screenshot <file.png>   Start with default preferences, save the window as a PNG and exit
   --theme <name>            Use this theme for this run: system, dark, light, dark-hc, light-hc
-  --shot-view <view>        With --screenshot: show diff, inline, split, history, blame or palette
+  --shot-view <view>        With --screenshot: show diff, file, inline, split, history, blame or palette
   --language <code>         Show the interface in this language for this run: en, es, fr,
                             zh-Hans or zh-Hant, or pseudo to find text that isn't translated
   --new-window              Open the repository in a window of its own

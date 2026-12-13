@@ -33,6 +33,10 @@ pub struct EditorPrefs {
     pub syntax: bool,
     pub numbers: bool,
     pub minimap: bool,
+    /// Lines at each indentation level.
+    pub guides: bool,
+    /// Which spaces and tabs get a mark.
+    pub whitespace: super::display_aids::Whitespace,
 }
 
 impl EditorPrefs {
@@ -73,6 +77,8 @@ impl App {
             syntax: self.settings.flag("editorSyntax", true),
             numbers: self.settings.flag("editorLineNumbers", true),
             minimap: self.settings.flag("editorMinimap", true),
+            guides: self.settings.flag("editorIndentGuides", true),
+            whitespace: super::display_aids::Whitespace::from_setting(&self.settings.string("editorWhitespace", "none")),
         }
     }
 }
@@ -1238,6 +1244,20 @@ fn editor(
                     &mut d.editor_cache.brackets,
                 );
             }
+            if prefs.guides || prefs.whitespace != super::display_aids::Whitespace::None {
+                super::display_aids::paint(
+                    &ui.painter().with_clip_rect(out.text_clip_rect),
+                    &out.galley,
+                    out.galley_pos,
+                    visible_rows.clone(),
+                    &super::display_aids::Aids {
+                        guides: prefs.guides,
+                        whitespace: prefs.whitespace,
+                        tab: prefs.tab,
+                        color: c.line,
+                    },
+                );
+            }
             let mut toggle = None;
             let painter = ui.painter().with_clip_rect(clip);
             let visible_start = projection
@@ -1710,6 +1730,8 @@ mod editor_tests {
             syntax: false,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         let send = |draft: &mut DiffUi, events| {
             let mut output = ctx.run_ui(
@@ -1813,6 +1835,8 @@ mod editor_tests {
             syntax: false,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         let run = |draft: &mut DiffUi, jump, events| {
             let mut gutter_id = egui::Id::NULL;
@@ -1919,6 +1943,8 @@ mod editor_tests {
             syntax: false,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         ctx.data_mut(|data| data.insert_temp(id.with("split_size"), 0.29f32));
         let ready = std::cell::Cell::new(true);
@@ -2082,6 +2108,8 @@ mod editor_tests {
             syntax: false,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         let send = |draft: &mut DiffUi, events| {
             let mut output = ctx.run_ui(
@@ -2211,7 +2239,7 @@ mod editor_tests {
             crlf: false, hard_tabs: false,
             syntax: false,
             numbers: true,
-            minimap: false,
+            guides: false, whitespace: Default::default(), minimap: false,
         };
         let send = |draft: &mut DiffUi, events| {
             let mut output = ctx.run_ui(
@@ -2326,7 +2354,7 @@ mod editor_tests {
                 hard_tabs: false,
                 syntax: false,
                 numbers: true,
-                minimap: false,
+                guides: false, whitespace: Default::default(), minimap: false,
             };
             let send = |draft: &mut DiffUi, events| {
                 let mut output = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
@@ -2439,6 +2467,8 @@ mod editor_tests {
             syntax: false,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         let run = |draft: &mut DiffUi| {
             let mut output = ctx.run_ui(
@@ -2515,6 +2545,8 @@ mod editor_tests {
             syntax: false,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         let run = |draft: &mut DiffUi, events| {
             let mut result = ctx.run_ui(
@@ -2587,6 +2619,8 @@ mod editor_tests {
             syntax: false,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         let mut state = DiffUi::default();
         let mut selection = egui::Id::NULL;
@@ -2671,6 +2705,8 @@ mod editor_tests {
             syntax: true,
             numbers: true,
             minimap: false,
+            guides: false,
+            whitespace: Default::default(),
         };
         let removed = [super::folding::RemovedLine {
             before: Some(0),
@@ -2739,6 +2775,8 @@ fn headless_minimap_shows_beside_the_editor_and_drags_the_text() {
             syntax: true,
             numbers: true,
             minimap,
+            guides: false,
+            whitespace: Default::default(),
         };
         let mut output = ctx.run_ui(
             RawInput {
@@ -2822,6 +2860,8 @@ fn headless_split_view_has_no_minimap_even_when_its_rows_are_aligned() {
         syntax: false,
         numbers: true,
         minimap: true,
+        guides: false,
+        whitespace: Default::default(),
     };
     let map_id = editor_id(draft.editor).with("minimap");
     for _ in 0..3 {
@@ -2879,7 +2919,7 @@ fn headless_ctrl_click_on_a_web_address_follows_it() {
         crlf: false,
         syntax: true,
         numbers: true,
-        hard_tabs: false, minimap: false,
+        hard_tabs: false, guides: false, whitespace: Default::default(), minimap: false,
     };
     let run = |draft: &mut DiffUi, modifiers: Modifiers, events: Vec<Event>| {
         let mut output = ctx.run_ui(

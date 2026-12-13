@@ -1177,11 +1177,15 @@ impl App {
                 self.open_launchpad();
                 self.shot_wait = 60;
             }
-            "diff" | "inline" | "split" => {
+            "diff" | "file" | "inline" | "split" => {
                 if let Some((path, untracked, source)) = file {
-                    r.ui.diff = Some(repo::DiffTarget { source, file: path, untracked, parent: None });
+                    let target = repo::DiffTarget { source, file: path, untracked, parent: None };
+                    if view == "file" {
+                        r.diff_ui = diff::DiffUi { key: diff::diff_key(&target, false), target: Some(target.clone()), file_view: true, editor: unique_id(), ..Default::default() };
+                    }
+                    r.ui.diff = Some(target);
                 }
-                let mode = if view == "diff" { "hunk" } else { view };
+                let mode = if matches!(view, "diff" | "file") { "hunk" } else { view };
                 self.settings.set("diffMode", mode);
             }
             "history" | "blame" => {
