@@ -1421,15 +1421,21 @@ impl App {
             });
         }
         let busy = self.prefs_data.busy.iter().any(|job| job == "forget");
+        let tabs_only = matches!(prefs.credential_presence.as_ref(), Some(Loaded::Ready(Presence::Empty)));
         let (enabled, help) = match prefs.credential_presence.as_ref() {
             Some(Loaded::Ready(Presence::Present)) => (true, tr!("prefs-asks-the-configured-git-credential-helper")),
-            Some(Loaded::Ready(Presence::Empty)) => (false, tr!("prefs-there-are-no-saved-https-credentials")),
+            Some(Loaded::Ready(Presence::Empty)) => (true, tr!("prefs-forget-tab-sign-ins")),
             Some(Loaded::Ready(Presence::Unknown) | Loaded::Failed(_)) => (true, tr!("prefs-gitcraft-couldnt-check-your-configured-credentia")),
             _ => (false, tr!("prefs-checking-for-saved-https-credentials")),
         };
         row(ui, tr!("prefs-forget-all-usernames-and-passwords"), help, None, None, false, |ui| {
             if pbutton(ui, if busy { tr!("prefs-forgetting") } else { tr!("prefs-forget-all") }, Kind::Default, enabled && !busy) {
                 let hosts = hosts(&self.settings);
+                self.engine.jobs.forget_tab_credentials();
+                if tabs_only {
+                    self.toast(true, tr!("prefs-tab-sign-ins-cleared"));
+                    return;
+                }
                 self.prefs_task("forget", move || Ok(gitcraft_core::prefs::forget_credentials(&hosts)), |app, processed| {
                     if let Some(prefs) = app.prefs.as_mut() {
                         prefs.credential_presence = None;

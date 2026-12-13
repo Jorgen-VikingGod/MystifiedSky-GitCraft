@@ -1409,8 +1409,9 @@ impl App {
         self.busy_repos.push(path.clone());
         self.update_busy();
         let sent = action.clone();
+        let credentials = engine.jobs.tab_job(std::path::Path::new(&path));
         self.spawn(move || {
-            let result = engine.perform_for_desktop(&path, sent);
+            let result = credentials.run(|| engine.perform_for_desktop(&path, sent));
             Msg::Acted { tab, path, action: Box::new(action), quiet, dialog_token, result }
         });
     }
@@ -1788,7 +1789,10 @@ impl App {
 
     /// Open a repository tab's data store when the tab is created.
     pub(crate) fn ensure_repo(&mut self, tab: u64, path: &str) {
-        self.repos.entry(tab).or_insert_with(|| RepoTab::new(path));
+        self.repos.entry(tab).or_insert_with(|| {
+            self.engine.jobs.open_tab(std::path::Path::new(path));
+            RepoTab::new(path)
+        });
     }
 }
 

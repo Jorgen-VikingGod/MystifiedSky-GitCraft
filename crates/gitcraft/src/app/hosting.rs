@@ -2482,10 +2482,11 @@ impl App {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
         let (engine, gitlab) = (self.engine.clone(), self.gitlab());
         self.busy = Some(tr!("hosting-creating-pull-request").into());
+        let credentials = engine.jobs.tab_job(std::path::Path::new(&path));
         self.spawn(move || {
             let r = (|| {
                 if push {
-                    let out = engine.perform(&path, Action::PushBranch { branch: branch.clone() });
+                    let out = credentials.run(|| engine.perform(&path, Action::PushBranch { branch: branch.clone() }));
                     if !out.ok {
                         return Err(out.message);
                     }
