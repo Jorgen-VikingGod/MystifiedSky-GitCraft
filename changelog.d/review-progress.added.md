@@ -1,0 +1,1 @@
+Read review comments beside their patch lines and mark files as reviewed in the pull request tab. A change to the source or base resets the local count. GitCraft checks the review destination and comparison again before sending.

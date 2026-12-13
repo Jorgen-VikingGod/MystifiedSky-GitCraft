@@ -1164,6 +1164,7 @@ struct ReviewDiff {
 
 #[derive(Serialize)]
 struct ReviewComment {
+    outdated: bool,
     id: String,
     path: String,
     line: Option<u64>,
@@ -1174,10 +1175,65 @@ struct ReviewComment {
 
 #[derive(Serialize)]
 pub struct ReviewData {
+    comparison: String,
     reviewers: Vec<String>,
     reviews: Vec<(String, String, String)>,
     files: Vec<ReviewDiff>,
     comments: Vec<ReviewComment>,
+}
+
+// Keep review drafts and submissions bound to the provider, repository and both
+// ends of the comparison. Retargeting a PR need not change its source SHA.
+fn review_comparison(r: &RemoteRepo, number: u64, detail: &Value) -> String {
+    let refs = if matches!(r.service.as_str(), "gitlab" | "gitlab-self") {
+        json!([detail["target_branch"], detail["sha"], detail["diff_refs"]])
+    } else {
+        json!([detail["base"]["ref"], detail["base"]["sha"], detail["head"]["sha"]])
+    };
+    json!([r.service, r.host, r.path, number, refs]).to_string()
+}
+
+fn check_review(r: &RemoteRepo, number: u64, detail: &Value, comparison: &str) -> Result<(), String> {
+    if review_comparison(r, number, detail) != comparison {
+        return Err(tr!("core-hosting-review-comparison-changed").into());
+    }
+    Ok(())
+}
+
+fn gitlab_position_matches(position: &Value, refs: &Value, expected: &str) -> bool {
+    refs["head_sha"].as_str() == Some(expected)
+        && ["base_sha", "start_sha", "head_sha"].iter().all(|&key| {
+            refs[key].as_str().is_some_and(|sha| !sha.is_empty() && position[key].as_str() == Some(sha))
+        })
+}
+
+#[test]
+fn review_comparison_binds_destination_and_base_even_when_head_is_unchanged() {
+    let mut repo = crate::hosting::parse_remote("https://github.com/example/one", "").unwrap();
+    let detail = json!({"head":{"sha":"head"}, "base":{"ref":"main","sha":"base"}});
+    let key = review_comparison(&repo, 17, &detail);
+    assert!(check_review(&repo, 17, &detail, &key).is_ok());
+    let mut changed = detail.clone();
+    changed["base"]["ref"] = json!("release");
+    assert!(check_review(&repo, 17, &changed, &key).is_err());
+    changed["base"]["ref"] = json!("main");
+    changed["base"]["sha"] = json!("new");
+    assert!(check_review(&repo, 17, &changed, &key).is_err());
+    repo.path = "example/two".into();
+    assert!(check_review(&repo, 17, &detail, &key).is_err());
+}
+
+#[test]
+fn review_gitlab_positions_require_all_three_matching_refs() {
+    let refs = json!({"head_sha":"h","base_sha":"b","start_sha":"s"});
+    assert!(gitlab_position_matches(&refs, &refs, "h"));
+    for key in ["head_sha", "base_sha", "start_sha"] {
+        let mut position = refs.clone();
+        position[key] = Value::Null;
+        assert!(!gitlab_position_matches(&position, &refs, "h"));
+        position[key] = json!("other");
+        assert!(!gitlab_position_matches(&position, &refs, "h"));
+    }
 }
 
 fn github_review_url(r: &RemoteRepo, number: u64) -> Result<String, String> {
@@ -1205,10 +1261,11 @@ pub fn review_data(r: &RemoteRepo, number: u64, expected: &str) -> Result<Review
         .filter(|row| row.patch.len() <= 256 * 1024)
         .collect();
     let comments = list(&rget(r, &format!("{url}/comments?per_page=100"))?).into_iter()
-        .map(|row| ReviewComment { id: s(&row["id"]), path: s(&row["path"]), line: row["line"].as_u64(),
+        .map(|row| ReviewComment { outdated: row["line"].is_null(), id: s(&row["id"]), path: s(&row["path"]), line: row["line"].as_u64(),
             side: s(&row["side"]), author: s(&row["user"]["login"]), body: s(&row["body"]) }).collect();
-    ensure_merge_source(Some(expected), &rget(r, &url)?["head"]["sha"])?;
-    Ok(ReviewData { reviewers, reviews, files, comments })
+    let comparison = review_comparison(r, number, &detail);
+    check_review(r, number, &rget(r, &url)?, &comparison)?;
+    Ok(ReviewData { comparison, reviewers, reviews, files, comments })
 }
 
 #[derive(Deserialize)]
@@ -1220,12 +1277,13 @@ pub enum ReviewAction {
     Inline { path: String, line: u64, side: String, body: String, old_line: Option<u64> },
 }
 
-pub fn submit_review(r: &RemoteRepo, number: u64, expected: &str, action: ReviewAction) -> Result<(), String> {
+pub fn submit_review(r: &RemoteRepo, number: u64, expected: &str, comparison: &str, action: ReviewAction) -> Result<(), String> {
     if matches!(r.service.as_str(), "gitlab" | "gitlab-self") {
-        return submit_gitlab_review(r, number, expected, action);
+        return submit_gitlab_review(r, number, expected, comparison, action);
     }
     let url = github_review_url(r, number)?;
     let detail = rget(r, &url)?;
+    check_review(r, number, &detail, comparison)?;
     ensure_merge_source(Some(expected), &detail["head"]["sha"])?;
     if detail["state"] != "open" { return Err(tr!("core-hosting-the-pull-request-must-be-open").into()); }
     let body_ok = |body: &str| body.len() <= 64 * 1024 && !body.contains('\0');
@@ -1247,7 +1305,8 @@ fn gitlab_review_url(r: &RemoteRepo, number: u64) -> String {
 
 fn gitlab_review_data(r: &RemoteRepo, number: u64, expected: &str) -> Result<ReviewData, String> {
     let url = gitlab_review_url(r, number);
-    ensure_merge_source(Some(expected), &rget(r, &url)?["sha"])?;
+    let detail = rget(r, &url)?;
+    ensure_merge_source(Some(expected), &detail["sha"])?;
     let assigned = list(&rget(r, &format!("{url}/reviewers"))?);
     let reviewers = assigned.iter().filter(|row| matches!(row["state"].as_str(), Some("unreviewed" | "review_started" | "unapproved") | None))
         .map(|row| s(&row["user"]["username"])).collect();
@@ -1263,12 +1322,14 @@ fn gitlab_review_data(r: &RemoteRepo, number: u64, expected: &str) -> Result<Rev
             let position = &note["position"];
             let right = position["new_line"].as_u64();
             ReviewComment {
+                outdated: !gitlab_position_matches(position, &detail["diff_refs"], expected),
                 id: s(&note["id"]), path: s(&position["new_path"]), line: right.or(position["old_line"].as_u64()),
                 side: if right.is_some() { "RIGHT".into() } else { "LEFT".into() }, author: s(&note["author"]["username"]), body: s(&note["body"]),
             }
         }).collect();
-    ensure_merge_source(Some(expected), &rget(r, &url)?["sha"])?;
-    Ok(ReviewData { reviewers, reviews, files, comments })
+    let comparison = review_comparison(r, number, &detail);
+    check_review(r, number, &rget(r, &url)?, &comparison)?;
+    Ok(ReviewData { comparison, reviewers, reviews, files, comments })
 }
 
 fn gitlab_review_mutation(r: &RemoteRepo, operation: &str, query: &str, variables: Value) -> Result<(), String> {
@@ -1282,9 +1343,10 @@ fn gitlab_review_mutation(r: &RemoteRepo, operation: &str, query: &str, variable
     if value["mergeRequest"]["id"].is_string() { Ok(()) } else { Err(tr!("core-hosting-gitlab-did-not-confirm-the-review").into()) }
 }
 
-fn submit_gitlab_review(r: &RemoteRepo, number: u64, expected: &str, action: ReviewAction) -> Result<(), String> {
+fn submit_gitlab_review(r: &RemoteRepo, number: u64, expected: &str, comparison: &str, action: ReviewAction) -> Result<(), String> {
     let url = gitlab_review_url(r, number);
     let detail = rget(r, &url)?;
+    check_review(r, number, &detail, comparison)?;
     ensure_merge_source(Some(expected), &detail["sha"])?;
     if detail["state"] != "opened" { return Err(tr!("core-hosting-the-merge-request-must-be-open").into()); }
     let body_ok = |body: &str| body.len() <= 64 * 1024 && !body.contains('\0');

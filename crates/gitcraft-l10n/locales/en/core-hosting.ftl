@@ -126,6 +126,7 @@ core-hosting-the-merge-request-must-be-open = The merge request must be open to 
 core-hosting-the-review-decision-was-saved-the = The review decision was saved. The summary comment could not be posted: { $error }
 core-hosting-gitlab-did-not-return-an-available = GitLab did not return an available diff version.
 core-hosting-the-file-is-no-longer-in = The file is no longer in the diff.
+core-hosting-review-comparison-changed = The repository or pull request comparison changed. Refresh the review before submitting.
 core-hosting-the-pull-request-source-changed-after = The pull request source changed after review. Refresh it before merging.
 core-hosting-the-hosting-service-has-not-confirmed = The hosting service has not confirmed that this pull request merged.
 core-hosting-the-merged-source-is-different-from = The merged source is different from the reviewed commit. Review the branch before deleting it.

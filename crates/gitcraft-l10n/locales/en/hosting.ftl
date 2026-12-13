@@ -268,3 +268,10 @@ hosting-connect-an-integration = Connect an integration
 hosting-select-an-integration = Select an integration
 hosting-is-in-draft = { $repository }#{ $number } is in draft
 hosting-no-pull-requests = No Pull Requests
+
+hosting-reviewed-file = Mark as reviewed
+hosting-reviewed-count =
+    { $total ->
+        [one] Reviewed { $reviewed } of { $total } loaded file in this tab
+       *[other] Reviewed { $reviewed } of { $total } loaded files in this tab
+    }
