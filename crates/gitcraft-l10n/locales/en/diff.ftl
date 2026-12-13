@@ -111,6 +111,9 @@ diff-split-view = Split View
 diff-diff-display-settings = Diff display settings
 diff-display = Display
 diff-word-wrap = Word Wrap
+# Beside the first line of a block of lines that moved. $line is its line number at the other place; clicking goes there.
+diff-moved-to-line = Moved to line { $line }
+diff-moved-from-line = Moved from line { $line }
 diff-collapse-unchanged-lines = Collapse Unchanged Lines
 # A row standing for unchanged lines folded away in the Inline and Split views; clicking it shows them.
 diff-show-hidden-unchanged-lines =

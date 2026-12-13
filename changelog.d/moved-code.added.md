@@ -1,0 +1,1 @@
+Diffs mark code that was moved rather than changed. A block of lines removed in one place and added unchanged in another is tinted on both sides instead of red and green. Its first line has a label, such as **Moved to line 101**, that you can click to go to the block's other place. This works in the Hunk, Inline and Split views.

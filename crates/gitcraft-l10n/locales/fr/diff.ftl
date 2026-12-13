@@ -111,6 +111,8 @@ diff-split-view = Vue côte à côte
 diff-diff-display-settings = Réglages d’affichage du diff
 diff-display = Affichage
 diff-word-wrap = Retour à la ligne
+diff-moved-to-line = Déplacé à la ligne { $line }
+diff-moved-from-line = Déplacé depuis la ligne { $line }
 diff-collapse-unchanged-lines = Réduire les lignes inchangées
 diff-show-hidden-unchanged-lines =
     { $count ->

@@ -100,6 +100,8 @@ diff-split-view = Vista dividida
 diff-diff-display-settings = Opciones de visualización del diff
 diff-display = Visualización
 diff-word-wrap = Ajuste de línea
+diff-moved-to-line = Movido a la línea { $line }
+diff-moved-from-line = Movido desde la línea { $line }
 diff-collapse-unchanged-lines = Contraer las líneas sin cambios
 diff-show-hidden-unchanged-lines =
     { $count ->

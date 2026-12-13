@@ -1341,7 +1341,19 @@ impl App {
         let scroll_key = id.with("hunk_scroll_position");
         let cur = ui.data_mut(|data| data.get_temp::<f32>(scroll_key)).unwrap_or(0.0);
         let mut scroll = egui::ScrollArea::both().id_salt("hunk_scroll").auto_shrink([false, false]).content_margin(0);
-        if next {
+        // Lines that moved, worked out once for each diff.
+        let moves_key = id.with(("moved_lines", options));
+        let moves = ui.data_mut(|data| data.get_temp::<(u64, Arc<textdiff::Moves>)>(moves_key)).filter(|(old, _)| *old == generation).map(|(_, moves)| moves).unwrap_or_else(|| {
+            let moves = Arc::new(textdiff::moved_diff_lines(lines));
+            ui.data_mut(|data| data.insert_temp(moves_key, (generation, moves.clone())));
+            moves
+        });
+        // A moved block's label was clicked last frame: where its other place is.
+        let moved_jump_key = id.with("moved_jump");
+        let mut go_to = None;
+        if let Some(y) = ui.data_mut(|data| data.remove_temp::<f32>(moved_jump_key)) {
+            scroll = scroll.vertical_scroll_offset(y);
+        } else if next {
             if let Some(t) = tops.iter().find(|t| **t > cur + 4.0) {
                 scroll = scroll.vertical_scroll_offset(*t);
             }
@@ -1401,7 +1413,14 @@ impl App {
                         let row = Rect::from_min_size(origin + vec2(0.0, body_top + y), vec2(width, row_top(li + 1) - y));
                         let change = matches!(l.kind, DiffLineKind::Added | DiffLineKind::Removed);
                         let on = original(li).is_some_and(|o| mine.contains(&o));
+                        // Lines that moved show as moved on both sides rather than as removed and added.
+                        let moved = match l.kind {
+                            DiffLineKind::Removed => l.old_no.and_then(|n| moves.of_old(n - 1)),
+                            DiffLineKind::Added => l.new_no.and_then(|n| moves.of_new(n - 1)),
+                            _ => None,
+                        };
                         let bg = match l.kind {
+                            _ if moved.is_some() => c.link.gamma_multiply(0.18),
                             DiffLineKind::Added => GOOD.gamma_multiply(0.2),
                             DiffLineKind::Removed => BAD.gamma_multiply(0.2),
                             _ => Color32::TRANSPARENT,
@@ -1437,10 +1456,42 @@ impl App {
                         let mut job = highlight::job(&l.text, runs, base, font.clone(), &marks);
                         layout_hunk_line(&mut job, wrap_width, compose_emoji);
                         let g = ui.painter().layout_job(job);
+                        let text_right = row.left() + GUTTER * 2.0 + 24.0 + g.size().x;
                         let text_top = if wrap { row.top() } else { row.center().y - g.size().y / 2.0 };
                         painter.with_clip_rect(row.intersect(ui.clip_rect())).galley(
                             pos2(row.left() + GUTTER * 2.0 + 20.0, text_top), g, c.fg,
                         );
+                        // The first line of a moved block says where the block went or came from.
+                        let old = l.kind == DiffLineKind::Removed;
+                        if let Some(moved) = moved
+                            && (if old { l.old_no } else { l.new_no }) == Some(if old { moved.old } else { moved.new } + 1)
+                        {
+                            let (label, line) = if old {
+                                (tr!("diff-moved-to-line", line = moved.new + 1), (false, moved.new + 1))
+                            } else {
+                                (tr!("diff-moved-from-line", line = moved.old + 1), (true, moved.old + 1))
+                            };
+                            let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.5), c.link);
+                            let right = row.right().min(ui.clip_rect().right()) - 6.0;
+                            let pill = Rect::from_min_size(pos2(right - galley.size().x - 10.0, row.top() + (LINE - galley.size().y - 4.0) / 2.0), galley.size() + vec2(10.0, 4.0));
+                            if pill.left() < text_right {
+                                let marker = Rect::from_min_size(row.min, vec2(GUTTER * 2.0, LINE));
+                                let marker = marker.translate(vec2(if old { GUTTER } else { 0.0 }, 0.0));
+                                let marker = Rect::from_min_size(marker.min, vec2(GUTTER, LINE));
+                                let response = ui.interact(marker, ui.scope_id().with(("moved", hi, li)), Sense::click()).on_hover_text(label);
+                                super::ctxmenu::attach(&response, later, || hunk_menu(tab, target, actions, options, &expected, hi, &hunks[hi], &mine, original(li)));
+                                icons::paint(ui, Rect::from_center_size(marker.center(), Vec2::splat(14.0)), if line.1 < (if old { moved.old } else { moved.new }) + 1 { Icon::ArrowUp } else { Icon::ArrowDown }, 14.0, c.link);
+                                if response.clicked() { go_to = Some(line); }
+                                continue;
+                            }
+                            let response = ui.interact(pill, ui.scope_id().with(("moved", hi, li)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            super::ctxmenu::attach(&response, later, || hunk_menu(tab, target, actions, options, &expected, hi, &hunks[hi], &mine, original(li)));
+                            painter.rect_filled(pill, CornerRadius::same(4), if response.hovered() { c.panel2 } else { c.panel });
+                            painter.galley(pill.min + vec2(5.0, 2.0), galley, c.link);
+                            if response.clicked() {
+                                go_to = Some(line);
+                            }
+                        }
                     }
                     // Header (drawn after the lines so it covers them). Its menu is the hunk's; the
                     // buttons added after it take their own clicks.
@@ -1505,6 +1556,18 @@ impl App {
             None => {}
         }
         ui.data_mut(|data| data.insert_temp(scroll_key, output.state.clamped_offset().y));
+        // Scroll to the moved block's other place, a few lines down from the top.
+        if let Some((original, number)) = go_to {
+            let place = hunks.iter().enumerate().find_map(|(hi, hunk)| {
+                hunk.lines.iter().position(|line| if original { line.old_no == Some(number) && line.kind == DiffLineKind::Removed } else { line.new_no == Some(number) && line.kind == DiffLineKind::Added }).map(|li| (hi, li))
+            });
+            if let Some((hi, li)) = place {
+                let li = li + offsets[hi];
+                let row = measurement.as_ref().map_or(li as f32 * LINE, |tops| tops[hi][li]);
+                ui.data_mut(|data| data.insert_temp(moved_jump_key, (tops[hi] + row - LINE * 3.0).max(0.0)));
+                ui.ctx().request_repaint();
+            }
+        }
         // Line picking: a click picks or drops a line, Shift+click a range from the last one.
         if let Some((hi, li, shift)) = pick {
             let h: &Hunk = &hunks[hi];
@@ -1860,6 +1923,57 @@ fn partial_patch_uses_the_side_whose_lines_did_not_move() {
 
 #[cfg(test)]
 #[test]
+fn headless_moved_jump_respects_expanded_hunk_context() {
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let moved = "fn this_function_has_moved() {}";
+    let between: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+    let old_text = format!("{moved}\n{between}end\n");
+    let new_text = format!("{between}{moved}\nend\n");
+    let line = |kind, old_no, new_no, text: &str| DiffLine { kind, old_no, new_no, text: text.into() };
+    let lines = vec![
+        line(DiffLineKind::Hunk, None, None, "@@ -1,2 +1 @@"),
+        line(DiffLineKind::Removed, Some(1), None, moved),
+        line(DiffLineKind::Context, Some(2), Some(1), "line 1"),
+        line(DiffLineKind::Hunk, None, None, "@@ -41,2 +40,3 @@"),
+        line(DiffLineKind::Context, Some(41), Some(40), "line 40"),
+        line(DiffLineKind::Added, None, Some(41), moved),
+        line(DiffLineKind::Context, Some(42), Some(42), "end"),
+    ];
+    let target = DiffTarget { source: DiffSource::Unstaged, file: "notes.txt".into(), untracked: false, parent: None };
+    let mut repo = RepoTab::new("/fixture");
+    repo.diff_ui.key = diff_key(&target, false);
+    let render = |repo: &mut RepoTab, events: Vec<Event>| {
+        let mut later = Vec::new();
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 200.0))), events, ..Default::default() }, |ui| {
+            app.hunk_view(ui, 1, repo, &target, 7, &lines, DiffOptions::default(), Some(&old_text), Some(&new_text), None, true, false, false, false, &mut later);
+        });
+        output.textures_delta.clear();
+        assert!(later.is_empty(), "plain text needs no colouring");
+        output.shapes.into_iter().filter_map(|shape| match shape.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let find = |texts: &[(String, egui::Pos2)], wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, at)| *at);
+    let click = |at| vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }];
+
+    render(&mut repo, vec![]);
+    repo.diff_ui.hunk_context.above.insert(1, 20);
+    let texts = render(&mut repo, vec![]);
+    let jump = find(&texts, &tr!("diff-moved-to-line", line = 41)).expect("source label");
+    render(&mut repo, click(jump));
+    assert!(repo.diff_ui.picked.is_none());
+    let texts = render(&mut repo, vec![]);
+    assert!(find(&texts, &tr!("diff-moved-from-line", line = 1)).is_some(), "{texts:?}");
+    render(&mut repo, click(find(&texts, moved).unwrap()));
+    assert_eq!(repo.diff_ui.picked.as_ref().map(|(hi, rows, _)| (*hi, rows.clone())), Some((1, vec![1])));
+}
+
+#[cfg(test)]
+#[test]
 fn headless_hunk_view_shows_unchanged_lines_on_request_and_still_picks_git_lines() {
     use egui::{Event, Modifiers, PointerButton, RawInput};
     let ctx = egui::Context::default();
@@ -2186,6 +2300,8 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
     let new_hl = &hl.2;
     let mut comparison_ui = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(body));
     comparison_ui.set_clip_rect(ui.clip_rect().intersect(body));
+    // A moved block's label was clicked: the other side's line to go to (original, line).
+    let mut go_to = None;
     let output = scroll.show_viewport(&mut comparison_ui, |ui, viewport| {
         let full = ui.available_width();
         let pane_widths = [viewport.width() * ratio, viewport.width() * (1.0 - ratio)];
@@ -2214,7 +2330,14 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
         });
         let [mut original, mut modified] = selection;
         let mut draw = |painter: &egui::Painter, rect: Rect, no: Option<usize>, old: bool, kind: RowKind, pair: Option<(usize, usize)>, same_old: Option<usize>, horizontal: f32| {
+            // Lines that moved show as moved on both sides rather than as removed and added.
+            let moved = no.and_then(|i| match kind {
+                RowKind::Removed => cmp.moved.of_old(i),
+                RowKind::Added => cmp.moved.of_new(i),
+                RowKind::Same => None,
+            });
             let bg = match kind {
+                _ if moved.is_some() => c.link.gamma_multiply(0.18),
                 RowKind::Added => GOOD.gamma_multiply(0.2),
                 RowKind::Removed => BAD.gamma_multiply(0.2),
                 RowKind::Same => Color32::TRANSPARENT,
@@ -2282,6 +2405,33 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
             if let Some(reports) = unicode {
                 unicode_highlight::paint(ui, id.with(("unicode", old, i)), &painter, &g, pos,
                     reports[usize::from(!old)].line(i), 0, 0..usize::MAX, prefs.syntax, unicode_highlight::ink(c.dark));
+            }
+            // The first line of a moved block says where the block went or came from.
+            if let Some(moved) = moved
+                && i == if old { moved.old } else { moved.new }
+            {
+                let (label, line) = if old {
+                    (tr!("diff-moved-to-line", line = moved.new + 1), moved.new)
+                } else {
+                    (tr!("diff-moved-from-line", line = moved.old + 1), moved.old)
+                };
+                let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.5), c.link);
+                let right = rect.right().min(ui.clip_rect().right()) - 6.0;
+                let pill = Rect::from_min_size(pos2(right - galley.size().x - 10.0, rect.top() + (height - galley.size().y - 4.0) / 2.0), galley.size() + vec2(10.0, 4.0));
+                if pill.left() < pos.x + g.size().x + 4.0 {
+                    // Use the gutter as a jump target when the label would hide text or a Unicode mark.
+                    let marker = Rect::from_min_size(rect.min, vec2(gutter.max(8.0), height));
+                    let response = ui.interact(marker, id.with(("moved", old, i)), Sense::click()).on_hover_text(label);
+                    if response.clicked() { go_to = Some((!old, line)); }
+                    ui.painter().vline(marker.left() + 2.0, marker.y_range(), Stroke::new(3.0, c.link));
+                    return;
+                }
+                let response = ui.interact(pill, id.with(("moved", old, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                painter.rect_filled(pill, CornerRadius::same(4), if response.hovered() { c.panel2 } else { c.panel });
+                painter.galley(pill.min + vec2(5.0, 2.0), galley, c.link);
+                if response.clicked() {
+                    go_to = Some((!old, line));
+                }
             }
         };
         let mut open = None;
@@ -2364,6 +2514,12 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
             ui.ctx().request_repaint();
         }
     });
+    if let Some((original, line)) = go_to
+        && let Some(row) = comparison_line(cmp, split, original, line)
+    {
+        *jump = Some(tops[row]);
+        ui.ctx().request_repaint();
+    }
     let current = split_view::Scroll::from_output(&output);
     ui.data_mut(|data| data.insert_temp(scroll_key, current));
     if split {
@@ -2593,6 +2749,48 @@ fn headless_read_only_split_selects_and_copies_each_source() {
     run(vec![pointer(point, false)]);
     let select_all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
     assert_eq!(run(vec![select_all, Event::Copy]), [new]);
+}
+
+#[cfg(test)]
+#[test]
+fn headless_moved_blocks_are_labelled_and_jump_to_their_other_place() {
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("moved_test");
+    let block: String = (1..=4).map(|k| format!("fn moved_block_line_{k}() {{ call_something_long(); }}\n")).collect();
+    let lines = |range: std::ops::RangeInclusive<usize>| range.map(|n| format!("line {n}\n")).collect::<String>();
+    let old = format!("{}{block}{}", lines(1..=10), lines(11..=120));
+    let new = format!("{}{block}{}", lines(1..=100), lines(101..=120));
+    let cmp = textdiff::compare(&old, &new, false);
+    assert_eq!(cmp.moved.of_old(10).map(|moved| (moved.new, moved.len)), Some((100, 4)));
+    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, hard_tabs: false, syntax: false, numbers: true, guides: false, sticky: false, whitespace: Default::default(), minimap: false };
+    for split in [false, true] {
+        let mut jump = None;
+        let mut run = |events| {
+            let mut out = ctx.run_ui(
+                RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 460.0))), events, ..Default::default() },
+                |ui| compare_view(ui, id.with(split), (1, Matching::default()), None, &cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [&old, &new], unicode: None, collapse: false }, false, false, &mut jump, None, None),
+            );
+            out.textures_delta.clear();
+            out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let find = |texts: &[(String, egui::Pos2)], wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, at)| *at);
+        let texts = run(vec![]);
+        let label = find(&texts, "Moved to line 101").unwrap_or_else(|| panic!("the removed block's label (split: {split})"));
+        assert!(find(&texts, "Moved from line 11").is_none(), "the added block is out of view (split: {split})");
+        let press = |pressed| Event::PointerButton { pos: label, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        run(vec![Event::PointerMoved(label), press(true)]);
+        run(vec![press(false)]);
+        let mut texts = Vec::new();
+        for _ in 0..90 {
+            texts = run(vec![]);
+        }
+        assert!(find(&texts, "Moved from line 11").is_some(), "the click went to the added block (split: {split})");
+        assert!(find(&texts, "line 5").is_none(), "split: {split}");
+    }
 }
 
 #[cfg(test)]
