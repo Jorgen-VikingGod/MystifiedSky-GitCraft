@@ -174,6 +174,12 @@ pub(super) fn comment_spans(path: &str, text: &str, last: usize, mut mark: impl 
 
 /// Byte offsets of matching delimiters, using the language grammar to ignore strings and comments.
 pub fn brackets(path: &str, text: &str) -> BTreeMap<usize, usize> {
+    structure(path, text, |_| {})
+}
+
+/// The editor can expand a selection using the same grammar pass that pairs brackets.
+/// Arguments are separated only by commas directly inside a list or call.
+pub(super) fn structure(path: &str, text: &str, mut span: impl FnMut(std::ops::Range<usize>)) -> BTreeMap<usize, usize> {
     static IGNORED: LazyLock<ScopeSelectors> =
         LazyLock::new(|| "comment, string".parse().expect("valid scope selector"));
     let syntax = syntax_for(path).unwrap_or_else(|| SYNTAXES.find_syntax_plain_text());
@@ -181,6 +187,12 @@ pub fn brackets(path: &str, text: &str) -> BTreeMap<usize, usize> {
     let mut scopes = ScopeStack::new();
     let mut stack = Vec::new();
     let mut pairs = BTreeMap::new();
+    // Only tokenized type parameters suppress separators. A comparison such as
+    // run(x < y, z) still separates arguments at the ordinary comma.
+    static GENERICS: LazyLock<ScopeSelectors> = LazyLock::new(|| {
+        "meta.generic, meta.type.parameters, meta.type.arguments, meta.template".parse().expect("valid scope selector")
+    });
+    let mut literal = None;
     let mut offset = 0;
     for (row, line) in text.split_inclusive('\n').enumerate() {
         if row >= LINE_LIMIT || line.len() > LENGTH_LIMIT {
@@ -191,14 +203,26 @@ pub fn brackets(path: &str, text: &str) -> BTreeMap<usize, usize> {
         for (to, operation) in operations.into_iter().map(Some).chain(std::iter::once(None))
             .map(|event| event.map_or((line.len(), None), |(at, op)| (at, Some(op))))
         {
-            if IGNORED.does_match(scopes.as_slice()).is_none() {
+            if from < to && IGNORED.does_match(scopes.as_slice()).is_none() {
+                if let Some(start) = literal.take() {
+                    span(start..offset + from);
+                }
                 for (i, byte) in line.as_bytes()[from..to].iter().copied().enumerate() {
                     let at = offset + from + i;
                     match byte {
-                        b'(' | b'[' | b'{' => stack.push((byte, at)),
+                        b'(' | b'[' | b'{' => stack.push((byte, at, at + 1)),
+                        b',' if GENERICS.does_match(scopes.as_slice()).is_none() => {
+                            if let Some((b'(' | b'[', _, start)) = stack.last_mut() {
+                                span(*start..at);
+                                *start = at + 1;
+                            }
+                        }
                         b')' | b']' | b'}' => {
                             let open = match byte { b')' => b'(', b']' => b'[', _ => b'{' };
-                            if let Some((kind, first)) = stack.pop() && open == kind {
+                            if let Some((kind, first, start)) = stack.pop() && open == kind {
+                                if kind != b'{' && start > first + 1 {
+                                    span(start..at);
+                                }
                                 pairs.insert(first, at);
                                 pairs.insert(at, first);
                             }
@@ -206,6 +230,8 @@ pub fn brackets(path: &str, text: &str) -> BTreeMap<usize, usize> {
                         _ => {}
                     }
                 }
+            } else if from < to {
+                literal.get_or_insert(offset + from);
             }
             if let Some(op) = operation && scopes.apply(&op).is_err() {
                 return pairs;
@@ -213,6 +239,9 @@ pub fn brackets(path: &str, text: &str) -> BTreeMap<usize, usize> {
             from = to;
         }
         offset += line.len();
+    }
+    if offset == text.len() && let Some(start) = literal {
+        span(start..offset);
     }
     pairs
 }
