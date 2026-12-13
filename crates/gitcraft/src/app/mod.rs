@@ -155,7 +155,7 @@ pub enum Msg {
     Mono { title: String, result: Result<String, String> },
     Job(Job),
     Tracked { request: u64, result: Result<Vec<String>, String> },
-    Diff { tab: u64, key: String, generation: u64, versions: Box<gitcraft_core::files::FileVersions>, lines: Option<Vec<gitcraft_core::git::DiffLine>> },
+    Diff { tab: u64, key: String, generation: u64, versions: Box<gitcraft_core::files::FileVersions>, lines: Option<Vec<gitcraft_core::git::DiffLine>>, options: gitcraft_core::git::DiffOptions },
     Saved { tab: u64, file: String, editor: u64, edits: u64, token: Option<String>, result: Result<(), String> },
     FileHistory { tab: u64, file: String, request: u64, result: Result<gitcraft_core::files::FileHistoryPage, String> },
     ConflictInfo { tab: u64, file: String, request: u64, info: Box<gitcraft_core::rewrite::ConflictInfo> },
@@ -1380,7 +1380,7 @@ impl App {
                 self.job = Some(job);
             }
             Msg::Tracked { request, result } => self.tracked_loaded(request, result),
-            Msg::Diff { tab, key, generation, versions, lines } => self.diff_loaded(tab, key, generation, *versions, lines),
+            Msg::Diff { tab, key, generation, versions, lines, options } => self.diff_loaded(tab, key, generation, *versions, lines, options),
             Msg::Saved { tab, file, editor, edits, token, result } => self.saved(tab, file, editor, edits, token, result),
             Msg::FileHistory { tab, file, request, result } => self.history_loaded(tab, file, request, result),
             Msg::ConflictInfo { tab, file, request, info } => self.conflict_loaded(tab, file, request, *info),

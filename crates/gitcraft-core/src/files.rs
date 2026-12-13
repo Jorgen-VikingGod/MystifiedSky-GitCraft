@@ -433,15 +433,26 @@ pub enum PatchOp {
 
 /// Stage, unstage or discard one hunk (or chosen lines of it). Returns the patch that was
 /// applied and how, so it can be undone.
-pub fn apply_part_checked(dir: &Path, file: &str, untracked: bool, op: PatchOp, hunk: usize, lines: Option<&[usize]>, expected: &[git::DiffLine]) -> Result<(String, bool, bool), String> {
+/// Apply part of the diff `expected`, which was made with `options`, once it is checked to be
+/// the file's diff still.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_part_checked(dir: &Path, file: &str, untracked: bool, op: PatchOp, hunk: usize, lines: Option<&[usize]>, expected: &[git::DiffLine], options: &git::DiffOptions) -> Result<(String, bool, bool), String> {
+    if !options.exact() {
+        return Err(tr!("core-git-show-whitespace-changes-to-change-parts").into());
+    }
     let src = if op == PatchOp::Unstage { DiffSource::Staged } else { DiffSource::Unstaged };
-    if git::file_diff_opts(dir, &src, file, untracked, None, false) != expected {
+    if git::file_diff_with(dir, &src, file, untracked, None, options) != expected {
         return Err(tr!("core-system-the-displayed-diff-has-changed-refresh").into());
     }
-    apply_part(dir, file, untracked, op, hunk, lines)
+    apply_part_with(dir, file, untracked, op, hunk, lines, options)
 }
 
 pub fn apply_part(dir: &Path, file: &str, untracked: bool, op: PatchOp, hunk: usize, lines: Option<&[usize]>) -> Result<(String, bool, bool), String> {
+    apply_part_with(dir, file, untracked, op, hunk, lines, &git::DiffOptions::default())
+}
+
+/// [`apply_part`] of the diff made with `options`, whose hunks `hunk` counts.
+fn apply_part_with(dir: &Path, file: &str, untracked: bool, op: PatchOp, hunk: usize, lines: Option<&[usize]>, options: &git::DiffOptions) -> Result<(String, bool, bool), String> {
     if untracked && std::fs::read(dir.join(file)).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err()) {
         return Err(tr!("core-system-partial-staging-requires-utf-8-text").into());
     }
@@ -453,7 +464,7 @@ pub fn apply_part(dir: &Path, file: &str, untracked: bool, op: PatchOp, hunk: us
         }
     }
     let src = if op == PatchOp::Unstage { DiffSource::Staged } else { DiffSource::Unstaged };
-    let diff = git::diff_text_checked(dir, &src, file, None, false)?;
+    let diff = git::diff_text_checked_with(dir, &src, file, None, options)?;
     let reverse = op != PatchOp::Stage;
     let patch = partial_patch(&diff, hunk, lines, reverse).ok_or(tr!("core-system-that-change-is-no-longer-there"))?;
     let cached = op != PatchOp::Discard;
@@ -652,11 +663,14 @@ pub fn stash_untracked(dir: &Path, message: &str) -> git::GitOut {
     })
 }
 
-pub fn stash_hunk(dir: &Path, file: &str, hunk: usize, lines: Option<&[usize]>, expected: &[git::DiffLine]) -> git::GitOut {
-    if git::file_diff_opts(dir, &DiffSource::Unstaged, file, false, None, false) != expected {
+pub fn stash_hunk(dir: &Path, file: &str, hunk: usize, lines: Option<&[usize]>, expected: &[git::DiffLine], options: &git::DiffOptions) -> git::GitOut {
+    if !options.exact() {
+        return git::GitOut::failed(tr!("core-git-show-whitespace-changes-to-change-parts"));
+    }
+    if git::file_diff_with(dir, &DiffSource::Unstaged, file, false, None, options) != expected {
         return git::GitOut::failed(tr!("core-system-the-displayed-diff-changed-refresh-it"));
     }
-    let diff = match git::diff_text_checked(dir, &DiffSource::Unstaged, file, None, false) {
+    let diff = match git::diff_text_checked_with(dir, &DiffSource::Unstaged, file, None, options) {
         Ok(diff) => diff,
         Err(error) => return git::GitOut::failed(&error),
     };
@@ -688,7 +702,7 @@ pub fn stash_hunk(dir: &Path, file: &str, hunk: usize, lines: Option<&[usize]>, 
         git::run(dir, &["commit-tree", tree.stdout.trim(), "-p", head, "-p", index_commit.stdout.trim(), "-m", "Selected changes"])
     });
     if !snapshot.ok { return snapshot; }
-    if git::file_diff_opts(dir, &DiffSource::Unstaged, file, false, None, false) != expected {
+    if git::file_diff_with(dir, &DiffSource::Unstaged, file, false, None, options) != expected {
         return git::GitOut::failed(tr!("core-system-the-displayed-diff-changed-refresh-it"));
     }
     let message = format!("Selected changes in {file}");

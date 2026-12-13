@@ -475,3 +475,5 @@ core-git-redo-failed = Redo Failed: { $message }
 core-git-cannot-safely-verify-a-non-utf = Cannot safely verify a non-UTF-8 file name for Redo.
 core-git-saved-tag-target-invalid = The saved tag target is invalid. The tag was not changed.
 core-git-persistent-undo-unavailable = Could not load persistent Undo at { $path }: { $error }. The existing files are preserved. Fix the storage and restart GitCraft before saving history.
+# Shown when staging, discarding, stashing or reverting part of a diff that leaves whitespace changes out.
+core-git-show-whitespace-changes-to-change-parts = Show all whitespace changes to stage, discard, stash or revert part of this diff.

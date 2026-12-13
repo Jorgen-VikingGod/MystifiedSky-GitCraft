@@ -237,7 +237,7 @@ pub enum Action {
     StashTracked { message: String },
     StashKeepIndex { message: String },
     StashUntracked { message: String },
-    StashHunk { file: String, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine> },
+    StashHunk { file: String, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine>, #[serde(default)] options: git::DiffOptions },
     StashPop { index: usize, expected: Option<String>, #[serde(default)] without_index: bool },
     StashApply { index: usize, expected: Option<String>, #[serde(default)] without_index: bool },
     StashDrop { index: usize, expected: Option<String> },
@@ -302,7 +302,7 @@ pub enum Action {
     /// "Cherry pick file from stash": copy one file's stashed version into the working folder.
     StashTakeFile { index: usize, expected: Option<String>, path: String },
     /// "Revert this hunk": undo one hunk (or chosen lines) of a commit in the working folder.
-    RevertHunk { sha: String, parent: Option<String>, file: String, hunk: usize, lines: Option<Vec<usize>> },
+    RevertHunk { sha: String, parent: Option<String>, file: String, hunk: usize, lines: Option<Vec<usize>>, #[serde(default)] options: git::DiffOptions },
     /// Squash merge: bring a branch's changes in as staged changes, to commit as one commit.
     MergeSquash { branch: String, #[serde(default)] into: Option<String>, #[serde(default)] changes: CheckoutChanges },
     /// Open a file in the external diff tool (git difftool), or a conflict in the merge tool.
@@ -328,7 +328,7 @@ pub enum Action {
     },
     AddRemote { name: String, url: String },
     /// Stage, unstage or discard one hunk, or some lines of it.
-    Patch { file: String, untracked: bool, op: crate::files::PatchOp, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine> },
+    Patch { file: String, untracked: bool, op: crate::files::PatchOp, hunk: usize, lines: Option<Vec<usize>>, expected: Vec<git::DiffLine>, #[serde(default)] options: git::DiffOptions },
     CherryPickMany { shas: Vec<String> },
     Undo,
     Redo,
@@ -1725,12 +1725,12 @@ impl Engine {
                 }
                 done(o, tr!("core-git-stashed-changes"))
             }
-            Action::StashHunk { file, hunk, lines, expected } => {
+            Action::StashHunk { file, hunk, lines, expected, options } => {
                 if ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]
                     .iter().any(|name| self.in_progress(dir, name)) {
                     return done(git::GitOut::failed(tr!("core-git-finish-or-abort-the-current-git")), "");
                 }
-                let result = crate::files::stash_hunk(dir, &file, hunk, lines.as_deref(), &expected);
+                let result = crate::files::stash_hunk(dir, &file, hunk, lines.as_deref(), &expected, &options);
                 done(result, tr!("core-git-stashed-the-selected-changes"))
             }
             Action::StashPop { index, without_index, .. } => self.restore_stash(dir, "pop", tr!("core-git-popped-stash"), index, without_index),
@@ -2238,8 +2238,11 @@ impl Engine {
                 }
                 done(o, &tr!("core-git-took-from-the-stash", path = path))
             }
-            Action::RevertHunk { sha, parent, file, hunk, lines } => {
-                let diff = match git::diff_text_checked(dir, &git::DiffSource::Commit(sha.clone()), &file, parent.as_deref(), false) { Ok(diff) => diff, Err(error) => return done(git::GitOut::failed(&error), "") };
+            Action::RevertHunk { sha, parent, file, hunk, lines, options } => {
+                if !options.exact() {
+                    return ActionResult { ok: false, message: tr!("core-git-show-whitespace-changes-to-change-parts").into() };
+                }
+                let diff = match git::diff_text_checked_with(dir, &git::DiffSource::Commit(sha.clone()), &file, parent.as_deref(), &options) { Ok(diff) => diff, Err(error) => return done(git::GitOut::failed(&error), "") };
                 let Some(patch) = crate::files::partial_patch(&diff, hunk, lines.as_deref(), true) else {
                     return ActionResult { ok: false, message: tr!("core-git-that-change-could-not-be-found").into() };
                 };
@@ -2551,7 +2554,7 @@ impl Engine {
                 }
             }
             Action::AddRemote { name, url } => done(self.git(dir, &["remote", "add", name.trim(), url.trim()]), tr!("core-git-remote-added")),
-            Action::Patch { file, untracked, op, hunk, lines, expected } => {
+            Action::Patch { file, untracked, op, hunk, lines, expected, options } => {
                 let what = if lines.is_some() { "lines" } else { "hunk" };
                 let verb = match op {
                     crate::files::PatchOp::Stage => "stage",
@@ -2559,7 +2562,7 @@ impl Engine {
                     crate::files::PatchOp::Discard => "discard",
                 };
                 self.log_note(Some(dir), msg!("core-git-operation-patch"), &format!("git apply ({verb} {what} of {file})"));
-                match crate::files::apply_part_checked(dir, &file, untracked, op, hunk, lines.as_deref(), &expected) {
+                match crate::files::apply_part_checked(dir, &file, untracked, op, hunk, lines.as_deref(), &expected, &options) {
                     Ok((patch, cached, reverse)) => {
                         // Staging is easy to reverse by hand; discards are recorded for Undo.
                         if op == crate::files::PatchOp::Discard {
@@ -3867,22 +3870,22 @@ mod tests {
         let base = head(&d);
         fs::write(d.join("f.txt"), "a\nB\nc\nnew\n").unwrap();
         // Hunk body: " a", "-b", "+B", " c", "+new" -> stage only "+new" (index 4)
-        let r = e.perform(&repo, Action::Patch { file: "f.txt".into(), untracked: false, op: crate::files::PatchOp::Stage, hunk: 0, lines: Some(vec![4]), expected: git::file_diff_opts(&d, &git::DiffSource::Unstaged, "f.txt", false, None, false) });
+        let r = e.perform(&repo, Action::Patch { options: Default::default(), file: "f.txt".into(), untracked: false, op: crate::files::PatchOp::Stage, hunk: 0, lines: Some(vec![4]), expected: git::file_diff_opts(&d, &git::DiffSource::Unstaged, "f.txt", false, None, false) });
         assert!(r.ok, "{}", r.message);
         assert_eq!(index("f.txt"), "a\nb\nc\nnew\n");
         // Discard the remaining unstaged change (b -> B), then undo the discard.
-        let r = e.perform(&repo, Action::Patch { file: "f.txt".into(), untracked: false, op: crate::files::PatchOp::Discard, hunk: 0, lines: None, expected: git::file_diff_opts(&d, &git::DiffSource::Unstaged, "f.txt", false, None, false) });
+        let r = e.perform(&repo, Action::Patch { options: Default::default(), file: "f.txt".into(), untracked: false, op: crate::files::PatchOp::Discard, hunk: 0, lines: None, expected: git::file_diff_opts(&d, &git::DiffSource::Unstaged, "f.txt", false, None, false) });
         assert!(r.ok, "{}", r.message);
         assert_eq!(read("f.txt"), "a\nb\nc\nnew\n");
         assert!(e.perform(&repo, Action::Undo).ok);
         assert_eq!(read("f.txt"), "a\nB\nc\nnew\n");
         // Unstage the staged line again.
-        let r = e.perform(&repo, Action::Patch { file: "f.txt".into(), untracked: false, op: crate::files::PatchOp::Unstage, hunk: 0, lines: None, expected: git::file_diff_opts(&d, &git::DiffSource::Staged, "f.txt", false, None, false) });
+        let r = e.perform(&repo, Action::Patch { options: Default::default(), file: "f.txt".into(), untracked: false, op: crate::files::PatchOp::Unstage, hunk: 0, lines: None, expected: git::file_diff_opts(&d, &git::DiffSource::Staged, "f.txt", false, None, false) });
         assert!(r.ok, "{}", r.message);
         assert!(git::status(&d).staged.is_empty());
         // Untracked file: stage one line of a brand-new file.
         fs::write(d.join("n.txt"), "one\ntwo\n").unwrap();
-        let r = e.perform(&repo, Action::Patch { file: "n.txt".into(), untracked: true, op: crate::files::PatchOp::Stage, hunk: 0, lines: Some(vec![0]), expected: git::file_diff_opts(&d, &git::DiffSource::Unstaged, "n.txt", true, None, false) });
+        let r = e.perform(&repo, Action::Patch { options: Default::default(), file: "n.txt".into(), untracked: true, op: crate::files::PatchOp::Stage, hunk: 0, lines: Some(vec![0]), expected: git::file_diff_opts(&d, &git::DiffSource::Unstaged, "n.txt", true, None, false) });
         assert!(r.ok, "{}", r.message);
         assert_eq!(index("n.txt"), "one\n");
 
@@ -4392,7 +4395,7 @@ mod tests {
         fs::write(d.join("a.txt"), "one\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n").unwrap();
         commit("edit both ends");
         let sha = head(&d);
-        let r = e.perform(&repo, Action::RevertHunk { sha, parent: None, file: "a.txt".into(), hunk: 0, lines: None });
+        let r = e.perform(&repo, Action::RevertHunk { sha, parent: None, file: "a.txt".into(), hunk: 0, lines: None, options: Default::default() });
         assert!(r.ok, "{}", r.message);
         assert_eq!(rd(d.join("a.txt")), "1\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n");
         assert!(e.perform(&repo, Action::Undo).ok);

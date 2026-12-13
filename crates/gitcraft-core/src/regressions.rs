@@ -171,7 +171,7 @@ fn feature_stash_modes_keep_the_live_index_and_unselected_work() {
     assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "base\ntracked edit\n");
 
     let expected = git::file_diff_opts(dir, &git::DiffSource::Unstaged, "file.txt", false, None, false);
-    let result = engine.perform(&repo, Action::StashHunk { file: "file.txt".into(), hunk: 0, lines: None, expected });
+    let result = engine.perform(&repo, Action::StashHunk { options: Default::default(), file: "file.txt".into(), hunk: 0, lines: None, expected });
     assert!(result.ok, "{}", result.message);
     assert_eq!(git::run(dir, &["write-tree"]).stdout, before);
     assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "base\n");
@@ -183,6 +183,67 @@ fn feature_stash_modes_keep_the_live_index_and_unselected_work() {
     assert!(result.ok, "{}", result.message);
     assert_eq!(git::run(dir, &["write-tree"]).stdout, before);
     assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "base\n");
+}
+
+/// The diff options change what a file's diff shows, and parts of a diff made with them apply to
+/// exactly the lines shown. A diff that leaves whitespace changes out can't be applied in parts.
+#[test]
+fn diff_options_shape_the_diff_and_its_patches() {
+    use crate::files::PatchOp;
+    use git::{DiffAlgorithm, DiffLineKind, DiffOptions, DiffSource, Whitespace};
+    let fixture = fixture("gitcraft-diff-options-");
+    let dir = fixture.path();
+    let repo = dir.to_string_lossy();
+    let engine = Engine::default();
+    let base: String = (1..=14).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(dir.join("f.txt"), &base).unwrap();
+    assert!(git::run(dir, &["add", "f.txt"]).ok);
+    assert!(git::run(dir, &["commit", "-qm", "lines"]).ok);
+    // Line 3 indented, line 7 with a trailing space, line 11 really changed.
+    let work = base.replace("line 3\n", "    line 3\n").replace("line 7\n", "line 7 \n").replace("line 11\n", "line ten\n");
+    std::fs::write(dir.join("f.txt"), &work).unwrap();
+    let diff = |options: &DiffOptions| git::file_diff_with(dir, &DiffSource::Unstaged, "f.txt", false, None, options);
+    let changed = |options: &DiffOptions| diff(options).iter().filter(|line| line.kind == DiffLineKind::Added).map(|line| line.text.clone()).collect::<Vec<_>>();
+    let exact = DiffOptions::default();
+    assert_eq!(changed(&exact), ["    line 3", "line 7 ", "line ten"]);
+    assert_eq!(changed(&DiffOptions { whitespace: Whitespace::LineEnd, ..exact }), ["    line 3", "line ten"]);
+    assert_eq!(changed(&DiffOptions { whitespace: Whitespace::Amount, ..exact }), ["    line 3", "line ten"], "-b keeps added indentation, as Git does");
+    assert_eq!(changed(&DiffOptions { whitespace: Whitespace::All, ..exact }), ["line ten"]);
+    for algorithm in [DiffAlgorithm::Myers, DiffAlgorithm::Minimal, DiffAlgorithm::Patience, DiffAlgorithm::Histogram] {
+        assert_eq!(changed(&DiffOptions { algorithm, ..exact }), changed(&exact), "{algorithm:?}");
+    }
+    // One line of context: three hunks of three body lines and the change; ten lines: one hunk.
+    let hunks = |options: &DiffOptions| diff(options).iter().filter(|line| line.kind == DiffLineKind::Hunk).count();
+    let context = |lines: u32| DiffOptions { context: lines, ..exact };
+    assert_eq!(hunks(&context(1)), 3);
+    assert_eq!(hunks(&context(10)), 1);
+    assert_eq!(diff(&context(0)), diff(&context(1)), "a patch of picked lines needs a line of context");
+    assert_eq!(diff(&context(1000)), diff(&context(DiffOptions::MAX_CONTEXT)));
+
+    // Stage the second of three hunks made with one line of context: only line 7 changes.
+    let one = context(1);
+    let result = engine.perform(&repo, Action::Patch { file: "f.txt".into(), untracked: false, op: PatchOp::Stage, hunk: 1, lines: None, expected: diff(&one), options: one });
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(git::run(dir, &["show", ":f.txt"]).stdout, base.replace("line 7\n", "line 7 \n"));
+    // The same hunk number of a diff made otherwise is refused, not applied to other lines.
+    let result = engine.perform(&repo, Action::Patch { file: "f.txt".into(), untracked: false, op: PatchOp::Stage, hunk: 1, lines: None, expected: diff(&one), options: exact });
+    assert!(!result.ok);
+    // A diff that leaves whitespace out is refused for staging, stashing and reverting parts.
+    let all = DiffOptions { whitespace: Whitespace::All, ..exact };
+    let result = engine.perform(&repo, Action::Patch { file: "f.txt".into(), untracked: false, op: PatchOp::Stage, hunk: 0, lines: None, expected: diff(&all), options: all });
+    assert!(!result.ok);
+    assert_eq!(result.message, tr!("core-git-show-whitespace-changes-to-change-parts"));
+    let result = engine.perform(&repo, Action::StashHunk { file: "f.txt".into(), hunk: 0, lines: None, expected: diff(&all), options: all });
+    assert!(!result.ok);
+    assert_eq!(git::run(dir, &["show", ":f.txt"]).stdout, base.replace("line 7\n", "line 7 \n"));
+    assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), work);
+}
+
+/// Actions written before the diff options existed still read, with the default options.
+#[test]
+fn patch_actions_without_options_use_the_default_diff() {
+    let action: Action = serde_json::from_value(serde_json::json!({ "type": "patch", "file": "f.txt", "untracked": false, "op": "stage", "hunk": 0, "lines": null, "expected": [] })).unwrap();
+    assert!(matches!(action, Action::Patch { options, .. } if options == git::DiffOptions::default()));
 }
 
 #[test]
@@ -323,7 +384,7 @@ fn normalized_worktree_diff_keeps_raw_bytes_and_stages_selected_lines() {
     assert!(versions.normalize_worktree_crlf);
     assert_eq!(versions.new.as_deref(), Some(working));
     let expected = git::file_diff(dir, &git::DiffSource::Unstaged, "file.txt", false, None);
-    assert!(crate::files::apply_part_checked(dir, "file.txt", false, crate::files::PatchOp::Stage, 0, Some(&[1, 2]), &expected).is_ok());
+    assert!(crate::files::apply_part_checked(dir, "file.txt", false, crate::files::PatchOp::Stage, 0, Some(&[1, 2]), &expected, &git::DiffOptions::default()).is_ok());
     assert_eq!(git::run(dir, &["show", ":file.txt"]).stdout, "first\nnew one\nmiddle\nold two\nlast\n");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), working);
 
@@ -892,10 +953,10 @@ fn stale_hunks_and_user_prefixes_cannot_target_another_change() {
     std::fs::write(d.join("dir/file.txt"),"change\n").unwrap();
     let shown=git::file_diff_opts(d,&git::DiffSource::Unstaged,"dir/file.txt",false,None,false);
     std::fs::write(d.join("dir/file.txt"),"different\n").unwrap();
-    assert!(crate::files::apply_part_checked(d,"dir/file.txt",false,crate::files::PatchOp::Discard,0,None,&shown).is_err());
+    assert!(crate::files::apply_part_checked(d,"dir/file.txt",false,crate::files::PatchOp::Discard,0,None,&shown, &git::DiffOptions::default()).is_err());
     assert_eq!(std::fs::read_to_string(d.join("dir/file.txt")).unwrap(),"different\n");
     let current=git::file_diff_opts(d,&git::DiffSource::Unstaged,"dir/file.txt",false,None,false);
-    crate::files::apply_part_checked(d,"dir/file.txt",false,crate::files::PatchOp::Stage,0,None,&current).unwrap();
+    crate::files::apply_part_checked(d,"dir/file.txt",false,crate::files::PatchOp::Stage,0,None,&current, &git::DiffOptions::default()).unwrap();
     assert_eq!(git::run(d,&["diff","--cached","--name-only"]).stdout.trim(),"dir/file.txt");
     crate::files::apply_part(d,"dir/file.txt",false,crate::files::PatchOp::Unstage,0,None).unwrap();
     assert!(git::run(d,&["diff","--cached","--name-only"]).stdout.trim().is_empty());
@@ -1357,7 +1418,7 @@ fn textconv_never_enters_partial_mutations_or_working_patch_exports() {
     let raw=git::diff_text_checked(d,&git::DiffSource::Unstaged,"file.txt",None,false).unwrap();
     assert!(raw.contains("+secret"));assert!(!raw.contains("+public"));
     let exported=String::from_utf8(crate::extras::make_patch(d,&[]).unwrap()).unwrap();assert!(exported.contains("+secret"));assert!(!exported.contains("+public"));
-    crate::files::apply_part_checked(d,"file.txt",false,crate::files::PatchOp::Stage,0,None,&shown).unwrap();
+    crate::files::apply_part_checked(d,"file.txt",false,crate::files::PatchOp::Stage,0,None,&shown, &git::DiffOptions::default()).unwrap();
     assert_eq!(git::run(d,&["show",":file.txt"]).stdout,"base\nsecret\n");
     assert_eq!(std::fs::read(d.join("file.txt")).unwrap(),b"base\nsecret\n");
     crate::files::apply_part(d,"file.txt",false,crate::files::PatchOp::Unstage,0,None).unwrap();
@@ -1367,7 +1428,7 @@ fn textconv_never_enters_partial_mutations_or_working_patch_exports() {
     let parent=head(d);std::fs::write(d.join("file.txt"),"base\nsecret\n").unwrap();
     assert!(git::run(d,&["add","file.txt"]).ok);assert!(git::run(d,&["commit","-qm","raw bytes"]).ok);
     let committed=head(d);let range=git::diff_text_checked(d,&git::DiffSource::Range(parent.clone(),committed.clone()),"file.txt",None,false).unwrap();assert!(range.contains("+secret"));
-    assert!(Engine::default().perform(&d.to_string_lossy(),Action::RevertHunk {sha:committed,parent:Some(parent),file:"file.txt".into(),hunk:0,lines:None}).ok);
+    assert!(Engine::default().perform(&d.to_string_lossy(),Action::RevertHunk {options: Default::default(), sha:committed,parent:Some(parent),file:"file.txt".into(),hunk:0,lines:None}).ok);
     assert_eq!(std::fs::read(d.join("file.txt")).unwrap(),b"base\n");
 }
 

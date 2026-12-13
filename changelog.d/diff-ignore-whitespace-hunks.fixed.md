@@ -1,0 +1,1 @@
+Ignore Whitespace now hides whitespace-only changes in the hunk view too, as it already did in the inline and split views, and its label says it ignores all whitespace rather than only leading and trailing whitespace.

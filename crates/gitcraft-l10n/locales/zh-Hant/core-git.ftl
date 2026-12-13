@@ -432,3 +432,4 @@ core-git-nothing-to-redo = 沒有可重做的操作
 core-git-redo-successful = 重做成功：{ $label }
 core-git-redo-failed = 重做失敗：{ $message }
 core-git-cannot-safely-verify-a-non-utf = 無法安全地驗證非 UTF-8 檔名以進行重做。
+core-git-show-whitespace-changes-to-change-parts = 請顯示所有空白變更，才能暫存、捨棄、貯藏或還原此差異的一部分。

@@ -1266,6 +1266,92 @@ pub enum DiffSource {
 
 pub const WORKDIR: &str = "WORKDIR";
 
+/// Which whitespace changes a diff leaves out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Whitespace {
+    /// Every change counts.
+    #[default]
+    Exact,
+    /// Changes in whitespace at the end of a line (`--ignore-space-at-eol`).
+    LineEnd,
+    /// Changes in the amount of whitespace, such as indentation (`--ignore-space-change`).
+    Amount,
+    /// Every whitespace difference (`--ignore-all-space`).
+    All,
+}
+
+/// How Git matches the two versions' lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffAlgorithm {
+    /// Git's own choice: the `diff.algorithm` setting, or Myers.
+    #[default]
+    Configured,
+    Myers,
+    Minimal,
+    Patience,
+    Histogram,
+}
+
+/// How a file's diff is made: which whitespace changes it leaves out, how lines are matched and
+/// how many unchanged lines surround each change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiffOptions {
+    pub whitespace: Whitespace,
+    pub algorithm: DiffAlgorithm,
+    /// Unchanged lines shown around each change, from [`DiffOptions::MIN_CONTEXT`] to
+    /// [`DiffOptions::MAX_CONTEXT`].
+    pub context: u32,
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        Self { whitespace: Whitespace::Exact, algorithm: DiffAlgorithm::Configured, context: crate::metrics::DIFF_CONTEXT_LINES }
+    }
+}
+
+impl DiffOptions {
+    /// A patch of picked lines needs a line of context to apply without `--unidiff-zero`.
+    pub const MIN_CONTEXT: u32 = 1;
+    pub const MAX_CONTEXT: u32 = 100;
+
+    /// The options of the former Ignore Whitespace switch.
+    pub fn ignoring_whitespace(ignore: bool) -> Self {
+        Self { whitespace: if ignore { Whitespace::All } else { Whitespace::Exact }, ..Self::default() }
+    }
+
+    /// Whether the diff shows every change, so that parts of it apply to the files as they are.
+    /// A diff that leaves whitespace changes out can't be staged, discarded or reverted in parts.
+    pub fn exact(&self) -> bool {
+        self.whitespace == Whitespace::Exact
+    }
+
+    /// The `git diff` arguments for these options; hunks are never merged.
+    fn args(&self) -> Vec<String> {
+        let context = self.context.clamp(Self::MIN_CONTEXT, Self::MAX_CONTEXT);
+        let mut args = vec![format!("-U{context}"), format!("--inter-hunk-context={}", crate::metrics::DIFF_INTERHUNK_LINES)];
+        match self.whitespace {
+            Whitespace::Exact => {}
+            Whitespace::LineEnd => args.push("--ignore-space-at-eol".into()),
+            Whitespace::Amount => args.push("--ignore-space-change".into()),
+            Whitespace::All => args.push("--ignore-all-space".into()),
+        }
+        let algorithm = match self.algorithm {
+            DiffAlgorithm::Configured => None,
+            DiffAlgorithm::Myers => Some("myers"),
+            DiffAlgorithm::Minimal => Some("minimal"),
+            DiffAlgorithm::Patience => Some("patience"),
+            DiffAlgorithm::Histogram => Some("histogram"),
+        };
+        if let Some(algorithm) = algorithm {
+            args.push(format!("--diff-algorithm={algorithm}"));
+        }
+        args
+    }
+}
+
 #[allow(dead_code)] // used by tests
 pub fn file_diff(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>) -> Vec<DiffLine> {
     file_diff_opts(dir, src, path, untracked, parent, false)
@@ -1305,23 +1391,22 @@ pub fn run_utf8(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn diff_text(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, ignore_ws: bool) -> String {
-    diff_text_impl(dir, src, path, parent, ignore_ws, false, None).unwrap_or_default()
+    diff_text_impl(dir, src, path, parent, &DiffOptions::ignoring_whitespace(ignore_ws), false, None).unwrap_or_default()
 }
 pub fn diff_text_checked(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, ignore_ws: bool) -> Result<String, String> {
-    diff_text_impl(dir, src, path, parent, ignore_ws, true, None)
+    diff_text_checked_with(dir, src, path, parent, &DiffOptions::ignoring_whitespace(ignore_ws))
+}
+/// [`diff_text_checked`] made with `options`.
+pub fn diff_text_checked_with(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, options: &DiffOptions) -> Result<String, String> {
+    diff_text_impl(dir, src, path, parent, options, true, None)
 }
 
 /// `original`: the file's [`rename_source`] when the caller already has it, else it is looked up.
-fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, ignore_ws: bool, strict: bool, original: Option<&str>) -> Result<String, String> {
-    // Diff options: 3 context lines, hunks never merged.
-    let ctx = format!("-U{}", crate::metrics::DIFF_CONTEXT_LINES);
-    let inter = format!("--inter-hunk-context={}", crate::metrics::DIFF_INTERHUNK_LINES);
+fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, options: &DiffOptions, strict: bool, original: Option<&str>) -> Result<String, String> {
+    let options = options.args();
     let mut args: Vec<&str> = vec!["--no-optional-locks", "--literal-pathspecs",
-        "-c", "diff.autoRefreshIndex=false", "-c", "diff.noprefix=false", "diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv", ctx.as_str(), inter.as_str()];
-    if ignore_ws {
-        // Ignore all whitespace (git -w).
-        args.push("--ignore-all-space");
-    }
+        "-c", "diff.autoRefreshIndex=false", "-c", "diff.noprefix=false", "diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-color", "--no-ext-diff", "--no-textconv"];
+    args.extend(options.iter().map(String::as_str));
     let range;
     match src {
         DiffSource::Unstaged => {}
@@ -1333,10 +1418,8 @@ fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>
                 args.push(sha);
             }
             None => {
-                let mut a: Vec<&str> = vec!["--literal-pathspecs", "-c", "diff.noprefix=false", "show", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--format=", ctx.as_str(), inter.as_str()];
-                if ignore_ws {
-                    a.push("--ignore-all-space");
-                }
+                let mut a: Vec<&str> = vec!["--literal-pathspecs", "-c", "diff.noprefix=false", "show", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--format="];
+                a.extend(options.iter().map(String::as_str));
                 a.extend([sha.as_str(), "--", path]);
                 return if strict { run_utf8(dir, &a) } else { Ok(run(dir, &a).stdout) };
             }
@@ -1367,18 +1450,23 @@ fn diff_limit() -> Vec<DiffLine> {
 }
 
 pub fn file_diff_opts(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, ignore_ws: bool) -> Vec<DiffLine> {
-    file_diff_impl(dir, src, path, untracked, parent, ignore_ws, None)
+    file_diff_with(dir, src, path, untracked, parent, &DiffOptions::ignoring_whitespace(ignore_ws))
+}
+
+/// A file's diff made with `options`.
+pub fn file_diff_with(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, options: &DiffOptions) -> Vec<DiffLine> {
+    file_diff_impl(dir, src, path, untracked, parent, options, None)
 }
 
 /// [`file_diff_opts`] for a file whose [`rename_source`] is already known: the `original_path`
 /// [`crate::files::versions_with_limit`] found for it, or the file itself when it wasn't renamed.
 /// Finding the source compares the whole commit or working folder, so opening a diff now does
 /// that once instead of twice.
-pub fn file_diff_from(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, ignore_ws: bool, original: &str) -> Vec<DiffLine> {
-    file_diff_impl(dir, src, path, untracked, parent, ignore_ws, Some(original))
+pub fn file_diff_from(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, options: &DiffOptions, original: &str) -> Vec<DiffLine> {
+    file_diff_impl(dir, src, path, untracked, parent, options, Some(original))
 }
 
-fn file_diff_impl(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, ignore_ws: bool, original: Option<&str>) -> Vec<DiffLine> {
+fn file_diff_impl(dir: &Path, src: &DiffSource, path: &str, untracked: bool, parent: Option<&str>, options: &DiffOptions, original: Option<&str>) -> Vec<DiffLine> {
     let text = match src {
         DiffSource::Unstaged if untracked => {
             use std::io::Read;
@@ -1400,7 +1488,7 @@ fn file_diff_impl(dir: &Path, src: &DiffSource, path: &str, untracked: bool, par
             }
             t
         }
-        _ => diff_text_impl(dir, src, path, parent, ignore_ws, false, original).unwrap_or_default(),
+        _ => diff_text_impl(dir, src, path, parent, options, false, original).unwrap_or_default(),
     };
     if !diff_within_budget(&text) { return diff_limit(); }
     parse_diff(&text)
@@ -2339,14 +2427,14 @@ mod rename_source_reuse_tests {
             let versions = crate::files::versions_with_limit(dir, source, file, parent, false, false);
             assert_eq!(versions.original_path.as_deref(), expected_original, "{source:?} {file}");
             let original = versions.original_path.as_deref().unwrap_or(file);
-            let reused = file_diff_from(dir, source, file, false, parent, false, original);
+            let reused = file_diff_from(dir, source, file, false, parent, &DiffOptions::default(), original);
             assert_eq!(reused, file_diff_opts(dir, source, file, false, parent, false), "{source:?} {file}");
             assert!(reused.iter().any(|line| line.kind == DiffLineKind::Added));
         };
         let commit = DiffSource::Commit(head);
         same_diff(&commit, "new.txt", Some(&parent), Some("old.txt"));
         // The source given is used as it is: without it the file reads as all new lines.
-        let unpaired = file_diff_from(dir, &commit, "new.txt", false, Some(&parent), false, "new.txt");
+        let unpaired = file_diff_from(dir, &commit, "new.txt", false, Some(&parent), &DiffOptions::default(), "new.txt");
         assert_eq!(unpaired.iter().filter(|line| line.kind == DiffLineKind::Added).count(), 40);
 
         checked(&["mv", "new.txt", "newer.txt"]);

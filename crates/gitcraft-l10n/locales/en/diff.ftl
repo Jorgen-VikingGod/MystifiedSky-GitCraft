@@ -98,7 +98,23 @@ diff-split-view = Split View
 diff-diff-display-settings = Diff display settings
 diff-display = Display
 diff-word-wrap = Word Wrap
-diff-ignore-leading-trailing-whitespace = Ignore Leading/Trailing Whitespace
+diff-diff-options = Diff Options
+diff-whitespace = Whitespace
+diff-show-all-whitespace-changes = Show All Whitespace Changes
+diff-ignore-whitespace-at-line-ends = Ignore Whitespace at Line Ends
+diff-ignore-changes-in-indentation-and-spacing = Ignore Changes in Indentation and Spacing
+diff-ignore-all-whitespace = Ignore All Whitespace
+# Heading of the diff algorithms: how Git matches the lines of the two versions.
+diff-line-matching = Line Matching
+diff-algorithm-git-default = Git Default
+# Myers, Patience and Histogram are the names of Git's diff algorithms.
+diff-algorithm-myers = Myers
+diff-algorithm-minimal = Minimal
+diff-algorithm-patience = Patience
+diff-algorithm-histogram = Histogram
+# Beside a number: how many unchanged lines show around each change.
+diff-context-lines = Context lines
+diff-reset-diff-options = Reset Diff Options
 diff-preview-the-markdown = Preview the Markdown
 diff-show-the-markdown-code = Show the Markdown code
 diff-find-in-file = Find in file
