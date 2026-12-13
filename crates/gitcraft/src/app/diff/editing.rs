@@ -1800,3 +1800,20 @@ fn headless_expand_selection_keeps_rust_closure_arguments_together() {
         assert_eq!(&text[next], expected);
     }
 }
+
+#[test]
+fn headless_expand_selection_recognizes_prefixed_closures_and_lambdas() {
+    for (path, text, selected, expected) in [
+        ("a.rs", "run(move |x, y| x + y, last);", "x", "move |x, y| x + y"),
+        ("a.rs", "run(async move |x: i32, y| calc(x, y), last);", "x", "async move |x: i32, y| calc(x, y)"),
+        ("a.rs", "run(move /* note */ |x, y| x | y, last);", "y", "move /* note */ |x, y| x | y"),
+        ("a.rs", "run(move || x, y + z);", "y", "y + z"),
+        ("a.rs", "run(mask | flags, x + y);", "mask", "mask | flags"),
+        ("a.py", "run(lambda x, y: x + y, last)", "y", "lambda x, y: x + y"),
+        ("a.py", "def f(x: int, y: int):", "x", "x: int"),
+    ] {
+        let start = text.find(selected).unwrap();
+        let next = expand_bytes(Some(path), text, start..start + selected.len()).unwrap();
+        assert_eq!(&text[next], expected, "{text}");
+    }
+}

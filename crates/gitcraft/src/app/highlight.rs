@@ -187,13 +187,18 @@ pub(super) fn structure(path: &str, text: &str, mut span: impl FnMut(std::ops::R
     let mut scopes = ScopeStack::new();
     let mut stack = Vec::new();
     let mut pairs = BTreeMap::new();
-    // A comma in type arguments or Rust closure parameters belongs to the
-    // current argument. Require both Rust scopes so ordinary parameters still split.
+    // Parameter-list commas inside an anonymous function belong to the
+    // current argument. Ordinary function parameters must still split.
     static INNER_COMMAS: LazyLock<ScopeSelectors> = LazyLock::new(|| {
         "meta.generic, meta.type.parameters, meta.type.arguments, meta.template, \
-         meta.function.closure.rust meta.function.parameters.rust"
+         meta.function.closure.rust meta.function.parameters.rust, \
+         meta.function.inline.parameters.python punctuation.separator.parameters.python"
             .parse().expect("valid scope selector")
     });
+    // Syntect treats the pipes after Rust move/async as bitwise operators.
+    // Track a prefixed closure on its containing delimiter, keeping nested calls independent.
+    let rust = syntax.file_extensions.iter().any(|ext| ext == "rs");
+    let mut prefix = false;
     let mut literal = None;
     let mut offset = 0;
     for (row, line) in text.split_inclusive('\n').enumerate() {
@@ -212,16 +217,22 @@ pub(super) fn structure(path: &str, text: &str, mut span: impl FnMut(std::ops::R
                 for (i, byte) in line.as_bytes()[from..to].iter().copied().enumerate() {
                     let at = offset + from + i;
                     match byte {
-                        b'(' | b'[' | b'{' => stack.push((byte, at, at + 1)),
+                        b'(' | b'[' | b'{' => stack.push((byte, at, at + 1, false)),
+                        b'|' if rust => {
+                            if let Some((_, _, _, parameters)) = stack.last_mut() {
+                                *parameters = prefix && !*parameters;
+                            }
+                            prefix = false;
+                        }
                         b',' if INNER_COMMAS.does_match(scopes.as_slice()).is_none() => {
-                            if let Some((b'(' | b'[', _, start)) = stack.last_mut() {
+                            if let Some((b'(' | b'[', _, start, false)) = stack.last_mut() {
                                 span(*start..at);
                                 *start = at + 1;
                             }
                         }
                         b')' | b']' | b'}' => {
                             let open = match byte { b')' => b'(', b']' => b'[', _ => b'{' };
-                            if let Some((kind, first, start)) = stack.pop() && open == kind {
+                            if let Some((kind, first, start, _)) = stack.pop() && open == kind {
                                 if kind != b'{' && start > first + 1 {
                                     span(start..at);
                                 }
@@ -230,6 +241,12 @@ pub(super) fn structure(path: &str, text: &str, mut span: impl FnMut(std::ops::R
                             }
                         }
                         _ => {}
+                    }
+                }
+                if rust {
+                    let token = line[from..to].trim();
+                    if !token.is_empty() {
+                        prefix = matches!(token, "move" | "async");
                     }
                 }
             } else if from < to {
