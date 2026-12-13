@@ -1,12 +1,13 @@
 //! The editor minimap: a zoomed-out copy of the text right of it, two points per row and a
 //! fraction of a point per character, in the editor's syntax colours. Behind the text it marks
-//! added and removed lines, search matches and conflict markers, and a slider covers the rows
+//! added, modified and removed lines, search matches and conflicts. Right-edge lanes show staged
+//! and unstaged changes. A slider covers the rows
 //! the editor shows. Clicking or dragging moves the slider and the wheel scrolls the editor.
 //!
 //! Adapted from rustext's code editor minimap (`crates/rustext-egui/src/code_editor/minimap.rs`
 //! at b306fe6, GPL-3.0-only, <https://github.com/zeuros/rustext>), the same licence as GitCraft.
 
-use super::{ACCENT, p, split_view::Scroll};
+use super::{ACCENT, BAD, GOOD, git_gutter::Change, p, split_view::Scroll};
 use crate::app::highlight::Runs;
 use egui::epaint::text::Glyph;
 use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -38,6 +39,28 @@ pub(super) struct Mark {
     pub lane: Option<Color32>,
     /// The row's line has a search match.
     pub found: bool,
+    /// Staged, then unstaged, at the right edge. A row may have both.
+    pub git: [bool; 2],
+}
+
+impl Mark {
+    fn line(change: Change) -> Color32 {
+        match change {
+            Change::Added => GOOD,
+            Change::Modified => ACCENT,
+            Change::Removed => BAD,
+        }
+    }
+
+    pub(super) fn source(status: [Option<Change>; 2], fallback: impl FnOnce() -> Option<Change>) -> Self {
+        let lane = status[1].or(status[0]).or_else(fallback).map(Self::line);
+        Self {
+            lane,
+            tint: lane.map(|color| color.gamma_multiply(0.25)),
+            git: status.map(|kind| kind.is_some()),
+            ..Default::default()
+        }
+    }
 }
 
 /// One visual row of the editor, as the minimap draws it.
@@ -119,11 +142,16 @@ fn geometry_id(id: Id) -> Id {
 
 /// Handles the pointer on the minimap with the editor's geometry from the last frame, before the
 /// editor shows, so a drag moves the text in the same frame. Returns the new scroll offset.
-pub(super) fn interact(ui: &Ui, id: Id, rect: Rect) -> Option<f32> {
+pub(super) fn interact(ui: &Ui, id: Id, rect: Rect, git: bool) -> Option<f32> {
     let response = ui.interact(rect, id, Sense::click_and_drag());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Slider, ui.is_enabled(), tr!("diff-minimap"))
     });
+    let response = if git {
+        response.on_hover_ui(|ui| { ui.label(tr!("diff-minimap-status")); })
+    } else {
+        response
+    };
     let (rows, scroll) = ui.data(|data| data.get_temp::<(usize, Scroll)>(geometry_id(id)))?;
     let layout = layout(rect.height(), rows, scroll);
     let grip_id = id.with("grip");
@@ -174,7 +202,7 @@ pub(super) fn paint<'a>(
     painter.vline(rect.left(), rect.y_range(), Stroke::new(1.0, colors.line));
     let layout = layout(rect.height(), rows, scroll);
     let left = rect.left() + LANE + PADDING;
-    let column = (rect.width() - LANE - 2.0 * PADDING) / COLUMNS as f32;
+    let column = (rect.width() - 3.0 * LANE - 2.0 * PADDING) / COLUMNS as f32;
     let shown = (rect.height() / ROW_HEIGHT) as usize + 1;
     for index in layout.first_row..(layout.first_row + shown).min(rows) {
         let top = rect.top() + (index - layout.first_row) as f32 * ROW_HEIGHT;
@@ -199,6 +227,13 @@ pub(super) fn paint<'a>(
         }
         if let Some(lane) = mark.lane {
             band(rect.left() + 1.0, rect.left() + 1.0 + LANE, lane);
+        }
+        let middle = rect.right() - LANE;
+        if mark.git[0] {
+            band(middle - LANE, middle, GOOD);
+        }
+        if mark.git[1] {
+            band(middle, rect.right(), ACCENT);
         }
         paint_text(glyphs.iter().map(|glyph| glyph.chr), runs, byte, ink, |from, to, color| {
             let x = |at: usize| left + at as f32 * column;
@@ -285,6 +320,44 @@ mod tests {
             viewport,
             total,
         }
+    }
+
+    #[test]
+    fn modified_rows_are_distinct_even_without_git_lanes() {
+        let mark = |kind| Mark::source([None, None], || Some(kind));
+        assert_eq!(mark(Change::Added).lane, Some(GOOD));
+        assert_eq!(mark(Change::Modified).lane, Some(ACCENT));
+        assert_eq!(mark(Change::Removed).lane, Some(BAD));
+        assert_eq!(mark(Change::Modified).git, [false, false]);
+    }
+
+    #[test]
+    fn headless_million_line_minimap_only_visits_visible_rows_and_keeps_both_git_lanes() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDTH, 400.0));
+        let visited = std::cell::Cell::new(0);
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            visited.set(0);
+            paint(ui, ui.scope_id(), rect, 1_000_000, scroll(9_999_500.0, 1_000.0, 20_000_000.0), Color32::WHITE, |index| {
+                visited.set(visited.get() + 1);
+                assert!((499_900..=500_100).contains(&index));
+                let mark = if index == 500_000 {
+                    let status = [Some(Change::Added), Some(Change::Modified)];
+                    Mark { found: true, ..Mark::source(status, || None) }
+                } else {
+                    Mark::default()
+                };
+                Row { glyphs: &[], runs: None, byte: 0, mark }
+            });
+        });
+        output.textures_delta.clear();
+        assert_eq!(visited.get(), 201);
+        let painted = |x, color| output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Rect(r) if r.fill == color && r.rect.left() == x && r.rect.top() == 200.0
+        ));
+        assert!(painted(1.0, ACCENT));
+        assert!(painted(WIDTH - 2.0 * LANE, GOOD));
+        assert!(painted(WIDTH - LANE, ACCENT));
     }
 
     #[test]

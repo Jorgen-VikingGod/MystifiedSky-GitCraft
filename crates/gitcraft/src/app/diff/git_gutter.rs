@@ -78,12 +78,35 @@ fn working_row(changes: &[Edit], index: usize) -> usize {
     }
 }
 
-fn marks(changes: &[Edit], working: &[Edit], count: usize) -> BTreeMap<usize, Vec<usize>> {
-    let mut rows = BTreeMap::<usize, Vec<usize>>::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Change {
+    Added,
+    Modified,
+    Removed,
+}
+
+struct Marker {
+    hunks: Vec<usize>,
+    change: Change,
+}
+
+fn marks(changes: &[Edit], working: &[Edit], count: usize) -> BTreeMap<usize, Marker> {
+    let mut rows = BTreeMap::new();
     for change in changes {
         for index in change.new..change.new + change.added.max(1) {
             let row = working_row(working, index).min(count.saturating_sub(1));
-            let hunks = rows.entry(row).or_default();
+            let kind = if change.added == 0 {
+                Change::Removed
+            } else if index - change.new < change.removed {
+                Change::Modified
+            } else {
+                Change::Added
+            };
+            let marker = rows.entry(row).or_insert_with(|| Marker { hunks: Vec::new(), change: kind });
+            if marker.change != kind {
+                marker.change = Change::Modified;
+            }
+            let hunks = &mut marker.hunks;
             if hunks.last() != Some(&change.hunk) {
                 hunks.push(change.hunk);
             }
@@ -97,7 +120,7 @@ pub struct GitGutter {
     key: Option<(u64, DiffOptions, bool)>,
     count: usize,
     working: Vec<Edit>,
-    rows: [BTreeMap<usize, Vec<usize>>; 2],
+    rows: [BTreeMap<usize, Marker>; 2],
     staged: Option<Vec<DiffLine>>,
     pending: Option<mpsc::Receiver<Vec<DiffLine>>>,
     action: Option<(HunkAction, usize)>,
@@ -162,13 +185,19 @@ impl GitGutter {
         }
     }
 
+    /// Only query the visible minimap rows. The gutter already mapped staged rows
+    /// through worktree edits, including any deletions anchored to a surviving row.
+    pub(super) fn changes(&self, line: usize) -> [Option<Change>; 2] {
+        self.rows.each_ref().map(|rows| rows.get(&line).map(|mark| mark.change))
+    }
+
     pub fn width(&self) -> f32 {
         if self.key.is_some() { 20.0 } else { 0.0 }
     }
 
     pub fn paint(&mut self, ui: &mut Ui, id: Id, line: usize, at: Pos2, height: f32) {
         for (lane, rows) in self.rows.iter().enumerate() {
-            let Some(hunks) = rows.get(&line) else {
+            let Some(Marker { hunks, .. }) = rows.get(&line) else {
                 continue;
             };
             let area = Rect::from_min_size(at + vec2(10.0 * lane as f32, 0.0), vec2(10.0, height));
@@ -272,9 +301,19 @@ mod tests {
             "@@ -1,2 +1,2 @@\n-old\n+1\n 2\n@@ -4 +4 @@\n-old\n+4\n",
         ));
         let mapped = marks(&staged, &working, 5);
-        assert_eq!(mapped[&2], [0]);
-        assert_eq!(mapped[&4], [1]);
-        assert_eq!(marks(&working, &[], 5)[&4], [0]);
+        let gutter = GitGutter {
+            rows: [mapped, marks(&working, &[], 5)],
+            ..Default::default()
+        };
+        use Change::*;
+        assert_eq!(gutter.changes(0), [None, Some(Added)]);
+        assert_eq!(gutter.changes(2), [Some(Modified), None]);
+        assert_eq!(gutter.changes(3), [None, Some(Removed)]);
+        assert_eq!(gutter.changes(4), [Some(Modified), Some(Modified)]);
+        let mapped = &gutter.rows[0];
+        assert_eq!(mapped[&2].hunks, [0]);
+        assert_eq!(mapped[&4].hunks, [1]);
+        assert_eq!(marks(&working, &[], 5)[&4].hunks, [0]);
     }
 
     #[test]
@@ -325,13 +364,13 @@ mod tests {
         let unstaged = read(DiffSource::Unstaged);
         let staged = read(DiffSource::Staged);
         let rows = marks(&edits(&staged), &edits(&unstaged), 41);
-        apply(PatchOp::Unstage, rows[&21][0], &staged).unwrap();
+        apply(PatchOp::Unstage, rows[&21].hunks[0], &staged).unwrap();
         assert_eq!(run(&["show", ":example.txt"]), base);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), working);
         assert!(apply(PatchOp::Stage, 0, &unstaged).is_err());
         let fresh = read(DiffSource::Unstaged);
         let rows = marks(&edits(&fresh), &[], 41);
-        apply(PatchOp::Stage, rows[&39][0], &fresh).unwrap();
+        apply(PatchOp::Stage, rows[&39].hunks[0], &fresh).unwrap();
         assert_eq!(
             run(&["show", ":example.txt"]),
             base.replace("row 38\n", "later\n")
@@ -349,8 +388,8 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let mut gutter = GitGutter::default();
-            gutter.rows[0].insert(7, vec![2]);
-            gutter.rows[1].insert(7, vec![4]);
+            gutter.rows[0].insert(7, Marker { hunks: vec![2], change: Change::Modified });
+            gutter.rows[1].insert(7, Marker { hunks: vec![4], change: Change::Modified });
             let render = |gutter: &mut GitGutter, events| {
                 let mut output = ctx.run_ui(
                     RawInput {
@@ -412,7 +451,7 @@ mod tests {
         let diff = edits(&parse_diff(
             "@@ -1 +1 @@\n-one\n+1\n@@ -8,2 +8 @@\n 8\n-9\n\\ No newline at end of file",
         ));
-        assert_eq!(marks(&diff, &[], 8)[&7], [1]);
+        assert_eq!(marks(&diff, &[], 8)[&7].hunks, [1]);
         assert_eq!(working_row(&diff, 9), 8);
     }
 }

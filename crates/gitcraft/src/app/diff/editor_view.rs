@@ -5,7 +5,7 @@ use super::unicode_highlight::{self, Report};
 use super::{
     ACCENT, App, BAD, DiffUi, FileHighlightKey, FileLines, FileRevision, GOOD, GUTTER, ParseCache,
     REMOVED, VIRTUAL_PREVIEW_THRESHOLD, editing, editor_id, file_lines, folding, highlight,
-    minimap, p,
+    git_gutter::{Change, GitGutter}, minimap, p,
     go_to,
     split_view::{self, LineTops, Pane, Scroll, Sync},
     syntax_runs, widgets,
@@ -103,7 +103,7 @@ pub(super) struct FileEditor<'a> {
 }
 
 pub(super) fn file_editor(ui: &mut Ui, d: &mut DiffUi, file: FileEditor<'_>) {
-    show_file_editor(ui, d, file, false, None);
+    show_file_editor(ui, d, file, false, None, None);
 }
 
 fn show_file_editor(
@@ -112,6 +112,7 @@ fn show_file_editor(
     mut file: FileEditor<'_>,
     track_scroll: bool,
     old_unicode: Option<&Report>,
+    comparison: Option<&Comparison>,
 ) -> Pane {
     let shown = d.draft.as_deref().unwrap_or(file.base);
     let revision = (file.generation, d.draft.as_ref().map(|_| d.edits));
@@ -164,7 +165,7 @@ fn show_file_editor(
         }
     }
     if file.editable || shown.len() <= VIRTUAL_PREVIEW_THRESHOLD {
-        editor(ui, d, file, revision, reveal, track_scroll, old_unicode)
+        editor(ui, d, file, revision, reveal, track_scroll, old_unicode, comparison)
     } else {
         d.folds.update(revision, file.file, shown, file.prefs.tab);
         if let Some(line) = file.jump {
@@ -309,6 +310,7 @@ pub(super) fn edit_comparison(
             },
             false,
             reports.map(|pair| pair[0].as_ref()),
+            comparison,
         );
         return;
     }
@@ -435,6 +437,7 @@ pub(super) fn edit_comparison(
         },
         !aligned,
         None,
+        comparison,
         )
     };
     let panes = [&old_pane, &new_pane];
@@ -780,6 +783,7 @@ fn editor(
     reveal: bool,
     track_scroll: bool,
     old_unicode: Option<&Report>,
+    comparison: Option<&Comparison>,
 ) -> Pane {
     let FileEditor {
         file,
@@ -1137,7 +1141,7 @@ fn editor(
     let (body, map) = minimap::reserve(ui.available_rect_before_wrap(), prefs.minimap && !track_scroll);
     let map_id = id.with("minimap");
     if let Some(rect) = map
-        && let Some(offset) = minimap::interact(ui, map_id, rect)
+        && let Some(offset) = minimap::interact(ui, map_id, rect, !had_draft && d.git_gutter.width() > 0.0)
     {
         area = area.vertical_scroll_offset(offset);
     }
@@ -1548,6 +1552,8 @@ fn editor(
             &galley,
             &output,
             MinimapSource {
+                git: (!had_draft && !changed && mutations.get() == 0).then_some(&d.git_gutter),
+                comparison,
                 positions: &projection.positions,
                 offsets: d
                     .editor_cache
@@ -1628,6 +1634,8 @@ fn editor(
 
 /// What the minimap needs to know about the editor's rows.
 struct MinimapSource<'a> {
+    git: Option<&'a GitGutter>,
+    comparison: Option<&'a Comparison>,
     positions: &'a folding::Positions,
     /// The first character of each visual row, when rows and lines differ (wrapping).
     offsets: Option<&'a [usize]>,
@@ -1648,6 +1656,8 @@ fn paint_minimap<R>(
     source: MinimapSource<'_>,
 ) {
     let MinimapSource {
+        git,
+        comparison,
         positions,
         offsets,
         runs,
@@ -1701,10 +1711,15 @@ fn paint_minimap<R>(
                     line.removed.and_then(|old| old_runs.get(old))
                 }
                 Some(line) => {
-                    if added.get(line.original) == Some(&true) {
-                        mark.tint = Some(GOOD.gamma_multiply(0.25));
-                        mark.lane = Some(GOOD);
-                    }
+                    let status = git.map(|gutter| gutter.changes(line.original)).unwrap_or_default();
+                    mark = minimap::Mark::source(status, || {
+                        if added.get(line.original) != Some(&true) {
+                            return None;
+                        }
+                        let paired = comparison.is_some_and(|cmp| cmp.split_index.lines[1]
+                            .row(line.original).is_some_and(|row| cmp.split[row].left.is_some()));
+                        Some(if paired { Change::Modified } else { Change::Added })
+                    });
                     mark.found = found.is_some_and(|found| found.binary_search(&line.original).is_ok());
                     runs.get(line.original)
                 }

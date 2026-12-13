@@ -296,6 +296,7 @@ diff-select-all = Select All
 diff-diff-overview = Diff overview
 # The zoomed-out map of the file beside the editor, for screen readers.
 diff-minimap = Minimap
+diff-minimap-status = On the left, green marks additions, blue marks edits and red marks deletions. The two lanes on the right show staged changes first and unstaged changes second.
 
 ## git_gutter.rs
 
