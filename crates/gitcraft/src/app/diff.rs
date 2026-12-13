@@ -1134,6 +1134,13 @@ impl App {
             let empty = (dark, Vec::new(), Vec::new());
             let hl = cache.hl.as_ref().filter(|h| h.0 == dark).unwrap_or(&empty);
             let comparison_id = ui.scope_id().with(("cmp", &key));
+            // Lines that differ only by CRLF and LF compare as unchanged; this says what changed.
+            if let Some([old, new]) = comparison.and_then(|cmp| cmp.line_endings) {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(egui::RichText::new(tr!("diff-only-the-line-endings-changed", old = old.key(), new = new.key())).color(c.fg3)).wrap());
+                });
+            }
             if editing {
                 let prefs = self.file_editor_prefs(ui.ctx(), Some(cache));
                 let file = FileEditor { file: &target.file, base: v.new.as_deref().unwrap_or(""),

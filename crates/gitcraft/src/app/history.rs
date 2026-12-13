@@ -361,6 +361,9 @@ impl App {
                     texts: [v.old.as_deref().unwrap_or(""), v.new.as_deref().unwrap_or("")],
                     unicode: cache.unicode.as_ref(),
                 };
+                if let Some([old, new]) = cmp.line_endings {
+                    ui.label(tr!("diff-only-the-line-endings-changed", old = old.key(), new = new.key()));
+                }
                 super::diff::compare_view(ui, ui.scope_id().with(("hist_cmp", &key)), (cache.generation, matching), None, cmp, &prefs, split, wrap, hl, source, false, false, &mut r.diff_ui.jump, None, None);
             }
             _ => {

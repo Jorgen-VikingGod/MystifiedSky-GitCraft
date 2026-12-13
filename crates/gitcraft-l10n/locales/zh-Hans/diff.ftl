@@ -39,6 +39,17 @@ diff-line-endings = 换行符
 diff-keep-normal-save-behavior = 保持常规保存方式
 diff-convert-all-to-lf = 全部转换为 LF
 diff-convert-all-to-crlf = 全部转换为 CRLF
+# $old and $new are crlf, lf or mixed: the line breaks before and after.
+diff-only-the-line-endings-changed =
+    仅换行符发生了变化，从 { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF 与 LF 混合
+    } 变为 { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF 与 LF 混合
+    }。所有行均显示为未更改。
 diff-preview = 预览
 diff-review-file-format = 审阅文件格式
 diff-file-format-preview-unavailable = 文件格式预览不可用
