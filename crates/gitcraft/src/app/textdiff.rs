@@ -78,12 +78,23 @@ fn tokens(text: &str) -> Vec<Range<usize>> {
 
 /// The changed words of `line` compared with `other` (byte ranges), when the lines are similar
 /// enough for that to read well.
-pub fn changed_words(line: &str, other: &str) -> Option<Vec<Range<usize>>> {
+pub fn changed_words(line: &str, other: &str, characters: bool) -> Option<Vec<Range<usize>>> {
+    use unicode_segmentation::UnicodeSegmentation;
     if line == other || line.len() > 1000 || other.len() > 1000 {
         return None;
     }
-    let words = tokens(line);
-    let compare = tokens(other);
+    let parts = |s: &str| {
+        if characters {
+            s.grapheme_indices(true).take(101).map(|(at,g)|at..at+g.len()).collect()
+        } else {tokens(s)}
+    };
+    let mut words = parts(line);
+    let mut compare = parts(other);
+    // Bound the LCS grid to 101 by 101 cells, falling back to word marks on long lines.
+    if characters && (words.len()>100 || compare.len()>100) {
+        words=tokens(line);
+        compare=tokens(other);
+    }
     if words.len() > 100 || compare.len() > 100 {
         return None;
     }
@@ -660,10 +671,10 @@ mod tests {
 
     #[test]
     fn words_that_changed() {
-        let marks = changed_words("let total = sum(a, b);", "let total = add(a, b);").unwrap();
+        let marks = changed_words("let total = sum(a, b);", "let total = add(a, b);", false).unwrap();
         assert_eq!(marks.len(), 1);
         assert_eq!(&"let total = sum(a, b);"[marks[0].clone()], "sum");
-        assert!(changed_words("completely", "different words here").is_none());
+        assert!(changed_words("completely", "different words here", false).is_none());
     }
 
     #[test]
@@ -752,4 +763,23 @@ fn blank_line_filter_matches_git_control_whitespace() {
     }
     let mixed = compare_worktree("base\n", "base\n\x0bx\x0c\n", Matching::of(&options), false);
     assert_eq!((mixed.added, mixed.removed), (1, 0));
+}
+
+#[test]
+fn character_marks_keep_combining_sequences_intact() {
+    let text = "let abc = 'e\u{301}';";
+    let marks=changed_words(text,"let adc = 'a';",true).unwrap();
+    assert_eq!(marks.into_iter().map(|r| &text[r]).collect::<Vec<_>>(),["b","e\u{301}"]);
+}
+
+#[test]
+fn character_marks_fall_back_to_word_marks_beyond_the_grapheme_limit() {
+    // Exceed 100 graphemes but stay below the word-token budget.
+    let prefix = "word ".repeat(25);
+    let a = format!("{prefix}before");
+    let b = format!("{prefix}after");
+    let words = changed_words(&a, &b, false).expect("word marks fit within the budget");
+    assert_eq!(words.len(), 1);
+    assert_eq!(&a[words[0].clone()], "before");
+    assert_eq!(changed_words(&a, &b, true), Some(words));
 }

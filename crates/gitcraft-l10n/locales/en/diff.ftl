@@ -347,3 +347,4 @@ diff-formatter-endings = LF × { $lf }, CRLF × { $crlf }, { $final_break }
 diff-formatter-endings-before = Current line endings: { $details }
 diff-formatter-endings-after = Formatted line endings: { $details }
 diff-ignore-blank-lines = Ignore Changes to Blank Lines
+diff-character-marks = Highlight Changed Characters Within Words
