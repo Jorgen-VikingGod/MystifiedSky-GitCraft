@@ -164,6 +164,20 @@ diff-unstage-lines =
         [one] Unstage { $count } Line
        *[other] Unstage { $count } Lines
     }
+diff-stash-lines =
+    { $count ->
+        [one] Stash { $count } Line
+       *[other] Stash { $count } Lines
+    }
+diff-select-all-changes-in-hunk = Select All Changes in Hunk
+diff-clear-line-selection = Clear Line Selection
+diff-copy-lines =
+    { $count ->
+        [one] Copy { $count } Line
+       *[other] Copy { $count } Lines
+    }
+# Copies the hunk as unified diff text: its @@ header and its lines with +, - or a space.
+diff-copy-hunk = Copy Hunk
 diff-revert-hunk-in-working-tree = Revert Hunk in Working Tree
 diff-revert-lines-in-working-tree =
     { $count ->

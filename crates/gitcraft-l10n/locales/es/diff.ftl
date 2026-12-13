@@ -150,6 +150,19 @@ diff-unstage-lines =
         [one] Retirar { $count } línea
        *[other] Retirar { $count } líneas
     }
+diff-stash-lines =
+    { $count ->
+        [one] Guardar { $count } línea en un stash
+       *[other] Guardar { $count } líneas en un stash
+    }
+diff-select-all-changes-in-hunk = Seleccionar todos los cambios del fragmento
+diff-clear-line-selection = Borrar la selección de líneas
+diff-copy-lines =
+    { $count ->
+        [one] Copiar { $count } línea
+       *[other] Copiar { $count } líneas
+    }
+diff-copy-hunk = Copiar fragmento
 diff-revert-hunk-in-working-tree = Revertir fragmento en el árbol de trabajo
 diff-revert-lines-in-working-tree =
     { $count ->

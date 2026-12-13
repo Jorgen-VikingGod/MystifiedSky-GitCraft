@@ -185,6 +185,83 @@ fn feature_stash_modes_keep_the_live_index_and_unselected_work() {
     assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "base\n");
 }
 
+/// The hunk view's line actions (its buttons and its right-click menu) change only the lines
+/// they name: not the rest of the hunk, not the file's other hunks and not other files, staged
+/// or not.
+#[test]
+fn single_line_patches_leave_other_lines_hunks_and_files_alone() {
+    use crate::files::PatchOp;
+    let fixture = fixture("gitcraft-single-line-patches-");
+    let dir = fixture.path();
+    let repo = dir.to_string_lossy();
+    let engine = Engine::default();
+    let numbered = |lines: &[&str]| lines.iter().map(|line| format!("{line}\n")).collect::<String>();
+    let base: Vec<String> = (1..=20).map(|n| format!("l{n}")).collect();
+    let base: Vec<&str> = base.iter().map(String::as_str).collect();
+    std::fs::write(dir.join("f.txt"), numbered(&base)).unwrap();
+    std::fs::write(dir.join("other.txt"), "other\n").unwrap();
+    std::fs::write(dir.join("staged.txt"), "staged\n").unwrap();
+    assert!(git::run(dir, &["add", "."]).ok);
+    assert!(git::run(dir, &["commit", "-qm", "lines"]).ok);
+    // Two hunks in f.txt: l2 -> L2 with x added after it, and l19 -> L19.
+    let mut work = base.clone();
+    work[1] = "L2";
+    work.insert(2, "x");
+    work[19] = "L19";
+    std::fs::write(dir.join("f.txt"), numbered(&work)).unwrap();
+    std::fs::write(dir.join("other.txt"), "other edit\n").unwrap();
+    std::fs::write(dir.join("staged.txt"), "staged edit\n").unwrap();
+    assert!(git::run(dir, &["add", "staged.txt"]).ok);
+    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+    let index = |file: &str| git::run(dir, &["show", &format!(":{file}")]).stdout;
+    let diff = |source: &git::DiffSource| git::file_diff_opts(dir, source, "f.txt", false, None, false);
+    // The hunk lines the actions below name.
+    let body = |lines: &[git::DiffLine], hunk: usize| -> Vec<String> {
+        let mut hunks = lines.split(|line| line.kind == git::DiffLineKind::Hunk).skip(1);
+        hunks.nth(hunk).unwrap().iter().map(|line| line.text.clone()).collect()
+    };
+    let unstaged = diff(&git::DiffSource::Unstaged);
+    assert_eq!(body(&unstaged, 0)[..4], ["l1", "l2", "L2", "x"]);
+    assert_eq!(body(&unstaged, 1)[3..5], ["l19", "L19"]);
+    let untouched = |work_f: &str, index_f: &str| {
+        assert_eq!(read("f.txt"), work_f);
+        assert_eq!(index("f.txt"), index_f);
+        assert_eq!(read("other.txt"), "other edit\n");
+        assert_eq!(index("other.txt"), "other\n");
+        assert_eq!(read("staged.txt"), "staged edit\n");
+        assert_eq!(index("staged.txt"), "staged edit\n");
+    };
+
+    // Stage only the added "x".
+    let result = engine.perform(&repo, Action::Patch { options: Default::default(), file: "f.txt".into(), untracked: false, op: PatchOp::Stage, hunk: 0, lines: Some(vec![3]), expected: unstaged });
+    assert!(result.ok, "{}", result.message);
+    let mut staged_x = base.clone();
+    staged_x.insert(2, "x");
+    untouched(&numbered(&work), &numbered(&staged_x));
+
+    // Unstage it again: the index is as before.
+    let staged = diff(&git::DiffSource::Staged);
+    assert_eq!(body(&staged, 0)[2], "x");
+    let result = engine.perform(&repo, Action::Patch { options: Default::default(), file: "f.txt".into(), untracked: false, op: PatchOp::Unstage, hunk: 0, lines: Some(vec![2]), expected: staged });
+    assert!(result.ok, "{}", result.message);
+    untouched(&numbered(&work), &numbered(&base));
+
+    // Discard the second hunk's change only.
+    let result = engine.perform(&repo, Action::Patch { options: Default::default(), file: "f.txt".into(), untracked: false, op: PatchOp::Discard, hunk: 1, lines: Some(vec![3, 4]), expected: diff(&git::DiffSource::Unstaged) });
+    assert!(result.ok, "{}", result.message);
+    let mut discarded = work.clone();
+    discarded[19] = "l19";
+    untouched(&numbered(&discarded), &numbered(&base));
+
+    // Stash only "x": the worktree keeps L2, the stash holds x, the index is unchanged.
+    let result = engine.perform(&repo, Action::StashHunk { options: Default::default(), file: "f.txt".into(), hunk: 0, lines: Some(vec![3]), expected: diff(&git::DiffSource::Unstaged) });
+    assert!(result.ok, "{}", result.message);
+    let mut stashed = discarded.clone();
+    stashed.remove(2);
+    untouched(&numbered(&stashed), &numbered(&base));
+    assert!(git::run(dir, &["show", "stash@{0}:f.txt"]).stdout.contains("\nx\n"));
+}
+
 /// The diff options change what a file's diff shows, and parts of a diff made with them apply to
 /// exactly the lines shown. A diff that leaves whitespace changes out can't be applied in parts.
 #[test]

@@ -1,0 +1,1 @@
+Right-click a line or the header of a hunk in the hunk view for its actions: stage, unstage, stash, discard or revert the clicked line, the picked lines or the whole hunk, pick every change in the hunk, and copy lines or the hunk as diff text.
