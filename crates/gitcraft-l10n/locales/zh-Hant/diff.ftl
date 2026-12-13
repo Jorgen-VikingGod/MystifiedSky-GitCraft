@@ -175,6 +175,7 @@ diff-loading-image = 正在載入影像…
 diff-could-not-preview-this-image = 無法預覽此影像
 
 diff-json-syntax-error = JSON 語法錯誤。{ $error }
+diff-synchronize-scrolling = 同步捲動
 diff-resize-comparison-panes = 調整比較窗格大小
 diff-original = 原始
 diff-modified = 修改後

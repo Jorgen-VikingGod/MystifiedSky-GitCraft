@@ -229,6 +229,8 @@ diff-could-not-preview-this-image = Could not preview this image
 ## editor_view.rs
 
 diff-json-syntax-error = JSON syntax error. { $error }
+# A switch in the Split view: both sides scroll together while it is on.
+diff-synchronize-scrolling = Synchronize Scrolling
 diff-resize-comparison-panes = Resize comparison panes
 diff-original = Original
 diff-modified = Modified

@@ -1,0 +1,1 @@
+Turn off Synchronize Scrolling in the Split view to scroll each side on its own, for example to compare a block with one that moved elsewhere in the file. It stays off for the open file; turning it back on lines the sides up again.

@@ -225,6 +225,7 @@ diff-could-not-preview-this-image = Impossible de prévisualiser cette image
 ## editor_view.rs
 
 diff-json-syntax-error = Erreur de syntaxe JSON. { $error }
+diff-synchronize-scrolling = Synchroniser le défilement
 diff-resize-comparison-panes = Redimensionner les volets de comparaison
 diff-original = Original
 diff-modified = Modifié

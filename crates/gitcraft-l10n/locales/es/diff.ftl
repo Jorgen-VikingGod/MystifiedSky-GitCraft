@@ -210,6 +210,7 @@ diff-no-image = Sin imagen
 diff-loading-image = Cargando imagen…
 diff-could-not-preview-this-image = No se pudo previsualizar esta imagen
 diff-json-syntax-error = Error de sintaxis JSON. { $error }
+diff-synchronize-scrolling = Sincronizar el desplazamiento
 diff-resize-comparison-panes = Cambiar el tamaño de los paneles de comparación
 diff-original = Original
 diff-modified = Modificado

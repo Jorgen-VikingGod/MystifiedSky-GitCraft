@@ -101,6 +101,8 @@ pub struct DiffUi {
     pub(super) editor_positions: Option<Arc<folding::Positions>>,
     pub(super) editor_cache: editor_view::EditorCache,
     pub(super) comparison_change: Option<usize>,
+    /// The Split view's panes scroll on their own, while this file is open.
+    pub(super) split_unsynced: bool,
     pub(super) go_to: go_to::GoToLine,
     /// Next (`true`) or Previous change, asked for from the keyboard for the next frame.
     pub(super) change_request: Option<bool>,
@@ -883,6 +885,10 @@ impl App {
                                         ui.close();
                                     }
                                 }
+                                if mode == "split" && ui.selectable_label(!r.diff_ui.split_unsynced, tr!("diff-synchronize-scrolling")).clicked() {
+                                    r.diff_ui.split_unsynced = !r.diff_ui.split_unsynced;
+                                    ui.close();
+                                }
                             }
                         });
                     } else {
@@ -906,6 +912,9 @@ impl App {
                                 if toggle(ui, icon, label, requested_mode == mode) {
                                     later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
                                 }
+                            }
+                            if mode == "split" && toggle(ui, Icon::Lock, tr!("diff-synchronize-scrolling"), !r.diff_ui.split_unsynced) {
+                                r.diff_ui.split_unsynced = !r.diff_ui.split_unsynced;
                             }
                         }
                     }
@@ -1141,12 +1150,13 @@ impl App {
                     ui.add(egui::Label::new(egui::RichText::new(tr!("diff-only-the-line-endings-changed", old = old.key(), new = new.key())).color(c.fg3)).wrap());
                 });
             }
-            if editing {
+            // Panes that scroll on their own are the editor's two panes, read-only unless editing.
+            if editing || mode == "split" && r.diff_ui.split_unsynced {
                 let prefs = self.file_editor_prefs(ui.ctx(), Some(cache));
                 let file = FileEditor { file: &target.file, base: v.new.as_deref().unwrap_or(""),
-                    generation, wrap, dark, prefs: &prefs, editable: true, changed: &[], removed: &[], old_runs: &[], jump: None, scroll: None, spacers: false };
+                    generation, wrap, dark, prefs: &prefs, editable: editing, changed: &[], removed: &[], old_runs: &[], jump: None, scroll: None, spacers: false };
                 let previous = cache.comparison.as_ref().map(|(_, cmp)| cmp);
-                return edit_comparison(ui, comparison_id, mode, v.old.as_deref().unwrap_or(""), comparison, previous, hl, cache.unicode.as_ref().map(|reports| reports[0].as_ref()), file, &mut r.diff_ui, (next, prev));
+                return edit_comparison(ui, comparison_id, mode, v.old.as_deref().unwrap_or(""), comparison, previous, hl, cache.unicode.as_ref(), file, &mut r.diff_ui, (next, prev));
             }
             if let Some(comparison) = comparison {
                 let prefs = self.file_editor_prefs(ui.ctx(), Some(cache));
@@ -2337,6 +2347,8 @@ fn headless_read_only_copy_uses_the_draft_after_a_disk_view() {
 /// The file, read-only, with line numbers and colours.
 #[derive(Default)]
 struct FileLines<'a> {
+    added: &'a [bool],
+    report: Option<&'a Arc<unicode_highlight::Report>>,
     removed: &'a [bool],
     aligned: Option<&'a [Option<usize>]>,
     jump: Option<usize>,
@@ -2420,8 +2432,8 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
             cache
         })
     });
-    let unicode = parsed_unicode.lock().expect("Unicode cache lock")
-        .get(ui.ctx(), revision, file, text, unicode_highlight::Report::scan);
+    let unicode = view.report.cloned().or_else(|| parsed_unicode.lock().expect("Unicode cache lock")
+        .get(ui.ctx(), revision, file, text, unicode_highlight::Report::scan));
     if unicode.as_ref().is_some_and(|report| report.more) {
         unicode_highlight::caption(ui);
     }
@@ -2527,9 +2539,10 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
             let y = origin.y + top;
             let Some(i) = line_at(row) else { continue };
             let Some(line) = index.line(text, i).or_else(|| (i == index.count && i < count).then(|| &text[text.len()..])) else { continue };
-            if view.removed.get(i) == Some(&true) {
+            if view.removed.get(i) == Some(&true) || view.added.get(i) == Some(&true) {
                 let rect = Rect::from_min_size(pos2(origin.x, y), vec2(width, row_top(row + 1) - top));
-                ui.painter().rect_filled(rect, 0, BAD.gamma_multiply(0.2));
+                let color = if view.removed.get(i) == Some(&true) { BAD } else { GOOD };
+                ui.painter().rect_filled(rect, 0, color.gamma_multiply(0.2));
             }
             if prefs.numbers {
                 ui.painter().text(pos2(origin.x + gutter - 8.0, y + height / 2.0), Align2::RIGHT_CENTER, (i + 1).to_string(), font.clone(), c.white(0.33));
