@@ -153,7 +153,8 @@ mod tests {
             out.textures_delta.clear();
         };
         let command = Modifiers {
-            ctrl: true,
+            ctrl: !cfg!(target_os = "macos"),
+            mac_cmd: cfg!(target_os = "macos"),
             command: true,
             ..Default::default()
         };

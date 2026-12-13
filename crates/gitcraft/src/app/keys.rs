@@ -1211,6 +1211,118 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sample_repository_tab_and_terminal_shortcuts() {
+        use egui::{Event, Key, Modifiers, RawInput};
+        // Both Git and the cached application directories need process-wide
+        // isolation. Never change the runner's environment while other tests run.
+        const CHILD: &str = "GITCRAFT_SHORTCUT_FIXTURE";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let scratch = tempfile::Builder::new().prefix("gitcraft-shortcuts-").tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+                    child.env_remove(name);
+                }
+            }
+            for name in [CHILD, "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_RUNTIME_DIR"] {
+                child.env(name, scratch.path());
+            }
+            for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+                child.env(name, scratch.path().join(name));
+            }
+            let config = scratch.path().join("empty.gitconfig");
+            std::fs::write(&config, "").unwrap();
+            let status = child.current_dir(scratch.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", config)
+                .args(["--exact", "app::keys::tests::sample_repository_tab_and_terminal_shortcuts", "--nocapture"])
+                .status().unwrap();
+            assert!(status.success() && scratch.path().join("passed").is_file());
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        // An inherited child marker alone must never select a real app profile.
+        assert!(root.is_absolute());
+        assert!(root.file_name().unwrap().to_string_lossy().starts_with("gitcraft-shortcuts-"));
+        assert_eq!(root.canonicalize().unwrap(), std::env::current_dir().unwrap().canonicalize().unwrap());
+        let config = root.join("empty.gitconfig");
+        assert_eq!(std::env::var_os("GIT_CONFIG_GLOBAL").as_deref(), Some(config.as_os_str()));
+        assert_eq!(std::env::var("GIT_CONFIG_NOSYSTEM").unwrap(), "1");
+        assert!(std::fs::read(config).unwrap().is_empty());
+        for (name, _) in std::env::vars_os() {
+            let key = name.to_string_lossy().to_ascii_uppercase();
+            assert!(!key.starts_with("GIT_") || matches!(key.as_str(), "GIT_CONFIG_GLOBAL" | "GIT_CONFIG_NOSYSTEM"));
+        }
+        for dir in [gitcraft_core::paths::state_dir(), gitcraft_core::paths::data_dir(), gitcraft_core::paths::config_dir()] {
+            assert!(dir.starts_with(&root) && !dir.try_exists().unwrap());
+        }
+        let sample = gitcraft_core::sample::ensure_sample().unwrap();
+        assert!(sample.join(".git").is_dir());
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        // Picture mode skips native service registration and credential sync.
+        // Only dispatch_keys runs here. No screenshot frame is requested.
+        let options = super::super::StartOptions {
+            screenshot: Some(root.join("unused.png")),
+            ..Default::default()
+        };
+        let mut app = App::new(&cc, options, crate::settings::Store::in_memory());
+        app.tabs.clear();
+        let sample_path = sample.to_str().unwrap();
+        let view = gitcraft_core::session::open_repo(&app.engine, sample_path, None, None).unwrap();
+        assert!(!view.data.commits.is_empty());
+        let first = app.repo_tab_id(sample_path);
+        app.repo_mut(first).unwrap().view = Some(view);
+        // Three tabs distinguish forward, backward and wraparound.
+        let mut add = |name: &str| {
+            let path = root.join(name);
+            assert!(gitcraft_core::git::run(&root, &["init", "-q", name]).ok);
+            app.repo_tab_id(path.to_str().unwrap())
+        };
+        let second = add("second");
+        let third = add("third");
+        app.activate(first);
+
+        let press = |app: &mut App, key: Key, modifiers: Modifiers| {
+            let events = [true, false].map(|pressed| Event::Key {
+                key, physical_key: Some(key), pressed, repeat: false, modifiers,
+            });
+            let mut output = ctx.run_ui(RawInput { events: events.into(), ..Default::default() }, |_| {
+                app.dispatch_keys(&ctx);
+            });
+            output.textures_delta.clear();
+        };
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        let prev = Modifiers { shift: true, ..ctrl };
+        press(&mut app, Key::Tab, ctrl);
+        assert_eq!(app.active, second);
+        press(&mut app, Key::Tab, prev);
+        assert_eq!(app.active, first);
+        press(&mut app, Key::Tab, prev);
+        assert_eq!(app.active, third);
+        press(&mut app, Key::Tab, ctrl);
+        assert_eq!(app.active, first);
+
+        #[cfg(target_os = "macos")]
+        {
+            let labels = |id| app.bindings(command(id).unwrap()).iter().map(|key| label(key)).collect::<Vec<_>>();
+            assert_eq!(labels("nav:nextTab"), ["Ctrl+Tab", "\u{2318}+Shift+]"]);
+            assert_eq!(labels("nav:prevTab"), ["Ctrl+Shift+Tab", "\u{2318}+Shift+["]);
+            assert_eq!(labels("ui:terminalPanel"), ["Ctrl+\u{60}"]);
+            let command_shift = Modifiers { mac_cmd: true, command: true, shift: true, ..Default::default() };
+            press(&mut app, Key::CloseBracket, command_shift);
+            assert_eq!(app.active, second);
+            press(&mut app, Key::OpenBracket, command_shift);
+            assert_eq!(app.active, first);
+        }
+        for visible in [true, false] {
+            press(&mut app, Key::Backtick, ctrl);
+            assert_eq!(app.settings.flag("showTerminal", false), visible);
+            assert_eq!(app.active, first);
+        }
+        std::fs::write(root.join("passed"), "").unwrap();
+    }
+
+    #[test]
     fn headless_palette_grows_after_a_short_query() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());

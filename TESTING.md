@@ -204,9 +204,11 @@ See [storage and migration](docs/STORAGE.md) for the expected layout and rollbac
 
 ### macOS repository tabs and terminal
 
-1. In an installed build, open the sample project and a second repository tab. Try **⌃ Tab** and **⌃ ⇧ Tab** to cycle through the tabs. Also try **⌘ ⇧ ]** and **⌘ ⇧ [**.
-2. With a repository selected, press Control plus the backtick key twice. Check that it opens and hides the built-in terminal. If the shortcuts have been customized, restore the defaults for this check.
-3. Record the GitCraft and macOS versions, the keyboard layout, and the result for each shortcut.
+1. Open the sample project and two more repository tabs. Try **Ctrl+Tab** and **Ctrl+Shift+Tab** to move forward and back. Also try **⌘+Shift+]** and **⌘+Shift+[**.
+2. Return to the sample and press **Ctrl+&#96;** twice. Check that the built-in terminal opens and hides. Restore default bindings before testing if you customized them.
+3. Record the GitCraft version, macOS version, keyboard layout and result for each shortcut. The automated `sample_repository_tab_and_terminal_shortcuts` test sends egui key events to the app dispatcher. Physical keyboard and operating system behavior need a separate manual check.
+
+[Automated check on macOS 26.7.3 (25G342)](https://github.com/ThyMystifiedSky/GitCraft/actions/runs/49081932839/job/150978709814) passed with GitCraft 0.1.0 (source build `d901909`). Both tab shortcut pairs cycled the open repositories and the terminal shortcut opened and hid the panel. The runner used simulated key events with no physical keyboard layout.
 
 ### Mixed-DPI commit graph
 
