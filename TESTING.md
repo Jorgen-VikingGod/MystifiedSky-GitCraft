@@ -355,3 +355,7 @@ Use a disposable repository with a local bare remote. Record the app version, OS
 - Install a previous published version, check for updates, restart into the new version, and verify the displayed version. On Windows x64 do this with the NSIS installer and with the MSI: each must update in place (one entry in Installed apps) and reopen with the earlier window size and position. Repeat from a build with the new updater while another GitCraft window is open. Verify the update waits, lets you save and close the other window, and continues when you choose Retry. On Linux, repeat with a DEB and an RPM that already include this update support: each offers the matching package, asks for administrator permission, updates in place and restarts. If the starting package predates this support, install the release manually once first, then update to a later signed stable release. Repeat with an AppImage and confirm it replaces itself without a password prompt.
 
 Report failures with reproduction steps and sanitized logs. Keep platform validation marked as in progress until the packaged desktop flows have been exercised.
+
+### Column selection
+
+In an unfolded file with short and long lines, Alt-drag down three rows. Type a character and verify all three selections change. Undo once, then Alt-drag straight up to place a column of carets. Check Alt-click still toggles one caret.
