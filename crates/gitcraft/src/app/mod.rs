@@ -13,6 +13,7 @@ mod ctxmenu;
 mod dialogs;
 mod diff;
 mod external_tools;
+pub(crate) mod askpass;
 mod fonts;
 mod graph;
 mod guard;
@@ -125,6 +126,29 @@ pub struct Job {
     pub percent: Option<u32>,
 }
 
+impl Job {
+    fn update(self, jobs: &mut Vec<Job>) {
+        // Empty progress means just this invocation finished. Keep other jobs
+        // available for cancellation when the most recent one finishes.
+        jobs.retain(|job| job.id != self.id);
+        if !self.text.is_empty() { jobs.push(self); }
+    }
+}
+
+#[test]
+fn overlapping_clone_jobs_keep_the_other_cancel_target() {
+    let mut jobs = Vec::new();
+    let event = |id: &str, text: &str| Job { id: id.into(), text: text.into(), percent: None };
+    event("clone-1", "A").update(&mut jobs);
+    event("clone-2", "B").update(&mut jobs);
+    event("clone-1", "C").update(&mut jobs);
+    assert_eq!(jobs.len(), 2);
+    event("clone-1", "").update(&mut jobs);
+    assert_eq!(jobs.last().unwrap().id, "clone-2");
+    event("clone-2", "").update(&mut jobs);
+    assert!(jobs.is_empty());
+}
+
 /// What background work hands back to the window.
 pub enum Msg {
     Nothing,
@@ -235,7 +259,7 @@ pub struct App {
     pub(crate) busy: Option<String>,
     sample_loading: bool,
     guided_demo: Option<(String, gitcraft_core::sample::GuidedWorkflow)>,
-    pub(crate) job: Option<Job>,
+    pub(crate) jobs: Vec<Job>,
     pub(crate) drafts: HashMap<String, repo::Draft>,
     /// Drafts to set once the action that asked for them is queued.
     pub(crate) pending_drafts: Vec<(String, repo::Draft)>,
@@ -406,7 +430,7 @@ impl App {
             busy: None,
             sample_loading: false,
             guided_demo: None,
-            job: None,
+            jobs: Vec::new(),
             drafts: HashMap::new(),
             pending_drafts: Vec::new(),
             leaving: None,
@@ -537,7 +561,7 @@ impl App {
                 && r.view.as_ref().is_some_and(|v| !v.data.remotes.is_empty()) && r.error.is_none()
             {
                 let wait = r.last_fetch.map_or(std::time::Duration::ZERO, |last| every.saturating_sub(now.saturating_duration_since(last)));
-                if !wait.is_zero() || self.repo_pull_busy(p) || self.busy.is_some() || self.job.is_some() {
+                if !wait.is_zero() || self.repo_pull_busy(p) || self.busy.is_some() || !self.jobs.is_empty() {
                     let retry = wait.max(std::time::Duration::from_secs(1));
                     next = Some(next.map_or(retry, |delay: std::time::Duration| delay.min(retry)));
                 } else if !paths.iter().any(|(_, other)| same_folder(other, p)) {
@@ -1385,7 +1409,7 @@ impl App {
             },
             Msg::Job(job) => {
                 self.engine.jobs.acknowledge(&job.id);
-                self.job = Some(job);
+                job.update(&mut self.jobs);
             }
             Msg::Tracked { request, result } => self.tracked_loaded(request, result),
             Msg::Diff { tab, key, generation, versions, lines, options, editorconfig } => self.diff_loaded(tab, key, generation, *versions, lines, options, *editorconfig),

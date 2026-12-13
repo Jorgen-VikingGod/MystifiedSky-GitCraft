@@ -1667,9 +1667,6 @@ impl App {
             (Some(tabs), Some(bulk)) => Some(format!("{tabs} · {bulk}")),
             (tabs, bulk) => tabs.or(bulk),
         };
-        if self.busy.is_none() {
-            self.job = None;
-        }
     }
 
     /// A repository's own preference (`repoPrefs[path][key]`).

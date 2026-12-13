@@ -512,7 +512,6 @@ impl App {
     /// error; when it is gone, the new repository opens anyway and an error is a notice.
     pub(crate) fn cloned(&mut self, token: u64, dir: String, result: Result<String, String>) {
         self.busy = None;
-        self.job = None;
         let ours = self.dialog.as_ref().is_some_and(|d| d.token == token);
         match result {
             Ok(path) => {

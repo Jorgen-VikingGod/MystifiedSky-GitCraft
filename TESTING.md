@@ -244,6 +244,14 @@ Recorded results:
 2. Make that remote's `HEAD` point at a second pushed branch (`git --git-dir <remote> symbolic-ref HEAD refs/heads/<branch>`) while the clone's `refs/remotes/<remote>/HEAD` still names another branch. Choosing the combined deletion for the second branch must refuse and leave both branches.
 3. Open the menu, change the branch's upstream from a terminal, then confirm. Nothing must be deleted. Repeat with the remote unreachable: nothing must be deleted either.
 
+### Git and SSH authentication dialogs
+
+- Run `cargo test --locked -p gitcraft --bin gitcraft askpass` and `cargo test --locked -p gitcraft-core askpass`. These use synthetic prompts and dummy data. No server or credentials are needed.
+- In a disposable environment with test accounts, check that prompting is limited to foreground network jobs. Cancel an HTTPS prompt and verify the operation stops without replay. With a credential helper configured, confirm Git can use the helper as usual. Without one, check the password field is masked and expect to be asked again on another operation. GitCraft only offers HTTPS entry when the prompt unambiguously matches an origin derived from the explicit clone or network URL or the effective Git remotes.
+- In an isolated SSH fixture, compare the new host fingerprint with an independent trusted source before accepting it. Verify Cancel leaves the host untrusted, and a changed key is refused under OpenSSH's normal host checking. Do not modify production known hosts or use live credentials for testing.
+- Check that the server challenge warns against entering a private key passphrase. A challenge with no trailing punctuation is supported when OpenSSH supplies the user and host. Unattributed challenges and local key-unlock prompts are declined. Verify that submitting a blank SSH response differs from cancelling. Check that a host with "fingerprint" in its name can request a password.
+- Overlap a manual clone and a workspace clone using disposable fixtures. Cancel one from the status bar and confirm the other continues and can still be cancelled.
+
 ### Repository, history, and diff workflows
 - In a public GitHub repository with a commit attributed to a work email, check the graph shows the matching author picture. For GitLab check an uploaded user picture and a user without an upload. The latter should show initials if Gravatar has no real picture. Restart offline to check cached pictures. Enable **Display author initials and generic remote icons instead of avatars** and verify initials replace all pictures.
 

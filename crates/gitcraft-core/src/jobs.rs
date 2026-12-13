@@ -16,6 +16,7 @@ pub type Listener = Arc<dyn Fn(&str, &str, Option<u32>) + Send + Sync>;
 pub struct Jobs {
     running: Mutex<HashMap<String, Arc<Running>>>,
     listener: Mutex<Option<Listener>>,
+    desktop_askpass: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 struct Running {
@@ -64,7 +65,8 @@ impl ProgressOutput {
                     let mut text = String::from_utf8_lossy(&self.pending).trim().to_string();
                     if self.line_truncated { text.push_str(" [line truncated]"); self.truncated = true; self.line_truncated = false; }
                     self.pending.clear();
-                    updates.push(text.clone());
+                    // Empty progress is reserved for the completion event.
+                    if !text.is_empty() { updates.push(text.clone()); }
                     if b == b'\r' {
                         self.progress = Some(text);
                     } else {
@@ -95,7 +97,93 @@ impl ProgressOutput {
 
 }
 
+/// Only the interactive desktop explicitly opts into client dialogs. Auto-fetch,
+/// status, background reads and the other core users do not install an askpass.
+pub const ASKPASS_LANGUAGE: &str = "GITCRAFT_ASKPASS_LANGUAGE";
+
+/// Git and OpenSSH return askpass answers via a pipe. Refuse direct output to
+/// a terminal, regular file, or missing handle before asking for any input.
+pub fn askpass_output_is_pipe() -> bool {
+    use std::io::IsTerminal;
+    let stdout = std::io::stdout();
+    !stdout.is_terminal() && is_pipe(&stdout)
+}
+
+#[cfg(windows)]
+fn is_pipe(output: &impl std::os::windows::io::AsRawHandle) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+    // SAFETY: the borrow keeps this handle alive and GetFileType never takes ownership.
+    unsafe { GetFileType(output.as_raw_handle()) == FILE_TYPE_PIPE }
+}
+
+#[cfg(unix)]
+fn is_pipe(output: &impl std::os::fd::AsFd) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    output.as_fd().try_clone_to_owned()
+        .and_then(|fd| std::fs::File::from(fd).metadata())
+        .is_ok_and(|info| info.file_type().is_fifo())
+}
+
+/// Only normalized HTTPS origins, never remote userinfo, paths or query strings.
+pub const ASKPASS_ORIGINS: &str = "GITCRAFT_ASKPASS_ORIGINS";
+
+fn https_origin(endpoint: &str) -> Option<String> {
+    if endpoint.contains(['\n', '\r', '\t', '\\']) { return None; }
+    let url = url::Url::parse(endpoint).ok()?;
+    if url.scheme() != "https" || url.host().is_none() { return None; }
+    Some(url.origin().ascii_serialization())
+}
+
+fn remote_origins(remotes: &str, push: bool, selected: Option<&str>) -> String {
+    let suffix = if push { " (push)" } else { " (fetch)" };
+    let mut origins = std::collections::BTreeSet::new();
+    for line in remotes.lines() {
+        let Some((name, url)) = line.split_once('\t') else { continue; };
+        if selected.is_some_and(|target| target != name) { continue; }
+        if let Some(origin) = url.strip_suffix(suffix).and_then(https_origin) {
+            origins.insert(origin);
+        }
+    }
+    let list = origins.into_iter().collect::<Vec<_>>().join(" ");
+    if list.len() > 8192 { String::new() } else { list }
+}
+
+// Git's human-facing prompt may combine *decoded* user and host fields. Supply
+// independent destinations from the client arguments or effective Git remotes.
+fn client_origins(dir: Option<&Path>, args: &[&str]) -> String {
+    let command = git::command_args(args);
+    let target = command.windows(2).find(|pair| pair[0] == "--").map(|pair| pair[1]);
+    if command.first() == Some(&"clone") || target.is_some_and(|value| value.contains("://")) {
+        return target.and_then(https_origin).unwrap_or_default();
+    }
+    let Some(dir) = dir else { return String::new(); };
+    let remotes = git::run_limited(dir, &["remote", "-v"], 256 * 1024);
+    if !remotes.ok { return String::new(); }
+    remote_origins(&remotes.stdout, command.first() == Some(&"push"), target)
+}
+
+fn client_prompt(cmd: &mut std::process::Command, args: &[&str], program: &Path) {
+    if !matches!(git::command_args(args), ["fetch" | "pull" | "push" | "clone" | "ls-remote", ..]) {
+        return;
+    }
+    // Git tries SSH_ASKPASS after credential helpers, GIT_ASKPASS and core.askPass.
+    // OpenSSH handles host verification and updates known_hosts itself.
+    let origins = client_origins(cmd.get_current_dir(), args);
+    cmd.env(ASKPASS_ORIGINS, origins).env("SSH_ASKPASS", program)
+        .env(ASKPASS_LANGUAGE, gitcraft_l10n::language().code());
+    if std::env::var_os("SSH_ASKPASS_REQUIRE").is_none() {
+        cmd.env("SSH_ASKPASS_REQUIRE", "force");
+    }
+}
+
 impl Jobs {
+    pub fn enable_desktop_prompts(&self) {
+        if std::env::var_os("SSH_ASKPASS").is_some() { return; }
+        if let Ok(program) = std::env::current_exe() {
+            let _ = self.desktop_askpass.set(program);
+        }
+    }
+
     pub fn set_listener(&self, l: Listener) {
         *self.listener.lock().unwrap() = Some(l);
     }
@@ -103,6 +191,9 @@ impl Jobs {
     /// Runs git, reporting each progress line as (job id, text, percent). Can be cancelled by id.
     pub fn run(&self, id: &str, dir: &Path, args: &[&str]) -> GitOut {
         let mut cmd = git::git_command(dir, args);
+        if let Some(program) = self.desktop_askpass.get() {
+            client_prompt(&mut cmd, args, program);
+        }
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let started = Instant::now();
         let (mut child, tree) = match crate::process_tree::ProcessTree::spawn(&mut cmd) {
@@ -206,6 +297,7 @@ mod tests {
     #[test]
     fn output_budgets_bound_lines_and_keep_final_errors() {
         let mut output = ProgressOutput::default();
+        assert!(output.push(b"   \n").is_empty());
         for _ in 0..16_384 { output.push(&[b'x'; 1024]); }
         assert!(output.pending.len() <= PROGRESS_LINE);
         output.push(b"\nfatal: final diagnostic\n");
@@ -240,6 +332,49 @@ mod tests {
         let mut output = ProgressOutput::default();
         output.push(b"Resolving: 100%\r");
         assert_eq!(output.finish(), "Resolving: 100%\n");
+    }
+
+    #[test]
+    fn askpass_origins_come_from_the_client_destination() {
+        let args = ["clone", "--progress", "--", "https://tester@sample.invalid:8443/team?dummy", "folder"];
+        assert_eq!(client_origins(None, &args), "https://sample.invalid:8443");
+        assert_eq!(client_origins(None, &["clone", "--", "git@sample.invalid:repo", "folder"]), "");
+        let remotes = "a\thttps://tester@sample.invalid/repo (fetch)\na\thttps://write.invalid/repo (push)\nb\thttps://other.invalid/repo (fetch)\n";
+        assert_eq!(remote_origins(remotes, false, Some("a")), "https://sample.invalid");
+        assert_eq!(remote_origins(remotes, true, None), "https://write.invalid");
+        assert_eq!(remote_origins(remotes, false, None), "https://other.invalid https://sample.invalid");
+    }
+
+    #[test]
+    fn askpass_matches_the_effective_fetch_and_push_urls_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert!(git::run(dir, &["init", "-q"]).ok);
+        assert!(git::run(dir, &["remote", "add", "fixture", "https://tester@read.invalid/team"]).ok);
+        assert!(git::run(dir, &["remote", "set-url", "--push", "fixture", "https://write.invalid/team"]).ok);
+        assert_eq!(client_origins(Some(dir), &["fetch", "--all"]), "https://read.invalid");
+        assert_eq!(client_origins(Some(dir), &["push", "--", "fixture", "branch"]), "https://write.invalid");
+        assert_eq!(client_origins(Some(dir), &["pull", "--", "missing"]), "");
+    }
+
+    #[test]
+    fn askpass_requires_a_pipe() {
+        let (_reader, writer) = std::io::pipe().unwrap();
+        assert!(is_pipe(&writer));
+        assert!(!is_pipe(&tempfile::tempfile().unwrap()));
+    }
+
+    #[test]
+    fn askpass_applies_only_to_explicit_network_jobs() {
+        for (verb, expected) in [("push", true), ("fetch", true), ("pull", true), ("clone", true), ("status", false), ("maintenance", false)] {
+            let mut cmd = std::process::Command::new("git");
+            let path = Path::new("sample path/gitcraft");
+            client_prompt(&mut cmd, &[verb], path);
+            let env: HashMap<_,_> = cmd.get_envs().collect();
+            assert_eq!(env.get(std::ffi::OsStr::new("SSH_ASKPASS")).copied().flatten(), expected.then_some(path.as_os_str()));
+            assert!(!env.contains_key(std::ffi::OsStr::new("GIT_ASKPASS")));
+            assert!(!env.contains_key(std::ffi::OsStr::new("GIT_SSH_COMMAND")));
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(22.0);
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    let working = self.busy.is_some() || self.job.is_some() || self.ai_label.is_some();
+                    let working = self.busy.is_some() || !self.jobs.is_empty() || self.ai_label.is_some();
                     if working {
                         let t = ui.input(|i| i.time) as f32;
                         ui.painter().add(egui::Shape::line((0..=20).map(|k| {
@@ -53,11 +53,11 @@ impl App {
                             }
                         }
                     }
-                    let text = self.job.as_ref().map(|j| j.text.clone()).filter(|t| !t.is_empty()).or_else(|| self.busy.clone()).or_else(|| (!self.ai_reads.is_empty()).then(|| tr!("app-waiting-for-ai").to_owned())).or_else(|| self.ai_label.clone()).unwrap_or_else(|| tr!("app-ready").into());
+                    let text = self.jobs.last().map(|j| j.text.clone()).filter(|t| !t.is_empty()).or_else(|| self.busy.clone()).or_else(|| (!self.ai_reads.is_empty()).then(|| tr!("app-waiting-for-ai").to_owned())).or_else(|| self.ai_label.clone()).unwrap_or_else(|| tr!("app-ready").into());
                     if hint.is_none() {
                         ui.add(egui::Label::new(RichText::new(text).size(13.0).color(c.white(0.9))).truncate());
                     }
-                    if let Some(pct) = self.job.as_ref().and_then(|j| j.percent) {
+                    if let Some(pct) = self.jobs.last().and_then(|j| j.percent) {
                         ui.add_space(8.0);
                         let (bar, _) = ui.allocate_exact_size(vec2(90.0, 5.0), Sense::hover());
                         ui.painter().rect_filled(bar, CornerRadius::same(2), c.white(0.1));
@@ -69,9 +69,11 @@ impl App {
                             self.stop_ai();
                         }
                     }
-                    if let Some(job) = self.job.clone() {
+                    if let Some(job) = self.jobs.last() {
                         ui.add_space(8.0);
-                        let resp = ui.add(egui::Label::new(RichText::new(tr!("app-cancel")).size(12.0).color(super::widgets::REMOVED)).sense(Sense::click())).tip(tr!("app-stop-this-job"));
+                        // A progress event may switch the visible job between press and release.
+                        let label = ui.add(egui::Label::new(RichText::new(tr!("app-cancel")).size(12.0).color(super::widgets::REMOVED)).sense(Sense::hover()));
+                        let resp = ui.interact(label.rect, label.id.with(&job.id), Sense::click()).tip(tr!("app-stop-this-job"));
                         if resp.clicked() {
                             self.engine.jobs.cancel(&job.id);
                         }

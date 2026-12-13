@@ -408,7 +408,15 @@ pub fn suggest_clone_folder(url: &str, parent: &str) -> Result<String, String> {
     available_clone_folder(Path::new(parent), &clone_folder_base(url.trim()))
 }
 
-/// Clone `url` into a new folder in `parent`, with progress reported as the "clone" job.
+// Manual and workspace clones can overlap, even for the same URL or parent.
+// Never let progress, cancellation or cleanup for one target another invocation.
+fn clone_job_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("clone-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Clone into a new folder in the selected parent.
 pub fn clone_repo(engine: &Engine, url: &str, parent: &str, options: Option<CloneOptions>) -> Result<String, String> {
     let url = url.trim().to_owned();
     if url.is_empty() || url.starts_with('-') || url.contains(['\r', '\n', '\0']) {
@@ -443,7 +451,8 @@ pub fn clone_repo(engine: &Engine, url: &str, parent: &str, options: Option<Clon
     args.extend(["--".into(), url]);
     args.push(dest_s);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let o = engine.job("clone", "clone", &parent, &refs);
+    let id = clone_job_id();
+    let o = engine.job(&id, "clone", &parent, &refs);
     if !o.ok {
         return Err(o.message());
     }
@@ -471,7 +480,7 @@ pub fn clone_repo(engine: &Engine, url: &str, parent: &str, options: Option<Clon
                 update.push("--");
                 update.extend(requested);
             }
-            let out = engine.job("clone", "submodules", &dest, &update);
+            let out = engine.job(&id, "submodules", &dest, &update);
             if !out.ok {
                 return Err(tr!("core-system-the-repository-was-cloned-but-its", message = out.message()));
             }
@@ -566,6 +575,11 @@ pub fn read<T>(id: Option<String>, f: impl FnOnce() -> T) -> T {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clone_job_ids_are_per_invocation() {
+        assert_ne!(super::clone_job_id(), super::clone_job_id());
+    }
+
     use super::*;
 
     #[test]

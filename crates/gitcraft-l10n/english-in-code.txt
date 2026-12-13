@@ -383,3 +383,9 @@ gitcraft/src/app/manage.rs: {ms} ms
 gitcraft/src/app/keys.rs: ⌘ Enter / ⇧⌘ Enter
 gitcraft/src/app/keys.rs: Ctrl+Enter / Ctrl+Shift+Enter
 gitcraft/src/app/keys.rs: Ctrl+] / Ctrl+[
+
+# Git and OpenSSH client prompts in the C locale.
+gitcraft/src/app/askpass.rs: The authenticity of host '
+gitcraft/src/app/askpass.rs: Are you sure you want to continue connecting (yes/no
+gitcraft/src/app/askpass.rs: Username for '
+gitcraft/src/app/askpass.rs: Password for '
