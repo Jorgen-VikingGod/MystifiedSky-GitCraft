@@ -297,6 +297,12 @@ diff-diff-overview = Diff overview
 # The zoomed-out map of the file beside the editor, for screen readers.
 diff-minimap = Minimap
 
+## git_gutter.rs
+
+diff-gutter-staged = Staged change. Right-click to unstage its hunk.
+diff-gutter-unstaged = Unstaged change. Right-click for hunk actions.
+diff-gutter-hunk = Hunk { $number }
+
 ## unicode_highlight.rs
 
 diff-more-unicode-characters-in-this-file = More Unicode characters in this file. Showing the first 1,000 matches.

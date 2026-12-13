@@ -182,6 +182,7 @@ fn show_file_editor(
             reveal,
             FileLines {
                 jump: file.jump,
+                git: Some(&mut d.git_gutter),
                 added: file.changed,
                 scroll: file.scroll,
                 jump_column: d.go_to.take_cursor().map(|(_, column)| column),
@@ -392,6 +393,7 @@ pub(super) fn edit_comparison(
             removed,
             added: &[],
             report: reports.map(|pair| &pair[0]),
+            git: None,
             aligned: aligned.then_some(rows.as_slice()),
             jump: old_jump,
             jump_column: None,
@@ -409,6 +411,7 @@ pub(super) fn edit_comparison(
             (file.generation, d.draft.as_ref().map(|_| d.edits)),
             d.find.hit().filter(|_| !search_original), !search_original && reveal,
             FileLines {
+                git: Some(&mut d.git_gutter),
                 added, jump: file.jump, scroll: new_pending,
                 report: reports.filter(|_| d.draft.is_none()).map(|pair| &pair[1]),
                 row_height: Some(editor_line_height(&file.prefs.font)),
@@ -1142,7 +1145,8 @@ fn editor(
     let output = ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| area.show(ui, |ui| {
         let origin = ui.cursor().top();
         ui.horizontal_top(|ui| {
-            let gutter_width = if prefs.numbers {
+            let git_width = d.git_gutter.width();
+            let gutter_width = git_width + if prefs.numbers {
                 GUTTER
             } else if d.folds.any() {
                 18.0
@@ -1372,9 +1376,12 @@ fn editor(
                         ink,
                     );
                 }
+                if git_width > 0.0 && line.removed.is_none() && !changed && mutations.get() == 0 {
+                    d.git_gutter.paint(ui, active_id, line.original, pos2(gutter.left(), rect.top()), rect.height());
+                }
                 if line.removed.is_none() && d.folds.foldable(line.original) {
                     let area = Rect::from_center_size(
-                        pos2(gutter.left() + 8.0, rect.center().y),
+                        pos2(gutter.left() + git_width + 8.0, rect.center().y),
                         vec2(16.0, rect.height()),
                     );
                     let button = ui.interact(
