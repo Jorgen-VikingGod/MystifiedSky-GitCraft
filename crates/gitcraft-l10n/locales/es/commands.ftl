@@ -570,6 +570,7 @@ commands-add-submodule = Añadir submódulo
 commands-compare-commit-ranges = Comparar rangos de commits
 commands-repository-maintenance = Mantenimiento del repositorio
 commands-go-to-head = Ir a HEAD
+commands-go-to-line = Ir a la línea
 commands-next-change = Cambio siguiente
 commands-previous-change = Cambio anterior
 commands-fetch-more-repository-history = Obtener más historial del repositorio

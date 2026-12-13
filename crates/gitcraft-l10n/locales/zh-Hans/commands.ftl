@@ -544,6 +544,7 @@ commands-add-submodule = 添加子模块
 commands-compare-commit-ranges = 比较提交范围
 commands-repository-maintenance = 仓库维护
 commands-go-to-head = 转到 HEAD
+commands-go-to-line = 转到行
 commands-next-change = 下一处更改
 commands-previous-change = 上一处更改
 commands-fetch-more-repository-history = 获取更多仓库历史

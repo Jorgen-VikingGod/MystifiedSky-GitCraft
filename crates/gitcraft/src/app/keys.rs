@@ -124,6 +124,8 @@ pub const COMMANDS: &[Command] = &[
     c("repo:rangeDiff", msg!("commands-compare-commit-ranges"), R, &[], true),
     c("repo:maintenance", msg!("commands-repository-maintenance"), R, &[], true),
     c("repo:goToHead", msg!("commands-go-to-head"), R, &["Ctrl+Alt+Home"], true),
+    // In text fields too, so it works from the file editor; ⌘G finds the next match on macOS.
+    mac(inputs(c("repo:goToLine", msg!("commands-go-to-line"), R, &["Ctrl+G"], true)), &["Ctrl+G"]),
     // In text fields too: the file editors are text fields.
     inputs(c("repo:nextChange", msg!("commands-next-change"), R, &["F7"], true)),
     inputs(c("repo:previousChange", msg!("commands-previous-change"), R, &["Shift+F7"], true)),
@@ -378,6 +380,7 @@ impl App {
                     r.ui.reveal_center = true;
                 }
             }
+            "repo:goToLine" => self.open_go_to_line(tab),
             "repo:nextChange" => self.request_change(tab, true),
             "repo:previousChange" => self.request_change(tab, false),
             "repo:openInEditor" => self.open_in_editor(tab, None),

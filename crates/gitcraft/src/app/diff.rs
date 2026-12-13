@@ -24,6 +24,7 @@ mod editing;
 mod editor_view;
 mod find;
 mod folding;
+mod go_to;
 mod minimap;
 mod preview_selection;
 mod split_view;
@@ -98,6 +99,7 @@ pub struct DiffUi {
     pub(super) editor_positions: Option<Arc<folding::Positions>>,
     pub(super) editor_cache: editor_view::EditorCache,
     pub(super) comparison_change: Option<usize>,
+    pub(super) go_to: go_to::GoToLine,
     /// Next (`true`) or Previous change, asked for from the keyboard for the next frame.
     pub(super) change_request: Option<bool>,
     /// Counts edits in the editor, so a save or a comparison knows which text it was of.
@@ -340,6 +342,28 @@ impl App {
             r.ui.diff.is_some() && (r.diff_ui.file_view || r.diff_ui.editing) && editing::shortcut(key, mods)
                 && ctx.memory(|memory| memory.has_focus(editor_id(r.diff_ui.editor)) || memory.has_focus(editor_id(r.diff_ui.editor).with("folded")))
         })
+    }
+
+    /// Show Go to Line for the open text file. A diff switches to the file view, where lines
+    /// are the file's own; the editor of an edit in progress stays.
+    pub(crate) fn open_go_to_line(&mut self, tab: u64) {
+        let Some(r) = self.repo(tab) else { return };
+        let text_file = r.ui.diff.as_ref().is_some_and(|target| {
+            r.diff_ui.key == diff_key(target, false)
+                && self.diffs.get(&(tab, diff_key(target, r.diff_ui.allow_large)))
+                    .and_then(|entry| entry.versions.as_ref())
+                    .is_some_and(|versions| matches!(versions, Loaded::Ready(v) if !v.binary && !v.too_large))
+        });
+        if !text_file {
+            return self.toast(false, tr!("diff-open-a-text-file-to-go-to"));
+        }
+        let Some(r) = self.repo_mut(tab) else { return };
+        if !r.diff_ui.file_view {
+            r.diff_ui.find.source_changed();
+            r.diff_ui.file_view = true;
+        }
+        r.diff_ui.md_preview = false;
+        r.diff_ui.go_to.show();
     }
 
     /// Move to the next or previous change in the open diff, as its buttons do.
@@ -986,6 +1010,14 @@ impl App {
         let typing = ui.ctx().egui_wants_keyboard_input();
         if !super::dialog_open(ui.ctx()) && !popup_was_open && !egui::Popup::is_any_open(ui.ctx()) {
             let (mut esc, s_key, u_key, save) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::S) && i.modifiers.is_none(), i.key_pressed(egui::Key::U) && i.modifiers.is_none(), i.key_pressed(egui::Key::S) && i.modifiers.command));
+            if esc && r.diff_ui.go_to.is_open() {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                r.diff_ui.go_to.close();
+                let id = editor_id(r.diff_ui.editor);
+                let id = if r.diff_ui.editor_positions.is_some() { id.with("folded") } else { id };
+                ui.memory_mut(|memory| memory.request_focus(id));
+                esc = false;
+            }
             if esc && r.diff_ui.find.open && (r.diff_ui.file_view || mode != "hunk") {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 r.diff_ui.find.open = false;
@@ -2268,6 +2300,7 @@ struct FileLines<'a> {
     removed: &'a [bool],
     aligned: Option<&'a [Option<usize>]>,
     jump: Option<usize>,
+    jump_column: Option<usize>,
     scroll: Option<f32>,
     row_height: Option<f32>,
     folds: Option<&'a mut folding::Folds>,
@@ -2348,13 +2381,14 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
     let cw = char_width(ui, font);
     let longest = index.longest as f32 * cw + gutter + 20.0;
     let columns = ((ui.available_width() - gutter - 8.0 - 6.0).max(cw * 10.0) / cw).floor() as usize;
+    let count = index.count + usize::from(view.folds.is_some() && text.ends_with('\n'));
     let fold_generation = view.folds.as_deref().map_or(0, folding::Folds::generation);
     let visible = view.folds.as_deref().filter(|folds| folds.has_collapsed()).map(|folds| {
         let key = (revision, fold_generation);
         let id = id.with("visible_lines");
         let cached = ui.data_mut(|data| data.get_temp::<((FileRevision, u64), Arc<folding::VisibleLines>)>(id));
         cached.filter(|(cached, _)| *cached == key).map(|(_, rows)| rows).unwrap_or_else(|| {
-            let rows = Arc::new(folds.visible_lines(index.count));
+            let rows = Arc::new(folds.visible_lines(count));
             ui.data_mut(|data| data.insert_temp(id, (key, rows.clone())));
             rows
         })
@@ -2366,7 +2400,7 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
             view.aligned.map_or(Some(row), |alignment| alignment.get(row).copied().flatten())
         }
     };
-    let rows = visible.as_ref().map_or_else(|| view.aligned.map_or(index.count, <[_]>::len), |rows| rows.len());
+    let rows = visible.as_ref().map_or_else(|| view.aligned.map_or(count, <[_]>::len), |rows| rows.len());
     let tops = wrap.then(|| {
         let tops_id = id.with("file_tops");
         let tops_key = (revision, columns, height.to_bits(), fold_generation);
@@ -2402,7 +2436,14 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
     };
     let jump = view.jump.and_then(visual_row);
     if let Some(line) = jump.filter(|&line| line < rows) {
-        scroll = scroll.vertical_scroll_offset((row_top(line) - ui.available_height() / 3.0).max(0.0));
+        let column = view.jump_column.map_or(0, |column| {
+            view.jump.and_then(|i| index.line(text, i)).map_or(0, |text| column.min(text.chars().count()))
+        });
+        let offset = if wrap { column.saturating_sub(1) / columns } else { 0 };
+        scroll = scroll.vertical_scroll_offset((row_top(line) + offset as f32 * height - ui.available_height() / 3.0).max(0.0));
+        if !wrap && view.jump_column.is_some() {
+            scroll = scroll.horizontal_scroll_offset((column as f32 * cw + gutter - ui.available_width() / 2.0).max(0.0));
+        }
     }
     if reveal && let Some(hit) = hit
         && let Some(row) = visual_row(hit.line).filter(|&row| row < rows)
@@ -2437,7 +2478,7 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
             let top = row_top(row);
             let y = origin.y + top;
             let Some(i) = line_at(row) else { continue };
-            let Some(line) = index.line(text, i) else { continue };
+            let Some(line) = index.line(text, i).or_else(|| (i == index.count && i < count).then(|| &text[text.len()..])) else { continue };
             if view.removed.get(i) == Some(&true) {
                 let rect = Rect::from_min_size(pos2(origin.x, y), vec2(width, row_top(row + 1) - top));
                 ui.painter().rect_filled(rect, 0, BAD.gamma_multiply(0.2));
