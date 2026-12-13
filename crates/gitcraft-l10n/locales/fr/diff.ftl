@@ -154,6 +154,16 @@ diff-find-in-original = Rechercher dans l’original
 diff-comparing = Comparaison…
 diff-loading-diff = Chargement du diff…
 diff-no-text-changes-to-show = Aucune modification de texte à afficher.
+diff-show-unchanged-lines-above =
+    { $count ->
+        [one] Afficher 1 ligne inchangée de plus au-dessus
+       *[other] Afficher { $count } lignes inchangées de plus au-dessus
+    }
+diff-show-unchanged-lines-below =
+    { $count ->
+        [one] Afficher 1 ligne inchangée de plus
+       *[other] Afficher { $count } lignes inchangées de plus
+    }
 diff-stage-hunk = Indexer le bloc
 diff-stage-lines =
     { $count ->

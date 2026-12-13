@@ -290,6 +290,7 @@ Recorded results:
 - In a disposable repo with a conflicting stash, use **Create branch from stash**. Confirm that it starts from the stash’s base and the restored changes appear on the new branch. For a modify/delete conflict, verify both **Keep deletion** and **Keep modified file** on separate fixtures.
 - Abort a conflicting merge after GitCraft prefills the commit message. Check that the generated message clears when the repository refreshes. Repeat after typing a custom message and check that it remains.
 - Try an existing name in **Create Branch** and **Create Tag**. Check that the dialog flags the name inline. Create a ref outside GitCraft after opening the dialog and verify that a rejected submission preserves the form and its annotation.
+- In a disposable repo, change two lines far apart in a long source file and open it in the Hunk view. Click the arrow in the second hunk's header: 20 unchanged lines appear above its lines with both line numbers and syntax colours, including inside a block comment that starts higher up. Click again until the arrow disappears. Click **Show 20 more unchanged lines** after the last hunk until the end of the file. Pick a changed line, then stage the hunk and the picked line: only Git's lines are staged. Run `cargo test -p gitcraft hunk_context` and `cargo test -p gitcraft headless_hunk_view_shows` for the regressions.
 
 ### General checks
 

@@ -1,0 +1,1 @@
+The Hunk view can show more of the unchanged file around each hunk: the arrow in a hunk's header shows 20 more lines above it, and **Show more unchanged lines** after the last hunk shows 20 more below. The extra lines are for reading only; staging, discarding and line picking still work on Git's hunks.

@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
+#[derive(Clone)]
 pub struct Hunk {
     pub header: String,
     /// Body lines; their positions match the patch builder in gitcraft-core's files.rs.

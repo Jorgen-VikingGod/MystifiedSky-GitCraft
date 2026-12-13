@@ -24,6 +24,7 @@ mod editing;
 mod editor_view;
 mod find;
 mod folding;
+mod hunk_context;
 mod go_to;
 mod minimap;
 mod preview_selection;
@@ -90,6 +91,8 @@ pub struct DiffUi {
     pub picked: Option<(usize, Vec<usize>, usize)>,
     /// A line in the unchanged side of a patch, used after rebuilding the hunk list.
     pub(super) patch_position: Option<usize>,
+    /// Unchanged lines shown around the hunks of the Hunk view.
+    pub(super) hunk_context: hunk_context::HunkContext,
     pub jump: Option<f32>,
     pub allow_large: bool,
     pub saving: bool,
@@ -1221,30 +1224,88 @@ impl App {
                 });
             }));
         }
-        self.hunk_view(ui, tab, r, target, generation, lines, shown_options, hunk_hl, actions, wrap, next, prev, later);
+        self.hunk_view(ui, tab, r, target, generation, lines, shown_options, v.old.as_deref(), v.new.as_deref(), hunk_hl, actions, wrap, next, prev, later);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn hunk_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, target: &DiffTarget, generation: u64, lines: &[DiffLine], options: DiffOptions, hl: Option<&HashMap<(usize, usize), Runs>>, actions: bool, wrap: bool, next: bool, prev: bool, later: &mut Vec<Later>) {
+    fn hunk_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, target: &DiffTarget, generation: u64, lines: &[DiffLine], options: DiffOptions, old_text: Option<&str>, new_text: Option<&str>, hl: Option<&HashMap<(usize, usize), Runs>>, actions: bool, wrap: bool, next: bool, prev: bool, later: &mut Vec<Later>) {
         let c = p();
         let (pre, hunks) = textdiff::split_hunks(lines);
-        let pairs: Vec<HashMap<usize, usize>> = hunks.iter().map(|h| textdiff::replacement_lines(&h.lines)).collect();
+        // Unchanged lines shown on request go into the hunks as shown, above a hunk's lines or
+        // after the last hunk's. `hunks` stays as Git made it, for staging and line picking.
+        let context = &mut r.diff_ui.hunk_context;
+        // Option changes can replace the hunks without replacing the file versions.
+        let context_key = egui::Id::NULL.with((generation, options)).value();
+        if context.generation() != Some(context_key) {
+            context.sync(context_key, new_text.filter(|new| old_text.is_some_and(|old|
+                hunk_context::aligned(old, new, lines))));
+        }
+        let gaps = context.text.as_ref().and_then(|text| hunk_context::gaps(hunks.iter().map(|hunk| hunk.header.as_str()), text.len()));
+        let mut offsets = vec![0; hunks.len()];
+        let mut shown: Vec<std::borrow::Cow<'_, Hunk>> = hunks.iter().map(std::borrow::Cow::Borrowed).collect();
+        let mut tail_hidden = 0;
+        if let (Some(text), Some(numbered), Some((above, tail))) = (new_text, context.text.clone(), gaps.as_ref()) {
+            for (hi, gap) in above.iter().enumerate() {
+                if let Some(&count) = context.above.get(&hi).filter(|&&count| count > 0 && gap.len > 0) {
+                    let mut lines = hunk_context::lines(text, &numbered, gap, gap.last(count));
+                    offsets[hi] = lines.len();
+                    lines.extend(hunks[hi].lines.iter().cloned());
+                    shown[hi] = std::borrow::Cow::Owned(Hunk { header: hunks[hi].header.clone(), lines });
+                }
+            }
+            let tail_shown = if context.tail > 0 && tail.len > 0 && let Some(last) = shown.last_mut() {
+                let lines = hunk_context::lines(text, &numbered, tail, tail.first(context.tail));
+                let count = lines.len();
+                last.to_mut().lines.extend(lines);
+                count
+            } else {
+                0
+            };
+            tail_hidden = tail.len - tail_shown;
+            // The shown lines are coloured away from the window when they change.
+            let wanted = (c.dark, context.ranges(above, tail));
+            if !wanted.1.is_empty()
+                && text.len() <= VIRTUAL_PREVIEW_THRESHOLD
+                && highlight::syntax_for(&target.file).is_some()
+                && context.coloured.as_ref() != Some(&wanted)
+                && context.colouring.as_ref() != Some(&wanted)
+            {
+                context.colouring = Some(wanted.clone());
+                let (file, text, ui_key) = (target.file.clone(), text.to_owned(), r.diff_ui.key.clone());
+                later.push(Box::new(move |app| app.spawn(move || {
+                    let runs = hunk_context::colours(&file, &text, &wanted.1, wanted.0);
+                    super::Msg::Apply(Box::new(move |app: &mut App| {
+                        let Some(repo) = app.repo_mut(tab) else { return };
+                        let context = &mut repo.diff_ui.hunk_context;
+                        if repo.diff_ui.key == ui_key && context.generation() == Some(context_key) {
+                            if context.colouring.as_ref() == Some(&wanted) {
+                                context.colouring = None;
+                            }
+                            context.runs = Arc::new(runs);
+                            context.coloured = Some(wanted);
+                        }
+                    }))
+                })));
+            }
+        }
+        let revealed_runs = r.diff_ui.hunk_context.runs.clone();
+        let pairs: Vec<HashMap<usize, usize>> = shown.iter().map(|h| textdiff::replacement_lines(&h.lines)).collect();
         let font = FontId::monospace(12.0);
         let compose_emoji = super::fonts::use_emoji_font(ui.ctx());
         let id = ui.scope_id().with(("hunks", &r.diff_ui.key));
         let wrap_width = wrap.then(|| (ui.available_width() - GUTTER * 2.0 - 30.0).max(1.0));
         let measurement = wrap_width.map(|width| {
             let key = id.with("wrapped_hunk_rows");
-            let revision = id.with((generation, options, width.to_bits(), ui.pixels_per_point().to_bits(), compose_emoji));
+            let revision = id.with((generation, options, width.to_bits(), ui.pixels_per_point().to_bits(), compose_emoji, &offsets, shown.last().map(|hunk| hunk.lines.len())));
             let cached = ui.data_mut(|data| data.get_temp::<(egui::Id, Arc<Vec<Vec<f32>>>)>(key));
             cached.filter(|(old, _)| *old == revision).map(|(_, tops)| tops).unwrap_or_else(|| {
-                let tops = Arc::new(hunks.iter().map(|hunk| hunk_row_tops(ui, &hunk.lines, &font, width, compose_emoji)).collect::<Vec<_>>());
+                let tops = Arc::new(shown.iter().map(|hunk| hunk_row_tops(ui, &hunk.lines, &font, width, compose_emoji)).collect::<Vec<_>>());
                 ui.data_mut(|data| data.insert_temp(key, (revision, tops.clone())));
                 tops
             })
         });
         // Header, measured logical rows, and the gap to the next hunk.
-        let row_bottom = |hi: usize| measurement.as_ref().map_or(hunks[hi].lines.len() as f32 * LINE, |tops| {
+        let row_bottom = |hi: usize| measurement.as_ref().map_or(shown[hi].lines.len() as f32 * LINE, |tops| {
             tops[hi].last().copied().unwrap_or(0.0)
         });
         let mut tops: Vec<f32> = Vec::with_capacity(hunks.len());
@@ -1253,7 +1314,9 @@ impl App {
             tops.push(y);
             y += HUNK_HEAD + row_bottom(hi) + 8.0;
         }
-        let total = y;
+        // A row after the last hunk shows more of the file below it.
+        let tail_top = y;
+        let total = y + if tail_hidden > 0 { HUNK_HEAD + 8.0 } else { 0.0 };
         let scroll_key = id.with("hunk_scroll_position");
         let cur = ui.data_mut(|data| data.get_temp::<f32>(scroll_key)).unwrap_or(0.0);
         let mut scroll = egui::ScrollArea::both().id_salt("hunk_scroll").auto_shrink([false, false]).content_margin(0);
@@ -1270,9 +1333,11 @@ impl App {
         }
         let mut chosen: Option<(HunkAction, usize, Option<Vec<usize>>)> = None;
         let mut pick: Option<(usize, usize, bool)> = None;
+        // More unchanged lines: above a hunk, or after the last (`None`).
+        let mut expand: Option<Option<usize>> = None;
         let picked = r.diff_ui.picked.clone();
         let expected: Arc<[DiffLine]> = lines.into();
-        let longest = lines.iter().map(|l| l.text.len()).max().unwrap_or(0) as f32 * 7.3 + 140.0;
+        let longest = pre.iter().chain(shown.iter().flat_map(|h| &h.lines)).map(|l| l.text.len()).max().unwrap_or(0) as f32 * 7.3 + 140.0;
         let output = ui.push_id(id, |ui| {
             scroll.show_viewport(ui, |ui, viewport| {
                 let width = if wrap { ui.available_width() } else { longest.max(ui.available_width()) };
@@ -1282,7 +1347,7 @@ impl App {
                 for (i, l) in pre.iter().enumerate() {
                     painter.text(origin + vec2(12.0, i as f32 * 26.0 + 13.0), Align2::LEFT_CENTER, &l.text, FontId::proportional(12.5), c.fg3);
                 }
-                for (hi, h) in hunks.iter().enumerate() {
+                for (hi, h) in shown.iter().enumerate() {
                     let top = tops[hi];
                     let bottom = top + HUNK_HEAD + row_bottom(hi);
                     if bottom < viewport.top() || top > viewport.bottom() {
@@ -1307,12 +1372,14 @@ impl App {
                         start..end.max(start)
                     };
                     let row_top = |li: usize| measured.map_or(li as f32 * LINE, |tops| tops[li]);
+                    // The index in Git's hunk of a shown line, or `None` for an unchanged line shown on request.
+                    let original = |li: usize| li.checked_sub(offsets[hi]).filter(|&o| o < hunks[hi].lines.len());
                     for li in onscreen {
                         let l = &h.lines[li];
                         let y = row_top(li);
                         let row = Rect::from_min_size(origin + vec2(0.0, body_top + y), vec2(width, row_top(li + 1) - y));
                         let change = matches!(l.kind, DiffLineKind::Added | DiffLineKind::Removed);
-                        let on = mine.contains(&li);
+                        let on = original(li).is_some_and(|o| mine.contains(&o));
                         let bg = match l.kind {
                             DiffLineKind::Added => GOOD.gamma_multiply(0.2),
                             DiffLineKind::Removed => BAD.gamma_multiply(0.2),
@@ -1321,14 +1388,14 @@ impl App {
                         painter.rect_filled(row, CornerRadius::ZERO, bg);
                         // Every row opens the hunk's menu; only changed lines can be picked.
                         let resp = ui.interact(row, ui.scope_id().with(("hl", hi, li)), Sense::click());
-                        super::ctxmenu::attach(&resp, later, || hunk_menu(tab, target, actions, options, &expected, hi, h, &mine, Some(li)));
+                        super::ctxmenu::attach(&resp, later, || hunk_menu(tab, target, actions, options, &expected, hi, &hunks[hi], &mine, original(li)));
                         if on {
                             painter.rect(row, CornerRadius::ZERO, ACCENT.gamma_multiply(0.25), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
                         } else if change && actions && resp.hovered() {
                             painter.rect_filled(row, CornerRadius::ZERO, c.white(0.06));
                         }
-                        if resp.clicked() && change && actions {
-                            pick = Some((hi, li, ui.input(|i| i.modifiers.shift)));
+                        if resp.clicked() && change && actions && let Some(o) = original(li) {
+                            pick = Some((hi, o, ui.input(|i| i.modifiers.shift)));
                         }
                         let num = |n: Option<usize>| n.map(|n| n.to_string()).unwrap_or_default();
                         painter.text(pos2(row.left() + GUTTER - 8.0, row.top() + LINE / 2.0), Align2::RIGHT_CENTER, num(l.old_no), font.clone(), c.fg3);
@@ -1342,7 +1409,11 @@ impl App {
                         painter.text(pos2(row.left() + GUTTER * 2.0 + 8.0, row.top() + LINE / 2.0), Align2::LEFT_CENTER, sign, font.clone(), c.fg3);
                         let marks: Vec<(std::ops::Range<usize>, Color32)> = pairs[hi].get(&li).and_then(|o| textdiff::changed_words(&l.text, &h.lines[*o].text)).map(|m| m.into_iter().map(|r| (r, if l.kind == DiffLineKind::Added { GOOD.gamma_multiply(0.45) } else { BAD.gamma_multiply(0.45) })).collect()).unwrap_or_default();
                         let base = if l.kind == DiffLineKind::Meta { c.fg3 } else { c.white(0.85) };
-                        let mut job = highlight::job(&l.text, hl.and_then(|h| h.get(&(hi, li))), base, font.clone(), &marks);
+                        let runs = match original(li) {
+                            Some(o) => hl.and_then(|h| h.get(&(hi, o))),
+                            None => l.new_no.and_then(|n| revealed_runs.get(&n)),
+                        };
+                        let mut job = highlight::job(&l.text, runs, base, font.clone(), &marks);
                         layout_hunk_line(&mut job, wrap_width, compose_emoji);
                         let g = ui.painter().layout_job(job);
                         let text_top = if wrap { row.top() } else { row.center().y - g.size().y / 2.0 };
@@ -1353,7 +1424,7 @@ impl App {
                     // Header (drawn after the lines so it covers them). Its menu is the hunk's; the
                     // buttons added after it take their own clicks.
                     let head_response = ui.interact(head, ui.scope_id().with(("hunk_head", hi)), Sense::click());
-                    super::ctxmenu::attach(&head_response, later, || hunk_menu(tab, target, actions, options, &expected, hi, h, &mine, None));
+                    super::ctxmenu::attach(&head_response, later, || hunk_menu(tab, target, actions, options, &expected, hi, &hunks[hi], &mine, None));
                     painter.rect_filled(head, CornerRadius::ZERO, c.panel2);
                     painter.line_segment([head.left_top(), head.right_top()], Stroke::new(1.0, c.white(0.05)));
                     painter.line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, c.white(0.05)));
@@ -1389,12 +1460,29 @@ impl App {
                             _ => {}
                         }
                     }
+                    let hidden = gaps.as_ref().and_then(|(above, _)| above.get(hi)).map_or(0, |gap| gap.len - offsets[hi]);
+                    if hidden > 0 && widgets::icon_button(&mut bar, Icon::ArrowUpFromLine, 14.0, &tr!("diff-show-unchanged-lines-above", count = hidden.min(hunk_context::STEP))).clicked() {
+                        expand = Some(Some(hi));
+                    }
                     let room = bar.available_width();
                     let g = widgets::fit(ui, &h.header, FontId::monospace(11.5), c.fg2, room);
                     painter.galley(pos2(head.left() + 12.0, head.center().y - g.size().y / 2.0), g, c.fg2);
                 }
+                if tail_hidden > 0 {
+                    let row = Rect::from_min_size(origin + vec2(viewport.left() + 12.0, tail_top), vec2(viewport.width() - 24.0, HUNK_HEAD));
+                    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    let label = tr!("diff-show-unchanged-lines-below", count = tail_hidden.min(hunk_context::STEP));
+                    if widgets::button(&mut bar, Kind::Default, Some(Icon::ArrowDownToLine), &label, 20.0, true).clicked() {
+                        expand = Some(None);
+                    }
+                }
             })
         }).inner;
+        match expand {
+            Some(Some(hi)) => *r.diff_ui.hunk_context.above.entry(hi).or_default() += hunk_context::STEP,
+            Some(None) => r.diff_ui.hunk_context.tail += hunk_context::STEP,
+            None => {}
+        }
         ui.data_mut(|data| data.insert_temp(scroll_key, output.state.clamped_offset().y));
         // Line picking: a click picks or drops a line, Shift+click a range from the last one.
         if let Some((hi, li, shift)) = pick {
@@ -1747,6 +1835,71 @@ fn partial_patch_uses_the_side_whose_lines_did_not_move() {
     assert_eq!((staged, unstaged), (201, 101));
     assert_eq!(nearest_patch_hunk(&remaining, &DiffSource::Staged, staged), Some(0));
     assert_eq!(nearest_patch_hunk(&remaining, &DiffSource::Unstaged, unstaged), Some(1));
+}
+
+#[cfg(test)]
+#[test]
+fn headless_hunk_view_shows_unchanged_lines_on_request_and_still_picks_git_lines() {
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let new_text: String = (1..=60).map(|n| if n == 30 { "line thirty\n".to_owned() } else { format!("line {n}\n") }).collect();
+    let line = |kind, old_no: Option<usize>, new_no: Option<usize>, text: &str| DiffLine { kind, old_no, new_no, text: text.into() };
+    let mut lines = vec![line(DiffLineKind::Hunk, None, None, "@@ -27,7 +27,7 @@")];
+    for n in 27..30 {
+        lines.push(line(DiffLineKind::Context, Some(n), Some(n), &format!("line {n}")));
+    }
+    lines.push(line(DiffLineKind::Removed, Some(30), None, "line 30"));
+    lines.push(line(DiffLineKind::Added, None, Some(30), "line thirty"));
+    for n in 31..34 {
+        lines.push(line(DiffLineKind::Context, Some(n), Some(n), &format!("line {n}")));
+    }
+    let target = DiffTarget { source: DiffSource::Unstaged, file: "notes.txt".into(), untracked: false, parent: None };
+    let old_text = new_text.replace("line thirty", "line 30");
+    let mut repo = RepoTab::new("/fixture");
+    repo.diff_ui.key = diff_key(&target, false);
+    let render = |repo: &mut RepoTab, events: Vec<Event>| {
+        let mut later = Vec::new();
+        let mut output = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 1400.0))), events, ..Default::default() }, |ui| {
+            app.hunk_view(ui, 1, repo, &target, 7, &lines, DiffOptions::default(), Some(&old_text), Some(&new_text), None, true, false, false, false, &mut later);
+        });
+        output.textures_delta.clear();
+        assert!(later.is_empty(), "plain text needs no colouring");
+        output.shapes.into_iter().filter_map(|shape| match shape.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let find = |texts: &[(String, egui::Pos2)], wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, at)| *at);
+    let click = |at| vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }];
+
+    let texts = render(&mut repo, vec![]);
+    assert!(find(&texts, "line 26").is_none() && find(&texts, "line 34").is_none(), "only Git's lines at first");
+    assert!(hunk_context::aligned(&old_text, &new_text, &lines));
+    assert_eq!(repo.diff_ui.hunk_context.text.as_ref().map(|t|t.len()), Some(60));
+    let more = find(&texts, &tr!("diff-show-unchanged-lines-below", count = 20)).unwrap_or_else(||panic!("more after the last hunk: {texts:?}"));
+    // After the last hunk, then above the hunk: the text comes from the new version.
+    render(&mut repo, click(more));
+    repo.diff_ui.hunk_context.above.insert(0, 20);
+    let texts = render(&mut repo, vec![]);
+    for shown in ["line 7", "line 26", "line 34", "line 53"] {
+        assert!(find(&texts, shown).is_some(), "{shown} is shown");
+    }
+    assert!(find(&texts, "line 6").is_none() && find(&texts, "line 54").is_none());
+    assert!(find(&texts, &tr!("diff-show-unchanged-lines-below", count = 7)).is_some(), "seven lines remain after line 53");
+    assert!(find(&texts, "line 7").unwrap().y < find(&texts, "line 27").unwrap().y);
+    // Old and new numbers of a shown line: the change kept the count, so they're the same.
+    assert!(find(&texts, "53").is_some());
+    // Picking a changed line still names its place in Git's hunk.
+    render(&mut repo, click(find(&texts, "line thirty").unwrap()));
+    assert_eq!(repo.diff_ui.picked.as_ref().map(|(hunk, lines, _)| (*hunk, lines.clone())), Some((0, vec![4])));
+    // A shown unchanged line can't be picked.
+    render(&mut repo, click(find(&texts, "line 20").unwrap()));
+    assert_eq!(repo.diff_ui.picked.as_ref().map(|(_, lines, _)| lines.clone()), Some(vec![4]));
+    // A new diff shows only Git's lines again.
+    repo.diff_ui.hunk_context.sync(8, Some(&new_text));
+    assert!(repo.diff_ui.hunk_context.above.is_empty() && repo.diff_ui.hunk_context.tail == 0);
 }
 
 #[cfg(test)]
