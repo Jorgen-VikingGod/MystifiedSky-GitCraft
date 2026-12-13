@@ -18,6 +18,7 @@ pub struct FileFind {
     replacement: String,
     resume: Option<usize>,
     revision: Option<(u64, Option<u64>)>,
+    classification: Option<(super::Matching, bool)>,
     hit: Option<Match>,
     /// The last replacement was refused for being too large; shown beside the replacement controls.
     too_large: bool,
@@ -82,11 +83,7 @@ impl FileFind {
 
     pub fn replaced(&mut self, text: &str, at: usize) {
         self.hit = None;
-        self.resume = Some(
-            text.char_indices()
-                .nth(at)
-                .map_or(text.len(), |(byte, _)| byte),
-        );
+        self.resume = Some(text.char_indices().nth(at).map_or(text.len(), |(byte, _)| byte));
     }
 
     pub fn hit(&self) -> Option<&Match> {
@@ -110,7 +107,13 @@ impl FileFind {
             // A match can run over several lines (a regex with `\n`): each one has a match.
             // The newline a match ends with belongs to its own line: nothing of the match is on the next.
             let matched = &text[found.range()];
-            let last = line + matched.strip_suffix('\n').unwrap_or(matched).bytes().filter(|b| *b == b'\n').count();
+            let last = line
+                + matched
+                    .strip_suffix('\n')
+                    .unwrap_or(matched)
+                    .bytes()
+                    .filter(|b| *b == b'\n')
+                    .count();
             let first = lines.last().map_or(line, |&seen| (seen + 1).max(line));
             lines.extend((first..=last).take(MAX_MARKED.saturating_sub(lines.len())));
         }
@@ -129,11 +132,7 @@ impl FileFind {
             } else {
                 regex::escape(&self.query)
             };
-            let source = if self.whole {
-                format!(r"\b(?:{source})\b")
-            } else {
-                source
-            };
+            let source = if self.whole { format!(r"\b(?:{source})\b") } else { source };
             let pattern = RegexBuilder::new(&source)
                 .case_insensitive(!self.case)
                 .size_limit(2 * 1024 * 1024)
@@ -145,17 +144,47 @@ impl FileFind {
     }
 
     fn select(&mut self, text: &str, step: i32) {
-        let found = self
-            .pattern
-            .as_ref()
-            .and_then(|pat| match (step, &self.hit) {
+        self.select_filtered(text, step, None);
+    }
+
+    fn select_filtered(&mut self, text: &str, step: i32, filter: Option<(&[bool], bool)>) {
+        let found = self.pattern.as_ref().and_then(|pat| {
+            if let Some((changes, wanted)) = filter {
+                // Walk the text once even when thousands of matches are excluded.
+                let (mut row, mut at) = (0, 0);
+                let mut first = None;
+                let mut last = None;
+                let mut previous = None;
+                for found in pat.find_iter(text) {
+                    row += text.as_bytes()[at..found.start()].iter().filter(|&&b| b == b'\n').count();
+                    at = found.start();
+                    let end = row
+                        + found
+                            .as_str()
+                            .strip_suffix('\n')
+                            .unwrap_or(found.as_str())
+                            .bytes()
+                            .filter(|&b| b == b'\n')
+                            .count();
+                    if !changes.get(row..=end).is_some_and(|lines| lines.iter().all(|&c| c == wanted)) {
+                        continue;
+                    }
+                    first.get_or_insert(found);
+                    last = Some(found);
+                    if step >= 0 && self.hit.as_ref().is_none_or(|hit| found.start() > hit.bytes.start) {
+                        return Some(found);
+                    }
+                    if self.hit.as_ref().is_some_and(|hit| found.start() < hit.bytes.start) {
+                        previous = Some(found);
+                    }
+                }
+                return if step < 0 { previous.or(last) } else { first };
+            }
+            match (step, &self.hit) {
                 (1, Some(hit)) => pat
                     .find_at(text, hit.bytes.end)
                     .filter(|next| next.range() != hit.bytes)
-                    .or_else(|| {
-                        pat.find_iter(text)
-                            .find(|next| next.start() > hit.bytes.start)
-                    })
+                    .or_else(|| pat.find_iter(text).find(|next| next.start() > hit.bytes.start))
                     .or_else(|| pat.find(text)),
                 (-1, Some(hit)) => pat
                     .find_iter(text)
@@ -163,12 +192,9 @@ impl FileFind {
                     .last()
                     .or_else(|| pat.find_iter(text).last()),
                 (-1, None) => pat.find_iter(text).last(),
-                _ => self
-                    .resume
-                    .take()
-                    .and_then(|at| pat.find_at(text, at))
-                    .or_else(|| pat.find(text)),
-            });
+                _ => self.resume.take().and_then(|at| pat.find_at(text, at)).or_else(|| pat.find(text)),
+            }
+        });
         self.hit = found.map(|found| {
             let before = &text[..found.start()];
             let column = before.rsplit('\n').next().map_or(0, str::len);
@@ -180,11 +206,28 @@ impl FileFind {
                 spans.push((line + row, offset..offset + piece.len()));
                 offset = 0;
             }
-            Match { bytes: found.range(), line, spans }
+            Match {
+                bytes: found.range(),
+                line,
+                spans,
+            }
         });
     }
 
     pub fn bar(&mut self, ui: &mut Ui, text: &str, revision: (u64, Option<u64>)) -> bool {
+        self.filtered_bar(ui, text, revision, None, super::Matching::default())
+    }
+
+    // Matching options affect the line flags even when both file revisions are unchanged.
+    fn set_classification(&mut self, classification: Option<(super::Matching, bool)>) {
+        if self.classification != classification {
+            self.classification = classification;
+            self.source_changed();
+        }
+    }
+
+    pub fn filtered_bar(&mut self, ui: &mut Ui, text: &str, revision: (u64, Option<u64>), filter: Option<(&[bool], bool)>, matching: super::Matching) -> bool {
+        self.set_classification(filter.map(|(_, changed)| (matching, changed)));
         if !self.open {
             return false;
         }
@@ -200,17 +243,13 @@ impl FileFind {
             if std::mem::take(&mut self.focus) {
                 response.request_focus();
             }
-            let enter = (response.has_focus() || response.lost_focus())
-                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let enter = (response.has_focus() || response.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter));
             let prev = ui
                 .button(tr!("diff-previous"))
                 .tip(tr!("diff-previous-match-shift-enter"))
                 .clicked();
             let next = ui.button(tr!("diff-next")).tip(tr!("diff-next-match-enter")).clicked();
-            let options_changed = ui
-                .toggle_value(&mut self.case, "Aa")
-                .tip(tr!("diff-match-case"))
-                .changed()
+            let options_changed = ui.toggle_value(&mut self.case, "Aa").tip(tr!("diff-match-case")).changed()
                 | ui.toggle_value(&mut self.whole, tr!("diff-word"))
                     .tip(tr!("diff-match-whole-word"))
                     .changed()
@@ -228,14 +267,17 @@ impl FileFind {
             } else {
                 0
             };
-            let changed = self.revision.replace(revision) != Some(revision)
-                || response.changed()
-                || options_changed;
+            let changed = self.revision.replace(revision) != Some(revision) || response.changed() || options_changed;
             if changed || step != 0 {
                 if changed {
                     self.hit = None;
                 }
-                self.select(text, if changed { 0 } else { step });
+                let step = if changed { 0 } else { step };
+                if filter.is_some() {
+                    self.select_filtered(text, step, filter);
+                } else {
+                    self.select(text, step);
+                }
                 reveal = self.hit.is_some();
             }
             if self.invalid {
@@ -312,12 +354,8 @@ impl FileFind {
                         .hint_text(tr!("diff-replace-with")),
                 );
                 let enabled = self.hit.is_some();
-                let one = ui
-                    .add_enabled(enabled, egui::Button::new(tr!("diff-replace-match")))
-                    .clicked();
-                let all = ui
-                    .add_enabled(enabled, egui::Button::new(tr!("diff-replace-all")))
-                    .clicked();
+                let one = ui.add_enabled(enabled, egui::Button::new(tr!("diff-replace-match"))).clicked();
+                let all = ui.add_enabled(enabled, egui::Button::new(tr!("diff-replace-all"))).clicked();
                 if one || all {
                     match self.replace_text(content, all) {
                         Ok(replaced) => {
@@ -347,10 +385,7 @@ fn headless_find_replace_checks_whole_words_and_expands_regex_groups() {
     };
     find.update_query();
     find.select("Undo undoes undo", 0);
-    assert_eq!(
-        find.replace_text("Undo undoes undo", true).unwrap().0,
-        "$1 undoes $1"
-    );
+    assert_eq!(find.replace_text("Undo undoes undo", true).unwrap().0, "$1 undoes $1");
     find.regex = true;
     find.whole = false;
     find.query = r"(\p{L}+)-(\d+)".into();
@@ -457,4 +492,39 @@ fn match_lines_include_every_line_a_multi_line_match_covers() {
     find.update_query();
     let lines = find.match_lines(text, (1, None)).unwrap();
     assert!(lines.windows(2).all(|pair| pair[0] < pair[1]), "{lines:?}");
+}
+
+#[test]
+fn filtered_find_wraps_and_skips_mixed_matches() {
+    let mut find = FileFind {
+        query: "cat".into(),
+        ..Default::default()
+    };
+    find.update_query();
+    let text = "cat\ncat\ncat\ncat";
+    for (step, expected) in [(0, 1), (1, 3), (1, 1), (-1, 3)] {
+        find.select_filtered(text, step, Some((&[false, true, false, true], true)));
+        assert_eq!(find.hit.as_ref().unwrap().line, expected);
+    }
+    find.query = r"cat\ncat".into();
+    find.regex = true;
+    find.update_query();
+    find.select_filtered(text, 0, Some((&[false, true, false, true], false)));
+    assert!(find.hit.is_none());
+}
+
+#[test]
+fn filtered_find_only_invalidates_when_classification_changes() {
+    let mut find = FileFind::default();
+    let exact = super::Matching::default();
+    let ignored = super::Matching { whitespace: gitcraft_core::git::Whitespace::All, ..exact };
+    find.set_classification(Some((exact, true)));
+    find.revision = Some((42, None));
+    find.set_classification(Some((exact, true)));
+    assert!(find.revision.is_some());
+    find.set_classification(Some((ignored, true)));
+    assert!(find.revision.is_none());
+    find.revision = Some((42, None));
+    find.set_classification(Some((exact, true)));
+    assert!(find.revision.is_none());
 }

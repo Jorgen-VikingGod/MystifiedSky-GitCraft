@@ -309,3 +309,7 @@ diff-filter-symbols = Filter declarations and headings
 diff-outline-empty = No matching declarations or headings.
 diff-outline-limit = Showing results from the first { $count } entries.
 diff-outline-entry = { $line }  { $label }
+diff-search-every-line = All Lines
+diff-search-deletions = Removed Lines
+diff-search-additions = Added Lines
+diff-search-context = Unchanged Lines

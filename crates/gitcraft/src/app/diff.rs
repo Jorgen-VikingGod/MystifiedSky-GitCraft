@@ -108,6 +108,7 @@ pub struct DiffUi {
     pub saving: bool,
     pub find: find::FileFind,
     pub(super) find_original: bool,
+    pub(super) search_changed: Option<bool>,
     pub(super) json_check: Option<(FileRevision, Option<String>)>,
     pub(super) cursors: editing::Cursors,
     pub(super) folds: folding::Folds,
@@ -1199,12 +1200,17 @@ impl App {
             if let Some(comparison) = comparison {
                 let prefs = self.file_editor_prefs(ui.ctx(), Some(cache));
                 if r.diff_ui.find.open && v.old.is_some() && v.new.is_some() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_space(8.0);
-                        let previous = r.diff_ui.find_original;
+                        let previous = (r.diff_ui.find_original,r.diff_ui.search_changed);
                         ui.selectable_value(&mut r.diff_ui.find_original, false, tr!("diff-find-in-modified"));
                         ui.selectable_value(&mut r.diff_ui.find_original, true, tr!("diff-find-in-original"));
-                        if previous != r.diff_ui.find_original {
+                        ui.separator();
+                        ui.selectable_value(&mut r.diff_ui.search_changed,None,tr!("diff-search-every-line"));
+                        let changed = if r.diff_ui.find_original {tr!("diff-search-deletions")} else {tr!("diff-search-additions")};
+                        ui.selectable_value(&mut r.diff_ui.search_changed,Some(true),changed);
+                        ui.selectable_value(&mut r.diff_ui.search_changed,Some(false),tr!("diff-search-context"));
+                        if previous != (r.diff_ui.find_original,r.diff_ui.search_changed) {
                             r.diff_ui.find.source_changed();
                         }
                     });
@@ -1213,7 +1219,9 @@ impl App {
                 let original = v.new.is_none() || r.diff_ui.find_original && v.old.is_some();
                 let shown = r.diff_ui.draft.as_deref().or(v.new.as_deref()).unwrap_or("");
                 let text = if original { v.old.as_deref().unwrap_or("") } else { shown };
-                let reveal = r.diff_ui.find.bar(ui, text, (generation, draft_revision.map(|(_, edits)| edits)));
+                let filter = r.diff_ui.search_changed.filter(|_|v.old.is_some() && v.new.is_some()).map(|wanted|
+                    (comparison.split_index.changed[usize::from(!original)].as_slice(),wanted));
+                let reveal = r.diff_ui.find.filtered_bar(ui, text, (generation, draft_revision.map(|(_, edits)| edits)), filter, matching);
                 let search = r.diff_ui.find.hit().map(|hit| ComparisonSearch { hit, original, reveal });
                 let input = ComparisonSource {
                     texts: [v.old.as_deref().unwrap_or(""), shown],
