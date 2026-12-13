@@ -369,3 +369,8 @@ gitcraft/src/main.rs: GitCraft already started
 # Unit symbols shown with numbers, the same in every language: pixels and milliseconds.
 gitcraft/src/app/diff.rs: {width} × {height} px
 gitcraft/src/app/manage.rs: {ms} ms
+
+# Key names in the Keyboard Shortcuts dialog, which name the keys on the keyboard.
+gitcraft/src/app/keys.rs: ⌘ Enter / ⇧⌘ Enter
+gitcraft/src/app/keys.rs: Ctrl+Enter / Ctrl+Shift+Enter
+gitcraft/src/app/keys.rs: Ctrl+] / Ctrl+[

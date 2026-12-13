@@ -726,3 +726,7 @@ commands-home-end-keys = Home / End
 commands-select-the-first-or-last-graph-row = Select the first or last loaded graph row
 commands-clear-the-graph-selection-or-close = Clear the graph selection or close the active view
 commands-commit-from-the-summary-or-description = Commit from the summary or description
+commands-select-the-line-in-the-file-editor = Select the line in the file editor, then the next
+commands-insert-a-line-below-or-above-in-the = Insert a line below or above in the file editor
+commands-indent-or-outdent-lines-in-the-file = Indent or outdent lines in the file editor
+commands-expand-or-shrink-the-selection-in-the = Expand or shrink the selection in the file editor

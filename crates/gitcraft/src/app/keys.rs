@@ -1078,6 +1078,10 @@ impl App {
                             ("S / U", tr!("commands-stage-or-unstage-the-file-in")),
                             (if cfg!(target_os = "macos") { "⌘ S" } else { "Ctrl+S" }, tr!("commands-save-file-edits")),
                             (if cfg!(target_os = "macos") { "⌘ Enter" } else { "Ctrl+Enter" }, tr!("commands-commit-from-the-summary-or-description")),
+                            (if cfg!(target_os = "macos") { "⌘ L" } else { "Ctrl+L" }, tr!("commands-select-the-line-in-the-file-editor")),
+                            (if cfg!(target_os = "macos") { "⌘ Enter / ⇧⌘ Enter" } else { "Ctrl+Enter / Ctrl+Shift+Enter" }, tr!("commands-insert-a-line-below-or-above-in-the")),
+                            (if cfg!(target_os = "macos") { "⌘ ] / ⌘ [" } else { "Ctrl+] / Ctrl+[" }, tr!("commands-indent-or-outdent-lines-in-the-file")),
+                            (if cfg!(target_os = "macos") { "⌃⇧⌘ → / ←" } else { "Shift+Alt+→ / ←" }, tr!("commands-expand-or-shrink-the-selection-in-the")),
                         ] {
                             ui.label(format!("{keys}   {action}"));
                         }

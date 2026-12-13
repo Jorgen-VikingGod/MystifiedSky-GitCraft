@@ -13,6 +13,8 @@ const MAX_CURSORS: usize = 1000;
 #[derive(Default)]
 pub struct Cursors {
     others: Vec<CCursorRange>,
+    /// The selections Expand Selection grew from, for Shrink Selection to go back through.
+    expansions: Vec<(CCursorRange, CCursorRange)>,
     pointer_origin: Option<CCursorRange>,
     last_galley: Option<Arc<egui::Galley>>,
 }
@@ -32,6 +34,7 @@ impl Cursors {
     }
 
     pub fn clear(&mut self) {
+        self.expansions.clear();
         self.others.clear();
         self.pointer_origin = None;
     }
@@ -64,6 +67,7 @@ impl Cursors {
         if alt && !out.response.clicked() {
             return;
         }
+        self.expansions.clear();
         let click = out.response.interact_pointer_pos();
         if let (true, Some(primary), Some(pos)) =
             (alt, self.pointer_origin.take().or(before), click)
@@ -348,6 +352,7 @@ pub fn shortcut(key: Key, mods: Modifiers) -> bool {
         || (key == Key::Slash && mods.matches_exact(Modifiers::COMMAND))
         || (key == Key::Backslash && mods.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT))
         || line_command(key, mods).is_some()
+        || edit_command(key, mods).is_some()
 }
 
 pub fn navigation(key: Key) -> bool {
@@ -387,6 +392,186 @@ fn line_command(key: Key, mods: Modifiers) -> Option<LineCommand> {
     } else {
         None
     }
+}
+
+/// Commands from VS Code the editor follows, by their usual keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EditCommand {
+    /// Ctrl+L: select the caret's line; again, the next line too.
+    SelectLine,
+    /// Ctrl+Enter (`false`) and Ctrl+Shift+Enter (`true`): a new line below or above.
+    InsertLine(bool),
+    /// Ctrl+] and Ctrl+[: indent or outdent the lines.
+    Indent(bool),
+    /// Shift+Alt+Right and Shift+Alt+Left (Ctrl+Shift+Cmd on macOS): grow the selection to the
+    /// word, the brackets' contents, the brackets, the line and the file, and back.
+    Expand(bool),
+}
+
+impl EditCommand {
+    fn edits(self) -> bool {
+        matches!(self, Self::InsertLine(_) | Self::Indent(_))
+    }
+}
+
+pub(super) fn edit_command(key: Key, mods: Modifiers) -> Option<EditCommand> {
+    let expand = if cfg!(target_os = "macos") {
+        Modifiers { alt: false, ctrl: true, shift: true, mac_cmd: true, command: true }
+    } else {
+        Modifiers::ALT | Modifiers::SHIFT
+    };
+    match key {
+        Key::L if mods.matches_exact(Modifiers::COMMAND) => Some(EditCommand::SelectLine),
+        Key::Enter if mods.matches_exact(Modifiers::COMMAND) => Some(EditCommand::InsertLine(false)),
+        Key::Enter if mods.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT) => Some(EditCommand::InsertLine(true)),
+        Key::CloseBracket if mods.matches_exact(Modifiers::COMMAND) => Some(EditCommand::Indent(true)),
+        Key::OpenBracket if mods.matches_exact(Modifiers::COMMAND) => Some(EditCommand::Indent(false)),
+        Key::ArrowRight if mods.matches_exact(expand) => Some(EditCommand::Expand(true)),
+        Key::ArrowLeft if mods.matches_exact(expand) => Some(EditCommand::Expand(false)),
+        _ => None,
+    }
+}
+
+/// The whole lines `cursor` touches, line breaks included; lines it already covers grow by the next.
+fn select_line(text: &str, cursor: CCursorRange) -> CCursorRange {
+    let index = Index::new(text);
+    let chars = range(cursor);
+    let (start, end) = (index.byte(chars.start), index.byte(chars.end));
+    let bytes = select_line_bytes(text, start..end);
+    selection(index.character(bytes.start)..index.character(bytes.end))
+}
+
+pub(super) fn select_line_bytes(text: &str, chars: Range<usize>) -> Range<usize> {
+    let (start, end) = (chars.start, chars.end);
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let next_line = |at: usize| text[at..].find('\n').map_or(text.len(), |n| at + n + 1);
+    let at_line_start = |at: usize| at == 0 || text.as_bytes()[at - 1] == b'\n';
+    let whole = !chars.is_empty() && at_line_start(start) && (at_line_start(end) || end == text.len());
+    let (from, to) = if whole {
+        (start, next_line(end).max(end))
+    } else if !chars.is_empty() && at_line_start(end) {
+        (line_start(start), end)
+    } else {
+        (line_start(start), next_line(end))
+    };
+    let to = if whole && end == text.len() { end } else { to };
+    from..to
+}
+
+/// A new line below (or above) each caret's line, indented as that line, with the caret on it.
+fn insert_lines(
+    text: &str,
+    primary: CCursorRange,
+    cursors: &Cursors,
+    above: bool,
+    crlf: bool,
+) -> (String, CCursorRange, Vec<CCursorRange>) {
+    let newline = if crlf { "\r\n" } else { "\n" };
+    let index = Index::new(text);
+    let mut inserts: Vec<(usize, usize, String, usize)> = cursors
+        .selections(primary)
+        .enumerate()
+        .map(|(i, cursor)| {
+            let at = index.byte(cursor.primary.index.0);
+            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+            let mut end = text[at..].find('\n').map_or(text.len(), |n| at + n);
+            if end > start && text.as_bytes()[end - 1] == b'\r' && end < text.len() {
+                end -= 1;
+            }
+            let indent: String = text[start..end]
+                .chars()
+                .take_while(|&c| c == ' ' || c == '\t')
+                .collect();
+            let caret = indent.chars().count();
+            if above {
+                (start, i, format!("{indent}{newline}"), caret)
+            } else {
+                (end, i, format!("{newline}{indent}"), newline.len() + caret)
+            }
+        })
+        .collect();
+    inserts.sort_unstable_by_key(|&(at, i, ..)| (at, i));
+    let mut result = String::with_capacity(text.len() + inserts.len() * 8);
+    let mut positions = vec![0; inserts.len()];
+    let (mut previous, mut added) = (0, 0);
+    let mut last: Option<(usize, usize)> = None;
+    for (at, i, insert, caret) in inserts {
+        // Carets on one line get one new line.
+        if let Some((line, position)) = last
+            && line == at
+        {
+            positions[i] = position;
+            continue;
+        }
+        result.push_str(&text[previous..at]);
+        result.push_str(&insert);
+        positions[i] = index.character(at) + added + caret;
+        added += insert.chars().count();
+        previous = at;
+        last = Some((at, positions[i]));
+    }
+    result.push_str(&text[previous..]);
+    let at = |pos| CCursorRange::one(CCursor::new(pos));
+    let mut others: Vec<_> = positions[1..]
+        .iter()
+        .copied()
+        .filter(|&pos| pos != positions[0])
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+    (result, at(positions[0]), others.into_iter().map(at).collect())
+}
+
+/// The smallest of the word, the contents of the brackets around, the brackets, the lines and
+/// the file that is larger than `chars`.
+fn expand_selection(file: &str, text: &str, chars: Range<usize>) -> Option<Range<usize>> {
+    let index = Index::new(text);
+    let (start, end) = (index.byte(chars.start), index.byte(chars.end));
+    expand_bytes(Some(file), text, start..end).map(|c| index.character(c.start)..index.character(c.end))
+}
+
+pub(super) fn expand_bytes(file: Option<&str>, text: &str, bytes: Range<usize>) -> Option<Range<usize>> {
+    let (start, end) = (bytes.start, bytes.end);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut candidates = Vec::new();
+    let word_start = text[..start]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| word(c))
+        .last()
+        .map_or(start, |(at, _)| at);
+    let word_end = text[end..]
+        .char_indices()
+        .take_while(|&(_, c)| word(c))
+        .last()
+        .map_or(end, |(at, c)| end + at + c.len_utf8());
+    if text[start..end].chars().all(word) {
+        candidates.push(word_start..word_end);
+    }
+    for (open, close) in file.into_iter().flat_map(|file| highlight::brackets(file, text)) {
+        if open < close && open < start && end <= close {
+            candidates.push(open + 1..close);
+        }
+        if open < close && open <= start && end <= close + 1 {
+            candidates.push(open..close + 1);
+        }
+    }
+    let line_start = text[..start].rfind('\n').map_or(0, |n| n + 1);
+    let line_end = if end > start && text.as_bytes()[end - 1] == b'\n' {
+        end - 1
+    } else {
+        text[end..].find('\n').map_or(text.len(), |n| end + n)
+    };
+    let content = &text[line_start..line_end];
+    let indent = content.len() - content.trim_start_matches([' ', '\t']).len();
+    let trailing = content.len() - content.trim_end().len();
+    candidates.push(line_start + indent..line_end - trailing);
+    candidates.push(line_start..(line_end + 1).min(text.len()));
+    candidates.push(0..text.len());
+    candidates
+        .into_iter()
+        .filter(|c| c.start <= start && end <= c.end && c.len() > end - start)
+        .min_by_key(|c| c.len())
 }
 
 fn line_edit(
@@ -931,7 +1116,7 @@ pub fn input(
         // they arrived instead of the key running ahead of the widget's text.
         let last_edit_key = input.events.iter().rposition(|event| {
             matches!(event, Event::Key { key, modifiers, pressed: true, .. }
-                if editable && (modifiers.is_none() && matches!(key, Key::Enter | Key::Tab)
+                if editable && (edit_command(*key, *modifiers).is_some() || modifiers.is_none() && matches!(key, Key::Enter | Key::Tab)
                     || modifiers.matches_exact(Modifiers::SHIFT) && *key == Key::Tab))
         });
         let mut position = 0;
@@ -946,7 +1131,9 @@ pub fn input(
                     ..
                 } if shortcut(*key, *modifiers)
                     && (*key != Key::Slash || editable && marker.is_some())
-                    && (editable || line_command(*key, *modifiers).is_none()) =>
+                    && (editable
+                        || line_command(*key, *modifiers).is_none()
+                            && !edit_command(*key, *modifiers).is_some_and(EditCommand::edits)) =>
                 {
                     multiple = true;
                     true
@@ -984,6 +1171,57 @@ pub fn input(
 
     let mut changed = false;
     for event in process {
+        if let Event::Key { key, modifiers, .. } = event
+            && let Some(command) = edit_command(key, modifiers)
+        {
+            if !matches!(command, EditCommand::Expand(_))
+                || cursors.expansions.last().is_some_and(|(_, selected)| range(primary) != range(*selected))
+            {
+                cursors.expansions.clear();
+            }
+            match command {
+                EditCommand::SelectLine => {
+                    primary = select_line(text, primary);
+                    for cursor in &mut cursors.others {
+                        *cursor = select_line(text, *cursor);
+                    }
+                    let mut seen = vec![range(primary)];
+                    cursors.others.retain(|cursor| {
+                        let next = range(*cursor);
+                        let new = !seen.iter().any(|existing| overlaps(existing, &next));
+                        seen.push(next);
+                        new
+                    });
+                }
+                EditCommand::InsertLine(above) => {
+                    let (next, cursor, others) = insert_lines(text, primary, cursors, above, prefs.crlf);
+                    changed |= record_change(&mut state, text, primary, cursor, next);
+                    primary = cursor;
+                    cursors.others = others;
+                }
+                EditCommand::Indent(indent) => {
+                    let prefix = if indent { LinePrefix::Indent } else { LinePrefix::Unindent };
+                    let (next, cursor, others) = prefix_lines(text, primary, cursors, prefix, prefs.tab, prefs.hard_tabs);
+                    changed |= record_change(&mut state, text, primary, cursor, next);
+                    primary = cursor;
+                    cursors.others = others;
+                }
+                EditCommand::Expand(true) => {
+                    if let Some(next) = expand_selection(file, text, range(primary)) {
+                        let previous = primary;
+                        primary = selection(next);
+                        cursors.expansions.push((previous, primary));
+                        cursors.others.clear();
+                    }
+                }
+                EditCommand::Expand(false) => match cursors.expansions.pop() {
+                    Some((last, _)) => primary = last,
+                    _ => cursors.expansions.clear(),
+                },
+            }
+            continue;
+        }
+        cursors.expansions.clear();
         if let Event::Key { key, modifiers, .. } = event
             && let Some(command) = line_command(key, modifiers)
         {
@@ -1266,4 +1504,77 @@ fn comment_markers_cover_common_formats() {
     ] {
         assert_eq!(comment_marker(file), marker, "{file}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn headless_select_line_takes_whole_lines_and_grows_by_one() {
+    let text = "one\r\ntwo\r\nthree";
+    let caret = CCursorRange::one(CCursor::new(1));
+    let first = select_line(text, caret);
+    assert_eq!(range(first), 0..5, "the line and its CRLF");
+    let second = select_line(text, first);
+    assert_eq!(range(second), 0..10, "again: the next line too");
+    assert_eq!(range(select_line(text, second)), 0..15, "the last line has no break");
+    assert_eq!(range(select_line(text, selection(0..15))), 0..15, "nothing past the end");
+    assert_eq!(range(select_line(text, selection(6..12))), 5..15, "a selection across lines takes them whole");
+    assert_eq!(range(select_line(text, selection(1..5))), 0..5, "a selection ending at a line start keeps to its lines");
+    assert_eq!(range(select_line("π\nx", CCursorRange::one(CCursor::new(0)))), 0..2, "counted in characters");
+}
+
+#[cfg(test)]
+#[test]
+fn headless_insert_line_keeps_the_indent_and_moves_the_caret_there() {
+    let cursors = Cursors::default();
+    let at = |offset| CCursorRange::one(CCursor::new(offset));
+    let text = "fn f() {\r\n    body();\r\n}";
+    let (below, caret, _) = insert_lines(text, at(14), &cursors, false, true);
+    assert_eq!(below, "fn f() {\r\n    body();\r\n    \r\n}");
+    assert_eq!(range(caret), 27..27, "on the new line after its indent");
+    let (above, caret, _) = insert_lines(text, at(14), &cursors, true, false);
+    assert_eq!(above, "fn f() {\r\n    \n    body();\r\n}");
+    assert_eq!(range(caret), 14..14);
+    let (first, caret, _) = insert_lines("a", at(1), &cursors, true, false);
+    assert_eq!((first.as_str(), range(caret)), ("\na", 0..0), "above the first line");
+    let (last, caret, _) = insert_lines("a", at(0), &cursors, false, false);
+    assert_eq!((last.as_str(), range(caret)), ("a\n", 2..2), "below the last line");
+
+    let many = Cursors { others: vec![at(1), at(4)], ..Default::default() };
+    let (lines, primary, others) = insert_lines("ab\ncd", at(0), &many, false, false);
+    assert_eq!(lines, "ab\n\ncd\n", "carets on one line get one new line");
+    assert_eq!(range(primary), 3..3);
+    assert_eq!(others.iter().map(|c| range(*c)).collect::<Vec<_>>(), vec![7..7]);
+}
+
+#[cfg(test)]
+#[test]
+fn headless_expand_selection_grows_by_word_brackets_line_and_file() {
+    let text = "fn main() {\n    call(first, second);\n}\n";
+    let caret = text.find("irst").unwrap();
+    let mut chars = caret..caret;
+    let mut steps = Vec::new();
+    while let Some(next) = expand_selection("x.rs", text, chars.clone()) {
+        steps.push(text[next.clone()].to_owned());
+        chars = next;
+    }
+    assert_eq!(
+        steps,
+        [
+            "first",
+            "first, second",
+            "(first, second)",
+            "call(first, second);",
+            "    call(first, second);\n",
+            "\n    call(first, second);\n",
+            "{\n    call(first, second);\n}",
+            "fn main() {\n    call(first, second);\n}",
+            text,
+        ]
+    );
+    let unicode = "x = [café]";
+    assert_eq!(
+        expand_selection("x.rs", unicode, 6..6).map(|chars| chars.start..chars.end),
+        Some(5..9),
+        "character offsets around a multi-byte word"
+    );
 }

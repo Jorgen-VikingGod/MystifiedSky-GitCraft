@@ -712,3 +712,7 @@ commands-home-end-keys = Inicio / Fin
 commands-select-the-first-or-last-graph-row = Seleccionar la primera o la última fila cargada del gráfico
 commands-clear-the-graph-selection-or-close = Quitar la selección del gráfico o cerrar la vista activa
 commands-commit-from-the-summary-or-description = Confirmar desde el resumen o la descripción
+commands-select-the-line-in-the-file-editor = Seleccionar la línea en el editor de archivos, y después la siguiente
+commands-insert-a-line-below-or-above-in-the = Insertar una línea debajo o encima en el editor de archivos
+commands-indent-or-outdent-lines-in-the-file = Aumentar o reducir la sangría de las líneas en el editor de archivos
+commands-expand-or-shrink-the-selection-in-the = Ampliar o reducir la selección en el editor de archivos

@@ -2095,6 +2095,104 @@ mod editor_tests {
     }
 
     #[test]
+    fn headless_editor_commands_select_lines_insert_lines_indent_and_expand() {
+        use egui::text::{CCursor, CCursorRange};
+        use egui::{Event, Key, Modifiers, RawInput};
+        for editable in [true, false] {
+            let ctx = egui::Context::default();
+            let mut draft = DiffUi { editor: 85, ..Default::default() };
+            let id = editor_id(draft.editor);
+            let base = "fn f() {\n    call(first, second);\n}\n";
+            let prefs = EditorPrefs {
+                font: egui::FontId::monospace(12.0),
+                tab: 4,
+                crlf: false,
+                hard_tabs: false,
+                syntax: false,
+                numbers: true,
+                minimap: false,
+            };
+            let send = |draft: &mut DiffUi, events| {
+                let mut output = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                    file_editor(
+                        ui,
+                        draft,
+                        FileEditor {
+                            file: "fixture.rs",
+                            base,
+                            generation: 1,
+                            wrap: false,
+                            dark: true,
+                            prefs: &prefs,
+                            editable,
+                            changed: &[],
+                            removed: &[],
+                            old_runs: &[],
+                            jump: None,
+                            scroll: None,
+                            spacers: false,
+                        },
+                    );
+                });
+                output.textures_delta.clear();
+            };
+            let key = |key, modifiers| Event::Key { key, modifiers, physical_key: None, pressed: true, repeat: false };
+            let cmd = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+            let expand = if cfg!(target_os = "macos") {
+                Modifiers { ctrl: true, shift: true, mac_cmd: true, command: true, alt: false }
+            } else {
+                Modifiers::ALT | Modifiers::SHIFT
+            };
+            let selected = || {
+                let range = egui::TextEdit::load_state(&ctx, id).and_then(|state| state.cursor.char_range()).unwrap();
+                let sorted = range.as_sorted_char_range();
+                base.chars().skip(sorted.start.0).take(sorted.end.0 - sorted.start.0).collect::<String>()
+            };
+            let place = |offset| {
+                let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+                state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(offset))));
+                state.store(&ctx, id);
+            };
+
+            send(&mut draft, vec![]);
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            let caret = base.find("irst").unwrap();
+            place(caret);
+            send(&mut draft, vec![]);
+            send(&mut draft, vec![key(Key::L, cmd)]);
+            assert_eq!(selected(), "    call(first, second);\n", "editable: {editable}");
+
+            place(caret);
+            send(&mut draft, vec![key(Key::ArrowRight, expand)]);
+            assert_eq!(selected(), "first");
+            send(&mut draft, vec![key(Key::ArrowRight, expand), key(Key::ArrowRight, expand)]);
+            assert_eq!(selected(), "(first, second)");
+            send(&mut draft, vec![key(Key::ArrowLeft, expand)]);
+            assert_eq!(selected(), "first, second", "shrinking goes back the way it came");
+            assert!(draft.draft.is_none(), "selecting edits nothing");
+
+            place(caret);
+            send(&mut draft, vec![key(Key::Enter, cmd), Event::Text("next();".into())]);
+            send(&mut draft, vec![key(Key::CloseBracket, cmd)]);
+            if editable {
+                assert_eq!(
+                    draft.draft.as_deref(),
+                    Some("fn f() {\n    call(first, second);\n        next();\n}\n"),
+                    "a new line below, typed into, then indented"
+                );
+                send(&mut draft, vec![key(Key::OpenBracket, cmd), key(Key::Enter, cmd | Modifiers::SHIFT)]);
+                assert_eq!(
+                    draft.draft.as_deref(),
+                    Some("fn f() {\n    call(first, second);\n    \n    next();\n}\n"),
+                    "outdented, and a new line above"
+                );
+            } else {
+                assert!(draft.draft.is_none(), "a read-only file takes no edits");
+            }
+        }
+    }
+
+    #[test]
     fn headless_unicode_decorations_work_in_edit_mode_and_virtual_previews() {
         for (editable, large) in [(true, false), (true, true), (false, true)] {
             check_unicode_view(editable, large);

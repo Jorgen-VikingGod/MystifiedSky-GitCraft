@@ -684,3 +684,7 @@ commands-home-end-keys = Home / End
 commands-select-the-first-or-last-graph-row = 選擇圖中已載入的第一行或最後一行
 commands-clear-the-graph-selection-or-close = 清除圖中的選擇或關閉目前檢視
 commands-commit-from-the-summary-or-description = 從摘要或描述中提交
+commands-select-the-line-in-the-file-editor = 在檔案編輯器中選取目前行，再按一次選取下一行
+commands-insert-a-line-below-or-above-in-the = 在檔案編輯器中於下方或上方插入一行
+commands-indent-or-outdent-lines-in-the-file = 在檔案編輯器中增加或減少行縮排
+commands-expand-or-shrink-the-selection-in-the = 在檔案編輯器中擴大或縮小選取範圍

@@ -6,16 +6,17 @@ use egui::epaint::text::CharIndex;
 use egui::{Color32, Galley, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Ui};
 use std::ops::Range;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Selection {
     revision: FileRevision,
+    history: Vec<Range<usize>>,
     start: usize,
     end: usize,
     side: usize,
 }
 
 impl Selection {
-    fn range(self) -> Range<usize> {
+    fn range(&self) -> Range<usize> {
         self.start.min(self.end)..self.start.max(self.end)
     }
 }
@@ -47,6 +48,7 @@ impl<'a> PreviewSelection<'a> {
             .filter(|state| state.revision == revision)
             .unwrap_or(Selection {
                 revision,
+                history: Vec::new(),
                 start: 0,
                 end: 0,
                 side,
@@ -150,6 +152,7 @@ impl<'a> PreviewSelection<'a> {
                 self.state.start = byte;
                 self.state.side = side;
             }
+            self.state.history.clear();
             self.state.end = byte;
         }
         let source = self.sources[self.state.side];
@@ -176,9 +179,33 @@ impl<'a> PreviewSelection<'a> {
                 for event in std::mem::take(&mut input.events) {
                     match &event {
                         egui::Event::Key { key: Key::A, modifiers, pressed: true, .. } if modifiers.matches_logically(Modifiers::COMMAND) => {
+                            self.state.history.clear();
                             self.state.start = 0;
                             self.state.end = source.len();
                             continue;
+                        }
+                        egui::Event::Key { key, modifiers, pressed: true, .. } => {
+                            use super::editing::{self, EditCommand};
+                            let range = self.state.range();
+                            let next = match editing::edit_command(*key, *modifiers) {
+                                Some(EditCommand::SelectLine) => {
+                                    self.state.history.clear();
+                                    Some(editing::select_line_bytes(source, range))
+                                }
+                                Some(EditCommand::Expand(true)) => {
+                                    // Virtual panes grow by word, line and file without parsing offscreen text.
+                                    let next = editing::expand_bytes(None, source, range.clone());
+                                    if next.is_some() { self.state.history.push(range); }
+                                    next
+                                }
+                                Some(EditCommand::Expand(false)) => self.state.history.pop(),
+                                _ => None,
+                            };
+                            if let Some(next) = next {
+                                self.state.start = next.start;
+                                self.state.end = next.end;
+                                continue;
+                            }
                         }
                         egui::Event::Copy => {
                             let range = self.state.range();
@@ -195,6 +222,7 @@ impl<'a> PreviewSelection<'a> {
                 input.consume_key(Modifiers::NONE, Key::Escape)
             });
             if escape {
+                self.state.history.clear();
                 self.state.start = self.state.end;
                 self.response.surrender_focus();
             }
@@ -225,6 +253,7 @@ impl<'a> PreviewSelection<'a> {
                 .add_enabled(!source.is_empty(), egui::Button::new(tr!("diff-select-all")))
                 .clicked()
             {
+                self.state.history.clear();
                 self.state.start = 0;
                 self.state.end = source.len();
                 self.response.request_focus();
