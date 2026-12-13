@@ -24,6 +24,7 @@ mod editing;
 mod editor_view;
 mod find;
 mod folding;
+mod links;
 mod hunk_context;
 mod go_to;
 mod minimap;
@@ -86,6 +87,8 @@ pub struct DiffUi {
     pub md_preview: bool,
     pub editing: bool,
     pub draft: Option<String>,
+    /// A web address Ctrl+clicked in the file editor, opened after the frame.
+    pub(super) follow_link: Option<String>,
     pub token: Option<String>,
     /// Picked lines: hunk, line indexes, the line a Shift+click range starts from.
     pub picked: Option<(usize, Vec<usize>, usize)>,
@@ -701,6 +704,9 @@ impl App {
             }
             let file_view = r.ui.commit_tree_preview.as_ref() == Some(target);
             r.diff_ui = DiffUi { key: key0, target: Some(target.clone()), file_view, editor: super::unique_id(), ..Default::default() };
+        }
+        if let Some(link) = r.diff_ui.follow_link.take() {
+            later.push(Box::new(move |app| app.open_url(&link)));
         }
         let key = diff_key(target, r.diff_ui.allow_large);
         let cache = self.diffs.get(&(tab, key.clone()));
