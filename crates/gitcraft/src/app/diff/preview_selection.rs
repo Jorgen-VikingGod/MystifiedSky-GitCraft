@@ -54,7 +54,9 @@ impl<'a> PreviewSelection<'a> {
                 side,
             });
         let (pointer, pressed, extend) = ui.input(|input| {
-            let held = response.is_pointer_button_down_on() || response.drag_stopped();
+            // Opening the context menu must not move the end of a selection.
+            let held = (response.is_pointer_button_down_on() && input.pointer.primary_down())
+                || (response.drag_stopped() && input.pointer.primary_released());
             let pressed = held && input.pointer.primary_pressed();
             (
                 held.then(|| input.pointer.interact_pos()).flatten(),
@@ -74,6 +76,15 @@ impl<'a> PreviewSelection<'a> {
             extend,
             pressed,
         }
+    }
+
+    /// The side with the selection and its byte range there.
+    pub fn selected(&self) -> (usize, Range<usize>) {
+        (self.state.side, self.state.range())
+    }
+
+    pub fn response(&self) -> &Response {
+        &self.response
     }
 
     pub fn prefers_original(&self) -> bool {

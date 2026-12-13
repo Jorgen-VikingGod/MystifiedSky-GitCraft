@@ -28,11 +28,13 @@ mod go_to;
 mod minimap;
 mod preview_selection;
 mod split_view;
+mod stage_parts;
 pub(super) mod unicode_highlight;
 
 pub use editor_view::EditorPrefs;
 use editor_view::{FileEditor, edit_comparison, editor_line_height, file_editor, split_ratio};
 use preview_selection::PreviewSelection;
+use stage_parts::PartMenu;
 
 const LINE: f32 = 19.0;
 const HUNK_HEAD: f32 = 28.0;
@@ -1087,6 +1089,7 @@ impl App {
             return;
         }
         let dark = c.dark;
+        let actions = (can_stage || can_unstage || matches!(target.source, DiffSource::Commit(_))) && options.exact() && cache.is_some_and(|c| c.lines_options == options);
         let editing = r.diff_ui.editing && can_edit_locked && !self.update.installing();
         let generation = cache.map_or(0, |entry| entry.generation);
         if r.diff_ui.file_view && r.diff_ui.md_preview && !editing && r.diff_ui.draft.is_none() && is_markdown(&target.file) {
@@ -1161,7 +1164,14 @@ impl App {
                     texts: [v.old.as_deref().unwrap_or(""), shown],
                     unicode: cache.unicode.as_ref(),
                 };
-                return compare_view(ui, comparison_id, (generation, matching), draft_revision, comparison, &prefs, mode == "split", wrap, hl, input, next, prev, &mut r.diff_ui.jump, search);
+                let mut menu = PartMenu { target, request: None };
+                let parts = lines.filter(|_| actions && draft_revision.is_none()).map(|l| (l.as_slice(), &mut menu));
+                compare_view(ui, comparison_id, (generation, matching), draft_revision, comparison, &prefs, mode == "split", wrap, hl, input, next, prev, &mut r.diff_ui.jump, search, parts);
+                if let (Some(request), Some(lines)) = (menu.request, lines) {
+                    later.push(Box::new(hunk_action(tab, target, options, request.op, request.hunk, request.lines, lines.to_vec())));
+                    r.diff_ui.picked = None;
+                }
+                return;
             }
             return note(ui, tr!("diff-comparing"), false);
         }
@@ -1397,8 +1407,8 @@ impl App {
 }
 
 /// What a hunk's buttons and menu do with its lines.
-#[derive(Clone)]
-enum HunkAction {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum HunkAction {
     Patch(PatchOp),
     Stash,
     Revert,
@@ -1867,7 +1877,7 @@ fn comparison_cache_id(id: egui::Id, draft_revision: Option<(u64, u64)>) -> egui
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching), draft_revision: Option<(u64, u64)>, cmp: &Comparison, prefs: &EditorPrefs, split: bool, wrap: bool, hl: &(bool, Vec<Runs>, Vec<Runs>), source: ComparisonSource<'_>, next: bool, prev: bool, jump: &mut Option<f32>, search: Option<ComparisonSearch<'_>>) {
+pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching), draft_revision: Option<(u64, u64)>, cmp: &Comparison, prefs: &EditorPrefs, split: bool, wrap: bool, hl: &(bool, Vec<Runs>, Vec<Runs>), source: ComparisonSource<'_>, next: bool, prev: bool, jump: &mut Option<f32>, search: Option<ComparisonSearch<'_>>, mut parts: Option<(&[DiffLine], &mut PartMenu<'_>)>) {
     let c = p();
     let compose_emoji = super::fonts::use_emoji_font(ui.ctx());
     let font = &prefs.font;
@@ -2063,7 +2073,30 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
         }
         for select in [original, modified].into_iter().flatten() {
             let runs = if prefs.syntax { [old_hl.as_slice(), new_hl.as_slice()] } else { [&[][..]; 2] };
-            select.finish(ui, runs, c.fg, |_| {});
+            let response = select.response();
+            let key = response.id.with(("parts", revision, split));
+            // Pin the target on right-click. Moving over menu items must never retarget a patch.
+            if let Some((lines, _)) = &parts && response.secondary_clicked() {
+                let (side, range) = select.selected();
+                let picked = response.interact_pointer_pos().and_then(|pos| {
+                    let y = pos.y - origin.y;
+                    let row = tops.partition_point(|top| *top <= y).checked_sub(1)?;
+                    if row >= rows { return None; }
+                    let selected = (!range.is_empty()).then(|| {
+                        let line = |at| indices[side].line_of(source.texts[side], at);
+                        line(range.start)..=line(range.end - 1)
+                    });
+                    stage_parts::pick(lines, cmp, split, row, side, selected)
+                });
+                ui.data_mut(|data| data.insert_temp(key, picked));
+            }
+            select.finish(ui, runs, c.fg, |ui| {
+                if let Some((_, menu)) = &mut parts
+                    && let Some(Some(pick)) = ui.data_mut(|data| data.get_temp::<Option<Arc<stage_parts::Pick>>>(key))
+                {
+                    menu.show(ui, &pick);
+                }
+            });
         }
     });
     let current = split_view::Scroll::from_output(&output);
@@ -2137,7 +2170,7 @@ fn headless_split_overview_paints_both_sides_and_navigates_at_high_dpi() {
                 events,
                 ..Default::default()
             },
-            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: ["", ""], unicode: None }, false, false, &mut None, None),
+            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: ["", ""], unicode: None }, false, false, &mut None, None, None),
         );
         out.textures_delta.clear();
         out.shapes
@@ -2189,7 +2222,7 @@ fn headless_unicode_decorations_cover_original_and_modified_comparisons() {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),
                 ..Default::default()
             },
-            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [old, new], unicode: Some(&data) }, false, false, &mut None, None),
+            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, split, true, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [old, new], unicode: Some(&data) }, false, false, &mut None, None, None),
         );
         outcome.textures_delta.clear();
         let markers: Vec<_> = outcome.shapes.iter().filter_map(|shape| {
@@ -2223,7 +2256,7 @@ fn headless_read_only_split_selects_and_copies_each_source() {
                 events,
                 ..Default::default()
             },
-            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, true, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [old, new], unicode: None }, false, false, &mut None, None),
+            |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, true, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts: [old, new], unicode: None }, false, false, &mut None, None, None),
         );
         outcome.textures_delta.clear();
         outcome.platform_output.commands.into_iter().filter_map(|command| {
@@ -2274,7 +2307,7 @@ fn headless_read_only_copy_uses_the_draft_after_a_disk_view() {
                     events,
                     ..Default::default()
                 },
-                |ui| compare_view(ui, id, (1, Matching::default()), draft_revision, cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts, unicode: None }, false, false, &mut None, None),
+                |ui| compare_view(ui, id, (1, Matching::default()), draft_revision, cmp, &prefs, split, false, &(true, Vec::new(), Vec::new()), ComparisonSource { texts, unicode: None }, false, false, &mut None, None, None),
             );
             outcome.textures_delta.clear();
             outcome.platform_output.commands.into_iter().filter_map(|command| {
@@ -2332,6 +2365,14 @@ impl FileLineIndex {
     fn line<'a>(&self, text: &'a str, row: usize) -> Option<&'a str> {
         let start = *self.anchors.get(row / Self::STRIDE)?;
         text[start..].lines().nth(row % Self::STRIDE)
+    }
+
+    /// The line (from 0) that holds byte `at`, counting at most one stride of lines.
+    fn line_of(&self, text: &str, at: usize) -> usize {
+        let anchor = self.anchors.partition_point(|start| *start <= at).saturating_sub(1);
+        let start = self.anchors.get(anchor).copied().unwrap_or(0).min(text.len());
+        let end = at.min(text.len()).max(start);
+        anchor * Self::STRIDE + text.as_bytes()[start..end].iter().filter(|byte| **byte == b'\n').count()
     }
 }
 
