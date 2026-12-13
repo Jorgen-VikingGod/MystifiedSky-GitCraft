@@ -40,8 +40,22 @@ pub fn conflict_dirty(c: &ConflictUi) -> bool {
 
 pub fn discard_conflict(c: &mut ConflictUi) {
     c.base = None;
+    // The file can reopen with the same editor id but different output.
+    c.revision += 1;
+    c.find.source_changed();
+    c.history = Default::default();
     c.picks.clear();
     c.manual = None;
+}
+
+#[test]
+fn discard_conflict_invalidates_find_for_the_same_editor() {
+    let mut conflict = ConflictUi { manual: Some("changed".into()), revision: 5, ..Default::default() };
+    conflict.find.show();
+    discard_conflict(&mut conflict);
+    assert_eq!(conflict.revision, 6);
+    assert!(conflict.find.open);
+    assert!(conflict.manual.is_none());
 }
 
 /// The tab's editors with unsaved text, and the file each one is of.
@@ -344,6 +358,32 @@ mod tests {
 
     fn ui_with(file: Option<&str>) -> TabUi {
         TabUi { diff: file.map(target), ..Default::default() }
+    }
+
+    #[test]
+    fn a_previous_conflict_save_cannot_release_the_successor_or_its_close_guard() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let tab = app.repo_tab_id("conflict-save-fixture");
+        let c = &mut app.repo_mut(tab).unwrap().conflict_ui;
+        c.editor = 2;
+        c.saving = true;
+        c.file = "b.txt".into();
+        c.picks.insert(1, Default::default());
+        app.leaving = Some(Leaving {
+            waiting: vec![(tab, Editor::Conflict)],
+            then: Box::new(|_| panic!("the previous save cannot authorize closing")),
+        });
+        for result in [Ok("saved a".into()), Err("failed a".into()), Err("ENCODING_DECODE_LOSS".into())] {
+            app.conflict_saved(tab, 1, result);
+            let c = &app.repo(tab).unwrap().conflict_ui;
+            assert!(c.saving && c.picks.contains_key(&1));
+            assert!(app.leaving.is_some());
+            assert!(app.dialog.is_none());
+        }
+        app.conflict_saved(tab, 2, Err("failed b".into()));
+        assert!(!app.repo(tab).unwrap().conflict_ui.saving);
+        assert!(app.leaving.is_none());
     }
 
     #[test]

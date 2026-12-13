@@ -159,7 +159,7 @@ pub enum Msg {
     Saved { tab: u64, file: String, editor: u64, edits: u64, token: Option<String>, result: Result<(), String> },
     FileHistory { tab: u64, file: String, request: u64, result: Result<gitcraft_core::files::FileHistoryPage, String> },
     ConflictInfo { tab: u64, file: String, request: u64, info: Box<gitcraft_core::rewrite::ConflictInfo> },
-    ConflictSaved { tab: u64, result: Result<String, String> },
+    ConflictSaved { tab: u64, editor: u64, result: Result<String, String> },
     Ai { id: String, commit_tab: Option<u64>, result: Box<Result<ai::AiOutput, String>> },
     AiPreview { tab: u64, kind: u8, result: Result<(Option<u32>, Vec<String>), String> },
     Blame { tab: u64, key: (String, Option<String>, bool), request: u64, result: Result<Vec<gitcraft_core::files::BlameLine>, String> },
@@ -1388,7 +1388,7 @@ impl App {
             Msg::Saved { tab, file, editor, edits, token, result } => self.saved(tab, file, editor, edits, token, result),
             Msg::FileHistory { tab, file, request, result } => self.history_loaded(tab, file, request, result),
             Msg::ConflictInfo { tab, file, request, info } => self.conflict_loaded(tab, file, request, *info),
-            Msg::ConflictSaved { tab, result } => self.conflict_saved(tab, result),
+            Msg::ConflictSaved { tab, editor, result } => self.conflict_saved(tab, editor, result),
             Msg::Ai { id, commit_tab, result } => self.ai_done(id, commit_tab, *result),
             Msg::AiPreview { tab, kind, result } => self.ai_preview(tab, kind, result),
             Msg::Blame { tab, key, request, result } => {

@@ -33,6 +33,8 @@ pub struct ConflictUi {
     /// The version being edited, kept while picks or the manual edit are in progress.
     pub base: Option<ConflictInfo>,
     pub picks: HashMap<usize, Pick>,
+    pub history: ResolutionHistory,
+    pub find: super::diff::find::FileFind,
     pub manual: Option<String>,
     pub current: usize,
     pub jump: bool,
@@ -48,6 +50,45 @@ pub struct ConflictUi {
     pub request: u64,
     /// This editor, opened for `file`: an AI answer asked for by an editor closed since is dropped.
     pub editor: u64,
+}
+
+// Store only the picks affected by each operation, never another copy of the working file.
+type Change = Vec<(usize, Option<Pick>)>;
+
+#[derive(Default)]
+pub struct ResolutionHistory {
+    undo: std::collections::VecDeque<Change>,
+    redo: Vec<Change>,
+}
+
+impl ConflictUi {
+    fn remember(&mut self, indices: &[usize]) {
+        self.history.redo.clear();
+        if self.history.undo.len() >= 64 {self.history.undo.pop_front();}
+        self.history.undo.push_back(indices.iter().map(|&i|(i,self.picks.get(&i).cloned())).collect());
+    }
+
+    fn step(&mut self, redo: bool, chunks: &[usize]) {
+        if self.saving || self.manual.is_some() { return; }
+        let Some(mut changes) = (if redo { self.history.redo.pop() } else { self.history.undo.pop_back() }) else {return};
+        for (index, old) in &mut changes {
+            *old = match old.take() {
+                Some(pick) => self.picks.insert(*index,pick),
+                None => self.picks.remove(index),
+            };
+        }
+        if let Some((first,_)) = changes.first() && let Ok(n) = chunks.binary_search(first) {
+            self.current=n;
+            self.jump=true;
+        }
+        if redo { self.history.undo.push_back(changes); } else { self.history.redo.push(changes); }
+        self.revision+=1;
+    }
+
+    fn unresolved_after(&self,chunks:&[usize]) -> Option<usize> {
+        (1..=chunks.len()).map(|i|(self.current+i)%chunks.len())
+            .find(|&n| !self.picks.get(&chunks[n]).is_some_and(|p|p.touched))
+    }
 }
 
 /// Complete Git conflict blocks, with markers at least `marker` characters long (the file's
@@ -238,6 +279,7 @@ impl App {
         if cu.saving {
             return false;
         }
+        let editor = cu.editor;
         if info.decoding_loss && !utf8 {
             let held = self.hold_for_conversion(tab, super::guard::Editor::Conflict);
             self.dialog = Some(super::dialogs::Dialog::confirm_with(
@@ -246,8 +288,10 @@ impl App {
                 tr!("repo-convert-output-to-utf-8"),
                 false,
                 move |app, _| {
-                    app.resume_after_conversion(&held);
-                    app.save_conflict(tab, true);
+                    if app.repo(tab).is_some_and(|r| r.conflict_ui.editor == editor) {
+                        app.resume_after_conversion(&held);
+                        app.save_conflict(tab, true);
+                    }
                 },
             ));
             return false;
@@ -270,8 +314,8 @@ impl App {
             let path = r.path.clone();
             let token = info.working_token.clone();
             self.spawn(move || match gitcraft_core::files::save_checked_mode(std::path::Path::new(&path), &file, &text, Some(&token), utf8) {
-                Ok(()) => Msg::ConflictSaved { tab, result: Ok(tr!("repo-saved-conflict-markers-remain-to-resolve", file = file)) },
-                Err(e) => Msg::ConflictSaved { tab, result: Err(e) },
+                Ok(()) => Msg::ConflictSaved { tab, editor, result: Ok(tr!("repo-saved-conflict-markers-remain-to-resolve", file = file)) },
+                Err(e) => Msg::ConflictSaved { tab, editor, result: Err(e) },
             });
         }
         true
@@ -284,6 +328,7 @@ impl App {
         {
             r.conflict_ui.saving = false;
             r.conflict_ui.base = None;
+            r.conflict_ui.history = Default::default();
             r.conflict_ui.picks.clear();
             r.conflict_ui.manual = None;
             if r.ui.conflict.as_deref() == Some(file) {
@@ -293,14 +338,23 @@ impl App {
         self.left_saved(tab, super::guard::Editor::Conflict, true);
     }
 
-    pub(crate) fn conflict_saved(&mut self, tab: u64, result: Result<String, String>) {
-        if let Some(r) = self.repo_mut(tab) {
-            r.conflict_ui.saving = false;
+    pub(crate) fn conflict_saved(&mut self, tab: u64, editor: u64, result: Result<String, String>) {
+        let Some(r) = self.repo_mut(tab) else { return };
+        // A marker-only save can outlive a clean editor. Its result cannot unlock
+        // a successor, release its close guard or offer to convert a different file.
+        if r.conflict_ui.editor != editor || !r.conflict_ui.saving {
+            match result {
+                Ok(text) => self.toast(true, text),
+                Err(error) => self.toast(false, error),
+            }
+            return;
         }
+        r.conflict_ui.saving = false;
         match result {
             Ok(text) => {
                 if let Some(r) = self.repo_mut(tab) {
                     r.conflict_ui.base = None;
+                    r.conflict_ui.history = Default::default();
                     r.conflict_ui.picks.clear();
                     r.conflict_ui.manual = None;
                     r.conflict_ui.info = None;
@@ -317,8 +371,10 @@ impl App {
                     tr!("repo-save-as-utf-8"),
                     false,
                     move |app, _| {
-                        app.resume_after_conversion(&held);
-                        app.save_conflict(tab, true);
+                        if app.repo(tab).is_some_and(|r| r.conflict_ui.editor == editor) {
+                            app.resume_after_conversion(&held);
+                            app.save_conflict(tab, true);
+                        }
                     },
                 ));
             }
@@ -333,6 +389,11 @@ impl App {
         let c = p();
         let installing = self.update.installing();
         if r.conflict_ui.file != file {
+            // Keep the resolved-file action attached until its repository callback.
+            if r.conflict_ui.saving {
+                ui.label(tr!("app-wait-for-the-file-to-finish"));
+                return;
+            }
             // Picks for another file wait for the unsaved-changes prompt (`guard`).
             if super::guard::conflict_dirty(&r.conflict_ui) {
                 return;
@@ -419,6 +480,15 @@ impl App {
                         cu.jump = true;
                     }
                     ui.label(egui::RichText::new(tr!("repo-conflict-of", current = (cu.current + 1).min(n), total = n)).size(12.0).color(c.fg2));
+                }
+                if n > 0 && cu.manual.is_none() {
+                    if widgets::button(ui,Kind::Default,None,tr!("repo-undo-pick"),22.0,!saving && !cu.history.undo.is_empty()).clicked() {cu.step(false,&chunks);}
+                    if widgets::button(ui,Kind::Default,None,tr!("repo-redo-pick"),22.0,!saving && !cu.history.redo.is_empty()).clicked() {cu.step(true,&chunks);}
+                    if widgets::small(ui,Kind::Default,tr!("repo-next-unpicked")).clicked() && let Some(next)=cu.unresolved_after(&chunks) {
+                        cu.current=next;
+                        cu.jump=true;
+                    }
+                    if widgets::small(ui,Kind::Default,tr!("repo-search-output")).clicked() {cu.find.show();}
                 }
                 if let Some(next) = &next_file {
                     move_file = widgets::button(ui, Kind::Default, None, tr!("repo-next-unresolved-file"), 22.0, !saving).tip(next).clicked();
@@ -509,14 +579,14 @@ impl App {
             let t = pui.painter().text(pos2(head.left() + 8.0, head.center().y), Align2::LEFT_CENTER, if side { "B" } else { "A" }, super::fonts::bold(12.0), color);
             let g = widgets::fit(&pui, &label, FontId::proportional(12.0), c.fg, half - 120.0);
             pui.painter().galley(pos2(t.right() + 8.0, head.center().y - g.size().y / 2.0), g, c.fg);
-            let all_id = pui.scope_id().with(("take_all", side));
-            let mut all: bool = pui.data(|d| d.get_temp(all_id)).unwrap_or(false);
+            let mut all = !chunks.is_empty() && chunks.iter().all(|i| cu.picks.get(i).is_some_and(|p| {
+                p.touched && (if side { &p.b } else { &p.a }).iter().all(|x| *x)
+            }));
             let mut child = pui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(head.right() - 90.0, head.top()), head.max)).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            let clicked = child.add_enabled_ui(!saving, |ui| widgets::checkbox(ui, &mut all, tr!("repo-take-all"), 12.0)).inner.clicked();
+            let clicked = child.add_enabled_ui(!saving && cu.manual.is_none(), |ui| widgets::checkbox(ui, &mut all, tr!("repo-take-all"), 12.0)).inner.clicked();
             if clicked {
                 take_all = Some((side, all));
             }
-            pui.data_mut(|d| d.insert_temp(all_id, all));
             egui::ScrollArea::both().id_salt(("conflict_pane", side)).auto_shrink([false, false]).show(&mut pui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 for (i, seg) in segments.iter().enumerate() {
@@ -552,7 +622,7 @@ impl App {
                                     ui.painter().rect_stroke(bx, CornerRadius::same(2), Stroke::new(1.0, c.white(0.4)), egui::StrokeKind::Inside);
                                 }
                                 ui.painter().text(pos2(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, l, font.clone(), c.white(0.9));
-                                if !saving && resp.tip(tr!("repo-take-this-line")).clicked() {
+                                if !saving && cu.manual.is_none() && resp.tip(tr!("repo-take-this-line")).clicked() {
                                     let mut np = p.clone();
                                     let list = if side { &mut np.b } else { &mut np.a };
                                     if let Some(x) = list.get_mut(k) {
@@ -575,8 +645,10 @@ impl App {
         if jump_to.is_some() {
             cu.jump = false;
         }
-        if !saving {
+        if !saving && cu.manual.is_none() {
             if let Some((i, mut p)) = changed {
+                cu.remember(&[i]);
+                cu.current=chunks.binary_search(&i).unwrap_or(cu.current);
                 if cu.base.is_none() {
                     cu.base = Some(info.clone());
                 }
@@ -585,6 +657,7 @@ impl App {
                 cu.revision += 1;
             }
             if let Some((side, on)) = take_all {
+                cu.remember(&chunks);
                 if cu.base.is_none() {
                     cu.base = Some(info.clone());
                 }
@@ -630,6 +703,7 @@ impl App {
                         }));
                     }
                     if widgets::button(ui, Kind::Default, None, tr!("repo-reset"), 22.0, !saving).clicked() {
+                        cu.history = Default::default();
                         cu.picks.clear();
                         cu.manual = None;
                         cu.base = None;
@@ -683,13 +757,18 @@ impl App {
                 });
             }
             None => {
+                let reveal=cu.find.bar(&mut oui,&output,(cu.editor,Some(cu.revision)));
+                let hit=cu.find.hit();
                 egui::ScrollArea::both().id_salt("conflict_output").auto_shrink([false, false]).show(&mut oui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     ui.add_space(4.0);
-                    for l in output.split('\n') {
+                    for (line,l) in output.split('\n').enumerate() {
                         let marker = ["<<<<<<<", "=======", ">>>>>>>"].iter().any(|m| l.starts_with(m));
                         let (row, _) = ui.allocate_exact_size(vec2((l.len() as f32 * 7.3 + 30.0).max(orect.width()), 19.0), Sense::hover());
-                        if marker {
+                        if hit.is_some_and(|hit|hit.line==line) {
+                            ui.painter().rect_filled(row,CornerRadius::ZERO,super::theme::ACCENT.gamma_multiply(0.3));
+                            if reveal {ui.scroll_to_rect(row,Some(egui::Align::Center));}
+                        } else if marker {
                             ui.painter().rect_filled(row, CornerRadius::ZERO, BAD.gamma_multiply(0.1));
                         }
                         ui.painter().text(pos2(row.left() + 12.0, row.center().y), Align2::LEFT_CENTER, l, font.clone(), if marker { REMOVED } else { c.white(0.85) });
@@ -750,6 +829,22 @@ use super::Msg;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resolution_history_groups_picks_and_skips_resolved_chunks() {
+        let mut c=super::ConflictUi::default();
+        let chunks=[1,3,5];
+        c.remember(&[1,3]);
+        for i in [1,3] { c.picks.insert(i,Pick { touched:true,..Default::default() }); }
+        assert_eq!(c.unresolved_after(&chunks),Some(2));
+        c.step(false,&chunks);
+        assert!(c.picks.is_empty());
+        c.step(true,&chunks);
+        assert_eq!(c.picks.len(),2);
+        c.step(false,&chunks);
+        c.remember(&[5]);
+        assert!(c.history.redo.is_empty());
+    }
+
     #[test]
     fn next_unresolved_wraps_and_skips_the_only_current_file() {
         assert_eq!(super::next_conflict_file(&["a", "b", "c"], "b"), Some("c"));

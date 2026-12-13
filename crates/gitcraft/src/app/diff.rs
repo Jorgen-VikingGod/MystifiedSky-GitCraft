@@ -24,7 +24,7 @@ mod cursor_history;
 mod display_aids;
 mod editing;
 mod editor_view;
-mod find;
+pub(super) mod find;
 mod folding;
 mod disk_watch;
 mod links;

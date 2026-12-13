@@ -1,0 +1,1 @@
+Undo and redo conflict choices, jump to the next undecided block and search the assembled output using the file editor's Find controls. Saving an earlier file can no longer clear choices or dismiss the save prompt for the next conflict.

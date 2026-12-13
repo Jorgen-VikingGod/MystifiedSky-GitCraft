@@ -496,3 +496,8 @@ repo-locate = Locate…
 repo-unavailable = Unavailable
 repo-conflicts = Conflicts
 repo-clean = Clean
+
+repo-undo-pick = Undo Resolution
+repo-redo-pick = Redo Resolution
+repo-next-unpicked = Next Unresolved Block
+repo-search-output = Find in Output
