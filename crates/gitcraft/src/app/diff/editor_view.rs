@@ -141,6 +141,10 @@ fn show_file_editor(
     }
     let shown = d.draft.as_deref().unwrap_or(file.base);
     let revision = (file.generation, d.draft.as_ref().map(|_| d.edits));
+    // File and conflict editors share this path, including the virtual preview.
+    if let Some((line, column)) = d.outline.selected.take() && file.jump == Some(line) {
+        d.go_to.refine_target(line, column);
+    }
     if d.go_to.is_open() && let Some(line) = d.go_to.bar(ui, go_to::line_count(shown)) {
         file.jump = Some(line);
     }

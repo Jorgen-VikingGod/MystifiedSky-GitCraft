@@ -33,6 +33,12 @@ impl GoToLine {
         self.cursor = Some((line, 0));
     }
 
+    pub(super) fn refine_target(&mut self, line: usize, column: usize) {
+        if let Some((target, col)) = &mut self.cursor && *target == line {
+            *col = column;
+        }
+    }
+
     /// The caret position asked for, once.
     pub fn take_cursor(&mut self) -> Option<(usize, usize)> {
         self.cursor.take()
@@ -119,4 +125,16 @@ mod tests {
         assert_eq!(line_count("a\nb\n"), 3);
         assert_eq!(line_count(""), 1);
     }
+}
+
+#[test]
+fn outline_column_only_refines_the_requested_line() {
+    let mut jump = GoToLine::default();
+    jump.reveal(3);
+    jump.refine_target(2, 8);
+    assert_eq!(jump.take_cursor(), Some((3, 0)));
+    jump.reveal(3);
+    jump.refine_target(3, 8);
+    assert_eq!(jump.take_cursor(), Some((3, 8)));
+    assert_eq!(jump.take_cursor(), None);
 }

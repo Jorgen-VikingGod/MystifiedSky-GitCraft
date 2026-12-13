@@ -172,6 +172,69 @@ pub(super) fn comment_spans(path: &str, text: &str, last: usize, mut mark: impl 
     }
 }
 
+/// Stateful grammar context for the background outline scan. Keep the same work
+/// limits as the highlighter. A failed parse leaves the line matcher available.
+pub(super) struct OutlineSyntax {
+    parser: Option<ParseState>,
+    scopes: ScopeStack,
+}
+
+#[derive(Default)]
+pub(super) struct OutlineLine {
+    pub ignored: bool,
+    pub name: Option<usize>,
+}
+
+impl OutlineSyntax {
+    pub fn new(file: &str) -> Option<Self> {
+        Some(Self { parser: Some(ParseState::new(syntax_for(file)?)), scopes: ScopeStack::new() })
+    }
+
+    pub fn line(&mut self, row: usize, line: &str) -> OutlineLine {
+        static IGNORED: LazyLock<ScopeSelectors> =
+            LazyLock::new(|| "comment, string".parse().expect("valid scope selector"));
+        static NAME: LazyLock<ScopeSelectors> = LazyLock::new(|| {
+            "meta.function entity.name.function, meta.method entity.name.function, \
+             meta.definition.variable entity.name.function, meta.class entity.name.class, \
+             entity.name.type.class, entity.name.type.interface, entity.name.struct.rust, \
+             entity.name.trait.rust, entity.name.module.rust, entity.name.impl.rust, entity.name.enum.rust"
+                .parse().expect("valid scope selector")
+        });
+        static CALL: LazyLock<ScopeSelectors> =
+            LazyLock::new(|| "meta.function-call, meta.method-call".parse().expect("valid scope selector"));
+        let mut info = OutlineLine::default();
+        let Some(mut parser) = self.parser.take() else { return info };
+        if row >= LINE_LIMIT || line.len() > LENGTH_LIMIT { return info; }
+        let Ok(operations) = parser.parse_line(line, &SYNTAXES) else { return info };
+        let mut from = 0;
+        let mut first = true;
+        for (to, operation) in operations.into_iter().map(Some).chain(std::iter::once(None))
+            .map(|event| event.map_or((line.len(), None), |(at, op)| (at, Some(op))))
+        {
+            if from < to && info.name.is_none() {
+                let token = line[from..to].trim_start();
+                if !token.is_empty() {
+                    let scopes = self.scopes.as_slice();
+                    let ignored = IGNORED.does_match(scopes).is_some();
+                    if first {
+                        info.ignored = ignored;
+                        first = false;
+                    }
+                    if !ignored && NAME.does_match(scopes).is_some() && CALL.does_match(scopes).is_none() {
+                        info.name = Some(to - token.len());
+                    }
+                }
+            }
+            if let Some(op) = operation && self.scopes.apply(&op).is_err() {
+                return OutlineLine::default();
+            }
+            from = to;
+        }
+        self.parser = Some(parser);
+        info
+    }
+}
+
 /// Byte offsets of matching delimiters, using the language grammar to ignore strings and comments.
 pub fn brackets(path: &str, text: &str) -> BTreeMap<usize, usize> {
     structure(path, text, |_| {})
