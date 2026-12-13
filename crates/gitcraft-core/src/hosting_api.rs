@@ -1160,6 +1160,19 @@ pub fn merge_pr(r: &RemoteRepo, number: u64, method: &str, expected: Option<&str
 struct ReviewDiff {
     path: String,
     patch: String,
+    patch_digest: String,
+}
+
+impl ReviewDiff {
+    // Bind marks to the patch actually displayed, even if a provider briefly
+    // served a different revision between two identical PR detail reads.
+    fn from_patch(path: &Value, patch: &Value) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let (path, patch) = (path.as_str()?, patch.as_str()?);
+        if patch.len() > 256 * 1024 { return None; }
+        let patch_digest = hex_digest(&Sha256::digest(patch.as_bytes()));
+        Some(Self { path: path.to_owned(), patch: patch.to_owned(), patch_digest })
+    }
 }
 
 #[derive(Serialize)]
@@ -1193,6 +1206,29 @@ fn review_comparison(r: &RemoteRepo, number: u64, detail: &Value) -> String {
     json!([r.service, r.host, r.path, number, refs]).to_string()
 }
 
+/// Stable local mark for one reviewed path. The comparison already binds the
+/// provider, host, repository, PR number and base and head revisions. Avoid writing
+/// repository and file names to the profile just to remember checkboxes.
+pub fn review_progress_id(comparison: &str, path: &str, patch_digest: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(comparison.as_bytes());
+    hash.update([0]);
+    hash.update(path.as_bytes());
+    hash.update([0]);
+    hash.update(patch_digest.as_bytes());
+    hex_digest(&hash.finalize())
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut id = String::with_capacity(64);
+    for byte in bytes {
+        write!(&mut id, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    id
+}
+
 fn check_review(r: &RemoteRepo, number: u64, detail: &Value, comparison: &str) -> Result<(), String> {
     if review_comparison(r, number, detail) != comparison {
         return Err(tr!("core-hosting-review-comparison-changed").into());
@@ -1212,6 +1248,11 @@ fn review_comparison_binds_destination_and_base_even_when_head_is_unchanged() {
     let mut repo = crate::hosting::parse_remote("https://github.com/example/one", "").unwrap();
     let detail = json!({"head":{"sha":"head"}, "base":{"ref":"main","sha":"base"}});
     let key = review_comparison(&repo, 17, &detail);
+    let mark = review_progress_id(&key, "a.rs", "digest");
+    let patch = |body: &str| ReviewDiff::from_patch(&json!("a.rs"), &json!(body)).unwrap().patch_digest;
+    assert_ne!(review_progress_id(&key, "a.rs", &patch("+original")), review_progress_id(&key, "a.rs", &patch("+intervening")));
+    assert_ne!(mark, review_progress_id(&key, "b.rs", "digest"));
+    assert_ne!(mark, review_progress_id(&review_comparison(&repo, 18, &detail), "a.rs", "digest"));
     assert!(check_review(&repo, 17, &detail, &key).is_ok());
     let mut changed = detail.clone();
     changed["base"]["ref"] = json!("release");
@@ -1219,7 +1260,9 @@ fn review_comparison_binds_destination_and_base_even_when_head_is_unchanged() {
     changed["base"]["ref"] = json!("main");
     changed["base"]["sha"] = json!("new");
     assert!(check_review(&repo, 17, &changed, &key).is_err());
+    assert_ne!(mark, review_progress_id(&review_comparison(&repo, 17, &changed), "a.rs", "digest"));
     repo.path = "example/two".into();
+    assert_ne!(mark, review_progress_id(&review_comparison(&repo, 17, &detail), "a.rs", "digest"));
     assert!(check_review(&repo, 17, &detail, &key).is_err());
 }
 
@@ -1257,8 +1300,7 @@ pub fn review_data(r: &RemoteRepo, number: u64, expected: &str) -> Result<Review
         .filter(|&row| row["state"] != "PENDING").map(|row| (s(&row["user"]["login"]), s(&row["state"]), s(&row["body"])))
         .collect();
     let files = list(&rget(r, &format!("{url}/files?per_page=100"))?).into_iter().take(3000)
-        .filter_map(|row| Some(ReviewDiff { path: row["filename"].as_str()?.into(), patch: row["patch"].as_str()?.into() }))
-        .filter(|row| row.patch.len() <= 256 * 1024)
+        .filter_map(|row| ReviewDiff::from_patch(&row["filename"], &row["patch"]))
         .collect();
     let comments = list(&rget(r, &format!("{url}/comments?per_page=100"))?).into_iter()
         .map(|row| ReviewComment { outdated: row["line"].is_null(), id: s(&row["id"]), path: s(&row["path"]), line: row["line"].as_u64(),
@@ -1313,8 +1355,8 @@ fn gitlab_review_data(r: &RemoteRepo, number: u64, expected: &str) -> Result<Rev
     let reviews = assigned.iter().filter(|row| matches!(row["state"].as_str(), Some("approved" | "reviewed" | "requested_changes")))
         .map(|row| (s(&row["user"]["username"]), s(&row["state"]), String::new())).collect();
     let files = list(&rget(r, &format!("{url}/diffs?per_page=100"))?).into_iter().take(3000)
-        .filter_map(|row| Some(ReviewDiff { path: row["new_path"].as_str()?.into(), patch: row["diff"].as_str()?.into() }))
-        .filter(|row| !row.patch.is_empty() && row.patch.len() <= 256 * 1024)
+        .filter_map(|row| ReviewDiff::from_patch(&row["new_path"], &row["diff"]))
+        .filter(|row| !row.patch.is_empty())
         .collect();
     let comments = list(&rget(r, &format!("{url}/discussions?per_page=100"))?).into_iter()
         .flat_map(|thread| list(&thread["notes"])).filter(|note| note["position"].is_object())

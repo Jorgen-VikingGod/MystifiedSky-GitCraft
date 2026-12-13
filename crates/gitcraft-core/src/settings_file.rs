@@ -141,11 +141,51 @@ pub fn save(path: &Path, settings: &Value) -> Result<(), String> {
     write_atomic(path, &serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?).map_err(|error| error.to_string())
 }
 
+pub const MAX_REVIEW_MARKS: usize = 2_000;
+
+/// Review marks live outside settings snapshots, grouped by stable profile ID.
+/// Merge individual changes and apply the limit to the result under the save lock.
+fn merge_review_marks(root: &mut serde_json::Map<String, Value>, changes: &Changes) {
+    if changes.review_marks.is_empty() && !changes.sections.contains_key("profiles") {
+        return;
+    }
+    let available: std::collections::HashSet<String> = root.get("profiles").and_then(Value::as_array)
+        .into_iter().flatten().filter_map(|profile| profile["id"].as_str().map(str::to_owned)).collect();
+    let entry = root.entry("reviewedFiles").or_insert_with(|| serde_json::json!({}));
+    if !entry.is_object() { *entry = serde_json::json!({}); }
+    let profiles = entry.as_object_mut().unwrap();
+    let valid = |id: &str| if available.is_empty() { id == "default" } else { available.contains(id) };
+    profiles.retain(|id, _| valid(id));
+    for (profile, edits) in &changes.review_marks {
+        if !valid(profile) { continue; }
+        let value = profiles.entry(profile.clone()).or_insert_with(|| serde_json::json!({}));
+        if !value.is_object() { *value = serde_json::json!({}); }
+        let marks = value.as_object_mut().unwrap();
+        for (id, timestamp) in edits {
+            if let Some(time) = timestamp {
+                marks.insert(id.clone(), Value::from(*time));
+            } else {
+                marks.remove(id);
+            }
+        }
+        if marks.len() > MAX_REVIEW_MARKS {
+            let mut oldest: Vec<_> = marks.iter().map(|(id, time)| (time.as_u64().unwrap_or(0), id)).collect();
+            let excess = oldest.len() - MAX_REVIEW_MARKS;
+            oldest.select_nth_unstable(excess - 1);
+            let evicted: Vec<_> = oldest.into_iter().take(excess).map(|(_, id)| id.clone()).collect();
+            for id in evicted { marks.remove(&id); }
+        }
+        if marks.is_empty() { profiles.remove(profile); }
+    }
+    if profiles.is_empty() { root.remove("reviewedFiles"); }
+}
+
 /// What one window changed since it last saved: preferences by key, entries of map preferences
 /// changed one at a time, and whole top-level sections (`tabs`, `drafts`, `profiles`, or all of
 /// `settings` when a profile is switched). `None` removes the key or entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changes {
+    pub review_marks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<u64>>>,
     pub settings: std::collections::BTreeMap<String, Option<Value>>,
     pub entries: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<Value>>>,
     pub sections: std::collections::BTreeMap<String, Option<Value>>,
@@ -153,7 +193,7 @@ pub struct Changes {
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.settings.is_empty() && self.entries.is_empty() && self.sections.is_empty()
+        self.review_marks.is_empty() && self.settings.is_empty() && self.entries.is_empty() && self.sections.is_empty()
     }
 
     /// `doc` with these changes made: sections first, then the preferences on top.
@@ -168,6 +208,7 @@ impl Changes {
                 None => root.remove(key),
             };
         }
+        merge_review_marks(root, self);
         if self.settings.is_empty() && self.entries.is_empty() {
             return;
         }

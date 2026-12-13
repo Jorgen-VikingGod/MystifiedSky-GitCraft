@@ -220,6 +220,24 @@ impl Store {
         self.touch();
     }
 
+    pub(crate) fn review_profile(&self) -> &str {
+        self.doc.get("activeProfile").and_then(Value::as_str).unwrap_or("default")
+    }
+
+    pub(crate) fn reviewed_files(&self) -> Option<&Map<String, Value>> {
+        self.doc.get("reviewedFiles")?.get(self.review_profile())?.as_object()
+    }
+
+    pub(crate) fn set_reviewed(&mut self, profile: String, id: String, checked: bool) {
+        let timestamp = checked.then(|| SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis() as u64);
+        let mut change = Changes::default();
+        change.review_marks.entry(profile.clone()).or_default().insert(id.clone(), timestamp);
+        change.apply(&mut self.doc);
+        self.changes.review_marks.entry(profile).or_default().insert(id, timestamp);
+        self.touch();
+    }
+
     fn profiles(&self) -> &[Value] {
         self.doc.get("profiles").and_then(Value::as_array).map_or(&[], Vec::as_slice)
     }
