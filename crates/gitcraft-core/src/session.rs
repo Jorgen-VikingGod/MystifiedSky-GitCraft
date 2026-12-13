@@ -50,6 +50,15 @@ pub struct HistoryPage {
     pub history_cursor: Option<HistoryCursor>,
 }
 
+/// Housekeeping threads [`open_repo`] started that haven't finished.
+static HOUSEKEEPING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many housekeeping threads [`open_repo`] started are still running (from before they start
+/// any Git process until they are done). For the back-end benchmark, which waits for them so
+/// their Git processes count towards the open that started them.
+#[doc(hidden)]
+pub fn housekeeping_running() -> usize { HOUSEKEEPING.load(std::sync::atomic::Ordering::Acquire) }
+
 /// Read a repository: its first `max` commits, branches, status and the graph layout.
 pub fn open_repo(engine: &Engine, path: &str, max: Option<usize>, view: Option<git::RefView>) -> Result<RepoView, String> {
     // Tabs saved by versions that turned /Users/x into \Users\x on macOS/Linux: restore the slashes.
@@ -61,7 +70,11 @@ pub fn open_repo(engine: &Engine, path: &str, max: Option<usize>, view: Option<g
     let root = git::repo_root(&p).ok_or_else(|| tr!("core-system-is-not-a-git-repository", path = path))?;
     // Housekeeping that the history doesn't wait for.
     let cleanup_root = root.clone();
+    HOUSEKEEPING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     std::thread::spawn(move || {
+        struct Done;
+        impl Drop for Done { fn drop(&mut self) { HOUSEKEEPING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel); } }
+        let _done = Done;
         let operation = operation::lock_for(&cleanup_root);
         if let Ok(_guard) = operation.try_lock() {
             rewrite::cleanup_replay_files(&cleanup_root);

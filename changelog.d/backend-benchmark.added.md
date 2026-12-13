@@ -1,0 +1,1 @@
+Contributors can time the Git back end without a window on Windows, macOS and Linux with the `backend_bench` example, compare builds with `scripts/benchmark-backend.py`, and log the timing of every Git process GitCraft starts with `GITCRAFT_GIT_TRACE=<file>`.

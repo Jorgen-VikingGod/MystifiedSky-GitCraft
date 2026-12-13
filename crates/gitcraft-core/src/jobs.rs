@@ -104,21 +104,26 @@ impl Jobs {
     pub fn run(&self, id: &str, dir: &Path, args: &[&str]) -> GitOut {
         let mut cmd = git::git_command(dir, args);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let started = Instant::now();
         let (mut child, tree) = match crate::process_tree::ProcessTree::spawn(&mut cmd) {
             Ok(process) => process,
             Err(crate::process_tree::StartError::Tree(error)) => return GitOut::failed(&tr!("core-system-could-not-create-a-cancellable-git", error = error)),
             Err(error) => return GitOut::failed(&tr!("core-system-could-not-start-git", error = error)),
         };
+        let spawned = Instant::now();
         let running = Arc::new(Running { tree, cancelled: AtomicBool::new(false), pending_progress: AtomicBool::new(false) });
         self.running.lock().unwrap().insert(id.to_string(), running.clone());
         let mut err_pipe = child.stderr.take().expect("stderr");
         let mut out_pipe = child.stdout.take().expect("stdout");
         let (out_tx, out_rx) = mpsc::sync_channel(1);
+        // Bytes the process wrote to stdout so far (for the trace), readable even if the pipe stays open.
+        let out_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = out_bytes.clone();
         std::thread::spawn(move || {
             let mut tail = Vec::new(); let mut bytes = [0; 4096]; let mut truncated = false;
             loop { match out_pipe.read(&mut bytes) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => { tail.extend_from_slice(&bytes[..n]); if tail.len() > OUTPUT_TAIL { tail.drain(..tail.len() - OUTPUT_TAIL); truncated = true; } }
+                Ok(n) => { counted.fetch_add(n, Ordering::Relaxed); tail.extend_from_slice(&bytes[..n]); if tail.len() > OUTPUT_TAIL { tail.drain(..tail.len() - OUTPUT_TAIL); truncated = true; } }
             } }
             let mut text = String::from_utf8_lossy(&tail).into_owned();
             if truncated { text.insert_str(0, "[output truncated; diagnostic tail follows]\n"); }
@@ -154,11 +159,15 @@ impl Jobs {
                 _ => { let _ = child.kill(); break None; },
             }
         };
+        let exited = Instant::now();
         self.running.lock().unwrap().remove(id);
         let stdout = out_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
         let cancelled = running.cancelled.load(Ordering::Acquire);
         if cancelled { stderr = tr!("core-git-cancelled").into(); }
         let ok = !cancelled && status.is_some_and(|status| status.success());
+        if crate::read_jobs::trace::enabled() {
+            crate::read_jobs::trace::record(&cmd, crate::read_jobs::trace::Timing { queued: Duration::ZERO, spawn: spawned - started, run: exited - spawned, drain: exited.elapsed(), stdout: out_bytes.load(Ordering::Relaxed), ok });
+        }
         if let Some(l) = &listener {
             l(id, "", None); // finished
         }

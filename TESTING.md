@@ -103,6 +103,28 @@ For other shapes of repository, give `benchmark-repo.py` a profile (`small`, `me
 python3 scripts/benchmark-repo.py /tmp/gc-stress --profile history-stress --commits 100000
 ```
 
+### Back-end benchmarks
+
+[backend_bench](crates/gitcraft-core/examples/backend_bench.rs) times the Git back end without a window, on Windows, macOS and Linux. Each workflow makes the calls the window makes for it: `open` (opening a tab, or a full refresh after a branch moves), `status` (a refresh after a file edit), `page` (the next page of history), `select` (clicking a commit), `details`, `stats` (the CHANGES column for a screen of rows), `diff-commit` and `diff-unstaged` (opening a file's diff), `blame`, `file-history`, and the Rust-only `layout` and `parse`. For each it prints the latency (median, p95, p99 from 50 samples, mean and standard deviation), the Git commands it started (from `GIT_TRACE2_EVENT`), and, where the platform allows, every process started including console hosts and hooks, the CPU time of all of them and peak memory (a job object on Windows, `/proc` on Linux).
+
+```sh
+cargo build --release --locked -p gitcraft-core --example backend_bench
+target/release/examples/backend_bench /path/to/repository --runs 20 --warmup 3
+```
+
+[scripts/benchmark-backend.py](scripts/benchmark-backend.py) compares builds: build the example in each checkout (to measure an older checkout, copy the file into it and build it with `RUSTFLAGS="--cfg backend_bench_old_core"`; there it can't wait for the housekeeping an open starts, or report trace lines it couldn't write), then run the builds in turns, in a shuffled order each round, and pool the samples. The first build is the baseline:
+
+```sh
+python scripts/benchmark-backend.py --out results/my-change --repo /path/to/repository \
+    --build main=../main/target/release/examples/backend_bench --build change=target/release/examples/backend_bench
+```
+
+The output folder gets every raw record (`raw.jsonl`), `summary.csv` and a Markdown table for the PR (`comparison.md`). Run nothing else on the machine meanwhile, and don't treat small differences on shared CI machines as evidence. Every `open` the runner times is a refresh of a repository already read; each record's `first_open_ms` is the benchmark's own first open, in a process that has read nothing yet, so run the benchmark several times (`--runs 1 --warmup 0`) to compare cold opens.
+
+To see where one Git process spends its time, set `GITCRAFT_GIT_TRACE=<file>` for GitCraft or the benchmark: every Git process started through `git::run`, the read limit or the fetch, push and clone jobs appends a JSON line with its command, the time it waited for the read limit (`queued_us`), took to start (`spawn_us`), ran until its exit was noticed (`run_us`) and took to hand over its output (`drain_us`). Jobs never wait for the read limit, so their `queued_us` is 0. A few short checks that start Git directly, such as the credential helper probe and the discard safety hash, are not recorded. The lines name folders and redacted commands, so keep the file private (on macOS and Linux a new file is readable by its owner only). A separate thread writes them: if the file stops accepting data, lines are dropped rather than holding up Git, and the next line written counts them in `dropped`.
+
+Benchmark a repository no GitCraft window has open: like any GitCraft open, the benchmark's opens clean up replay files GitCraft left behind, and they can't tell whether another GitCraft process is starting a rebase in that repository.
+
 ## Choose the right checks
 
 | Change | Start with | Evidence to include in the PR |

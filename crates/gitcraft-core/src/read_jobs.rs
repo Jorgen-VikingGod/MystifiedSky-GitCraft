@@ -93,14 +93,14 @@ pub fn run_mutation(command: Command, input: Option<Vec<u8>>) -> GitOut {
 
 pub fn run_bounded(command: Command, input: Option<Vec<u8>>, timeout: Duration, timeout_message: &'static str) -> GitOut {
     let context = Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + timeout };
-    let output = execute(command, 64 * 1024 * 1024, input, None, &context, timeout_message, false);
+    let output = execute(command, 64 * 1024 * 1024, input, None, &context, timeout_message, false, Duration::ZERO);
     GitOut { ok: output.ok, stdout: String::from_utf8_lossy(&output.stdout).into_owned(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
 }
 
 /// Use when Git produces a binary stream whose only useful effect is a local cache write.
 pub(crate) fn run_discarding_stdout(command: Command, input: Vec<u8>, timeout: Duration) -> GitOut {
     let context = Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + timeout };
-    let output = execute(command, 0, Some(input), None, &context, tr!("core-system-git-command-timed-out-review-the"), true);
+    let output = execute(command, 0, Some(input), None, &context, tr!("core-system-git-command-timed-out-review-the"), true, Duration::ZERO);
     GitOut { ok: output.ok, stdout: String::new(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
 }
 
@@ -133,25 +133,26 @@ pub(crate) fn with_console<T>(f: impl FnOnce() -> T) -> T {
 
 fn run_with_budget(mut command: Command, limit: usize, input: Option<Vec<u8>>, budget: &ReadBudget) -> ReadOutput {
     let console = if KEEP_CONSOLE.with(|keep| keep.get()) { None } else { crate::git::detach_read(&mut command).map(|console| (console, input.clone())) };
-    with_permit(budget, |context| {
-        let (output, fatal) = execute_once(command, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false);
+    with_permit(budget, |context, queued| {
+        let (output, fatal) = execute_once(command, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false, queued);
         // A read started without a console that Git stopped with a fatal error (exit code 128)
         // runs once more the way it used to start, in case something Git started for it needed
         // the console.
         match console {
-            Some((console, input)) if fatal && !stopped(context) => execute(console, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false),
+            Some((console, input)) if fatal && !stopped(context) => execute(console, limit, input, None, context, tr!("core-system-git-read-cancelled-or-timed-out"), false, Duration::ZERO),
             _ => output,
         }
     })
 }
 
 fn talk_with_budget(command: Command, talk: Talk, budget: &ReadBudget) -> ReadOutput {
-    with_permit(budget, |context| execute(command, 0, None, Some(talk), context, tr!("core-system-git-read-cancelled-or-timed-out"), false))
+    with_permit(budget, |context, queued| execute(command, 0, None, Some(talk), context, tr!("core-system-git-read-cancelled-or-timed-out"), false, queued))
 }
 
 /// Runs `read` once one of the read limit's places is free, in the current request's context.
-fn with_permit(budget: &ReadBudget, read: impl FnOnce(&Context) -> ReadOutput) -> ReadOutput {
+fn with_permit(budget: &ReadBudget, read: impl FnOnce(&Context, Duration) -> ReadOutput) -> ReadOutput {
     let context = CONTEXT.with(|c| c.borrow().clone()).unwrap_or_else(|| Context { cancelled: tokio::sync::watch::channel(false).0, deadline: Instant::now() + Duration::from_secs(120) });
+    let queued = Instant::now();
     let mut count = budget.active.lock().unwrap_or_else(|error| error.into_inner());
     while *count >= 8 && !stopped(&context) { count = budget.changed.wait_timeout(count, Duration::from_millis(20)).unwrap_or_else(|error| error.into_inner()).0; }
     if stopped(&context) { return ReadOutput::failed(tr!("core-system-git-read-cancelled-or-timed-out")); }
@@ -164,23 +165,28 @@ fn with_permit(budget: &ReadBudget, read: impl FnOnce(&Context) -> ReadOutput) -
         }
     }
     let _permit = Permit(budget);
-    read(&context)
+    read(&context, queued.elapsed())
 }
 
-fn execute(command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool) -> ReadOutput {
-    execute_once(command, limit, input, talk, context, timeout, discard_stdout).0
+#[allow(clippy::too_many_arguments)]
+fn execute(command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool, queued: Duration) -> ReadOutput {
+    execute_once(command, limit, input, talk, context, timeout, discard_stdout, queued).0
 }
 
+/// `queued`: how long the read waited for the read limit before it could start (for the trace).
 /// Also tells whether Git itself stopped with a fatal error (exit code 128).
-fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool) -> (ReadOutput, bool) {
+#[allow(clippy::too_many_arguments)]
+fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk: Option<Talk>, context: &Context, timeout: &'static str, discard_stdout: bool, queued: Duration) -> (ReadOutput, bool) {
     if stopped(context) { return (ReadOutput::failed(timeout), false); }
     command.stdout(if discard_stdout { Stdio::null() } else { Stdio::piped() }).stderr(Stdio::piped());
     if input.is_some() || talk.is_some() { command.stdin(Stdio::piped()); } else { command.stdin(Stdio::null()); }
+    let started = Instant::now();
     let (mut child, tree) = match crate::process_tree::ProcessTree::spawn(&mut command) {
         Ok(process) => process,
         Err(crate::process_tree::StartError::Tree(error)) => return (ReadOutput::failed(&error), false),
         Err(error) => return (ReadOutput::failed(&tr!("core-system-could-not-start-git", error = error)), false),
     };
+    let spawned = Instant::now();
     let overflow = Arc::new(AtomicBool::new(false));
     // Each reader says when its pipe closed: a process closes its pipes as it exits.
     let (closed, pipe_closed) = std::sync::mpsc::channel::<()>();
@@ -225,14 +231,102 @@ fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk
             Err(_) => { tree.kill(); let _ = child.wait(); break None; }
         }
     };
+    let exited = Instant::now();
     // Stop descendants which inherited the pipes even if the direct child already exited.
     drop(tree);
     let out = stdout.map(|pipe| pipe.join().unwrap_or_default()).unwrap_or_default();
     let err = stderr.join().unwrap_or_default();
     if let Some(writer) = writer { let _ = writer.join(); }
     if overflow.load(Ordering::Acquire) { failure = Some(tr!("core-system-git-output-exceeded-the-read-budget")); }
+    let ok = failure.is_none() && status.is_some_and(|s| s.success());
+    if trace::enabled() {
+        trace::record(&command, trace::Timing { queued, spawn: spawned - started, run: exited - spawned, drain: exited.elapsed(), stdout: out.len(), ok });
+    }
     if let Some(error) = failure { return (ReadOutput::failed(error), false); }
-    (ReadOutput { ok: status.is_some_and(|s| s.success()), stdout: out, stderr: err }, status.is_some_and(|s| s.code() == Some(128)))
+    (ReadOutput { ok, stdout: out, stderr: err }, status.is_some_and(|s| s.code() == Some(128)))
+}
+
+/// Waits up to `timeout` until the lines `GITCRAFT_GIT_TRACE` has queued are handled; whether
+/// every line so far was written (none dropped, none still queued, and the file could be opened
+/// and written). For the back-end benchmark, before it exits.
+#[doc(hidden)]
+pub fn flush_git_trace(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while trace::pending() > 0 && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(5)); }
+    trace::pending() == 0 && trace::lost() == 0
+}
+
+/// Opt-in timings of every Git process the back end starts, for profiling: with
+/// `GITCRAFT_GIT_TRACE=<file>` each process appends one JSON line to the file (see TESTING.md,
+/// "Back-end benchmarks"). Off unless the variable is set; then one check per process.
+///
+/// A thread of its own opens and writes the file, so a destination that stops accepting data
+/// never holds up a Git result, its place in the read limit or its process: once
+/// [`QUEUED_LINES`] lines wait, new ones are dropped and counted in the next line's `dropped`.
+pub(crate) mod trace {
+    use std::{io::Write, sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex, OnceLock}, time::Duration};
+
+    const QUEUED_LINES: usize = 4096;
+    /// Lines queued and not yet written.
+    static PENDING: AtomicUsize = AtomicUsize::new(0);
+    /// Lines dropped since the last one queued.
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    /// Lines dropped or not written (the file couldn't be opened or written) since the start.
+    static LOST: AtomicUsize = AtomicUsize::new(0);
+
+    fn queue() -> Option<&'static Mutex<mpsc::SyncSender<String>>> {
+        static QUEUE: OnceLock<Option<Mutex<mpsc::SyncSender<String>>>> = OnceLock::new();
+        QUEUE.get_or_init(|| {
+            let path = std::env::var_os("GITCRAFT_GIT_TRACE").filter(|path| !path.is_empty())?;
+            let (sender, lines) = mpsc::sync_channel::<String>(QUEUED_LINES);
+            std::thread::Builder::new().name("git-trace".into()).spawn(move || {
+                let mut options = std::fs::OpenOptions::new();
+                options.create(true).append(true);
+                // The lines name folders and commands: readable by their owner only.
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                let mut file = options.open(path).ok();
+                for line in lines {
+                    if !file.as_mut().is_some_and(|file| writeln!(file, "{line}").is_ok()) { LOST.fetch_add(1, Ordering::AcqRel); }
+                    PENDING.fetch_sub(1, Ordering::AcqRel);
+                }
+            }).ok()?;
+            Some(Mutex::new(sender))
+        }).as_ref()
+    }
+
+    pub(crate) fn enabled() -> bool { queue().is_some() }
+
+    pub(crate) fn pending() -> usize { PENDING.load(Ordering::Acquire) }
+
+    pub(crate) fn lost() -> usize { LOST.load(Ordering::Acquire) }
+
+    /// `queued`: waiting for the read limit; `spawn`: starting the process and its job or group;
+    /// `run`: from the start until the process was seen to exit; `drain`: collecting its output after.
+    pub(crate) struct Timing { pub queued: Duration, pub spawn: Duration, pub run: Duration, pub drain: Duration, pub stdout: usize, pub ok: bool }
+
+    pub(crate) fn record(command: &std::process::Command, timing: Timing) {
+        let Some(queue) = queue() else { return };
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let micros = |d: Duration| d.as_micros() as u64;
+        let line = serde_json::json!({
+            "at_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+            "program": command.get_program().to_string_lossy(),
+            "args": crate::git::redact_diagnostic(&args.join(" ")),
+            "cwd": command.get_current_dir().map(|dir| dir.to_string_lossy().into_owned()),
+            "queued_us": micros(timing.queued), "spawn_us": micros(timing.spawn), "run_us": micros(timing.run), "drain_us": micros(timing.drain),
+            "stdout_bytes": timing.stdout, "ok": timing.ok,
+        });
+        let dropped = DROPPED.swap(0, Ordering::AcqRel);
+        let mut line = line;
+        if dropped > 0 { line["dropped"] = dropped.into(); }
+        PENDING.fetch_add(1, Ordering::AcqRel);
+        if queue.lock().unwrap_or_else(|error| error.into_inner()).try_send(line.to_string()).is_err() {
+            PENDING.fetch_sub(1, Ordering::AcqRel);
+            DROPPED.fetch_add(dropped + 1, Ordering::AcqRel);
+            LOST.fetch_add(1, Ordering::AcqRel);
+        }
+    }
 }
 
 #[cfg(test)]
