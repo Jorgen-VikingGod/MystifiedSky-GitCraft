@@ -323,8 +323,6 @@ diff-inline-blame = Inline Blame
 diff-inline-blame-paused = Inline blame is paused while this file has unsaved edits.
 diff-inline-blame-stale = Blame no longer matches this file. Refresh the diff to try again.
 diff-json-compare = Compare JSON Values
-diff-json-title = JSON changes in { $file }
-diff-json-limit = Compare JSON values in files up to 1 MiB per version.
 diff-json-invalid = Both versions must contain valid JSON. Use the text diff to review these changes.
 diff-json-same = The parsed JSON values match. Check the text diff for duplicate keys and differences in number precision.
 diff-json-shortened = ... Open the text diff to review the remaining changes.
@@ -356,3 +354,29 @@ diff-recovery-conflict = The file on disk has changed. Copy the text below befor
 diff-recovery-loading = Checking for an unsaved draft...
 diff-recovery-cleanup = GitCraft could not remove the backup. Reopen the file to review the saved draft or try deleting it again.
 diff-recovery-retry = Retry Draft Backup
+diff-structure-title = Structure changes in { $file }
+diff-structure-limit = Compare files up to 1 MiB per version.
+diff-compare-toml = Compare TOML Values
+diff-compare-json-lines = Compare JSON Lines
+diff-compare-blocks = Compare Declarations
+diff-json-lines-invalid = Each line in both files must contain one JSON value.
+diff-json-lines-result =
+    The first path number is the record index, starting at zero. Previous values use - and new values use +. Duplicate keys use the last value.
+
+    { $changes }
+diff-toml-limit = There are too many TOML entries or their paths are too long. Use the text diff instead.
+diff-toml-invalid = Both versions must contain valid TOML.
+diff-toml-same = The parsed TOML values match. Comments and key order are ignored.
+diff-toml-result =
+    Each path shows the previous value (-) and new value (+). Array indexes start at zero.
+
+    { $changes }
+diff-structure-source-limit = Compare up to 20,000 lines per version with at most 2,000 bytes per line.
+diff-structure-no-blocks = No named blocks were recognized. Check the text diff.
+diff-structure-order = The order of declarations changed.
+diff-structure-other = Text or layout outside the recognized blocks changed.
+diff-structure-same-blocks = The recognized declarations match. Check the text diff for details.
+diff-structure-blocks =
+    Previous (-) and new (+) line ranges for changed declarations. This summary recognizes named blocks with an opening brace on the declaration line. It compares their text, including formatting.
+
+    { $changes }

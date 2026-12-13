@@ -997,18 +997,26 @@ impl App {
                             later.push(Box::new(move |app| app.act(tab, Action::LfsLock { path: f })));
                         }
                     }
-                    if !r.diff_ui.editing && target.file.rsplit_once('.').is_some_and(|(_,ext)|ext.eq_ignore_ascii_case("json"))
+                    if !r.diff_ui.editing && let Some(kind) = semantic::format(&target.file)
                         && let Some(versions) = v.filter(|v| !v.binary && !v.too_large && !v.decoding_loss)
                         && let (Some(old),Some(new))=(&versions.old,&versions.new)
-                        && widgets::small(ui,Kind::Default,tr!("diff-json-compare")).clicked()
+                        && widgets::small(ui, Kind::Default, kind.label()).clicked()
                     {
-                        let (old,new,file)=(old.clone(),new.clone(),target.file.clone());
+                        let input = (old.len().max(new.len()) <= semantic::MAX_INPUT)
+                            .then(|| (old.clone(), new.clone()));
+                        let file = target.file.clone();
                         later.push(Box::new(move |app| {
-                            let dialog=super::dialogs::Dialog::new(&tr!("diff-json-title",file=&file),super::dialogs::Body::Text(tr!("diff-comparing").into()));
-                            let token=dialog.token;
+                            let dialog=super::dialogs::Dialog::new(&tr!("diff-structure-title", file = &file),super::dialogs::Body::Text(tr!("diff-comparing").into()));
+                            let Some((old, new)) = input else {
+                                let mut dialog = dialog;
+                                dialog.body = super::dialogs::Body::Text(tr!("diff-structure-limit").into());
+                                app.dialog = Some(dialog);
+                                return;
+                            };
+                            let token = dialog.token;
                             app.dialog=Some(dialog);
                             app.spawn(move || {
-                                let result=semantic::compare(&old,&new);
+                                let result = semantic::compare(kind, &file, &old, &new);
                                 super::Msg::Apply(Box::new(move |app| {
                                     if let Some(d)=app.dialog.as_mut().filter(|d|d.token==token) {
                                         d.body=super::dialogs::Body::Mono(result);

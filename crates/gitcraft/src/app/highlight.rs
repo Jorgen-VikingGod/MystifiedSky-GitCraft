@@ -11,7 +11,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 /// Files with more lines than this are shown without colours.
 pub const LINE_LIMIT: usize = 20_000;
 /// Longer lines are left uncoloured: they are usually minified or generated.
-const LENGTH_LIMIT: usize = 2000;
+pub(super) const LENGTH_LIMIT: usize = 2000;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static DARK: LazyLock<Theme> = LazyLock::new(|| theme(true));
