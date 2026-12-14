@@ -47,7 +47,6 @@ prefs-mark-all-as-read = 全部标记为已读
 prefs-mark-all-as-unread = 全部标记为未读
 prefs-notification-settings = 通知设置
 prefs-downloading-update = 正在下载更新...
-prefs-restart-and-install-update = 重启并安装更新
 prefs-restart = 重启
 prefs-update-now = 立即更新
 prefs-git-operation = Git 操作

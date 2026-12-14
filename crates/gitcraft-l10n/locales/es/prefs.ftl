@@ -55,7 +55,6 @@ prefs-mark-all-as-read = Marcar todas como leídas
 prefs-mark-all-as-unread = Marcar todas como no leídas
 prefs-notification-settings = Configuración de notificaciones
 prefs-downloading-update = Descargando actualización…
-prefs-restart-and-install-update = Reiniciar e instalar la actualización
 prefs-restart = Reiniciar
 prefs-update-now = Actualizar ahora
 prefs-git-operation = Operación de Git

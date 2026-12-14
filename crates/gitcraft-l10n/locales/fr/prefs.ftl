@@ -61,7 +61,6 @@ prefs-mark-all-as-read = Tout marquer comme lu
 prefs-mark-all-as-unread = Tout marquer comme non lu
 prefs-notification-settings = Réglages des notifications
 prefs-downloading-update = Téléchargement de la mise à jour…
-prefs-restart-and-install-update = Redémarrer et installer la mise à jour
 prefs-restart = Redémarrer
 prefs-update-now = Mettre à jour maintenant
 prefs-git-operation = Opération Git

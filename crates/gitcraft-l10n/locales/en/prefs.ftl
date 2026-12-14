@@ -61,7 +61,6 @@ prefs-mark-all-as-read = Mark all as read
 prefs-mark-all-as-unread = Mark all as unread
 prefs-notification-settings = Notification Settings
 prefs-downloading-update = Downloading Update...
-prefs-restart-and-install-update = Restart and Install Update
 prefs-restart = Restart
 prefs-update-now = Update now
 prefs-git-operation = Git operation

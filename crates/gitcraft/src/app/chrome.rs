@@ -131,15 +131,18 @@ impl App {
                         }
                         match self.update.phase {
                             super::updater::Phase::Ready => {
-                                let version = self.update.update.as_ref().map(|u| u.version.clone()).unwrap_or_default();
-                                let resp = ui.add(egui::Label::new(RichText::new(tr!("app-update-ready-restart-gitcraft")).font(super::fonts::semibold(12.5)).color(super::theme::GOOD)).sense(Sense::click())).tip(tr!("app-install-gitcraft-and-restart", version = version));
+                                let version = self.update.version();
+                                let resp = ui.add(egui::Label::new(RichText::new(tr!("app-update-to-version", version = version)).font(super::fonts::semibold(12.5)).color(super::theme::GOOD)).sense(Sense::click())).tip(tr!("app-install-gitcraft-and-restart", version = version));
                                 if resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 if resp.clicked() {
-                                    let ctx = ui.ctx().clone();
-                                    self.install_update(&ctx);
+                                    self.install_update();
                                 }
+                                ui.add_space(12.0);
+                            }
+                            super::updater::Phase::Checking => {
+                                ui.label(RichText::new(tr!("app-checking-update")).size(12.0).color(c.fg2));
                                 ui.add_space(12.0);
                             }
                             super::updater::Phase::Downloading => {

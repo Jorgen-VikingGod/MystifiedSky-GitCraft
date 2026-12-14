@@ -214,10 +214,10 @@ pub fn can_install() -> Result<(), String> {
 /// Read the feed and return a newer update for this platform, if there is one.
 pub fn check(current: &str) -> Result<Option<Update>, String> {
     crate::runtime().block_on(async {
-        let mut response = client(CHECK_TIMEOUT)?.get(ENDPOINT).send().await.map_err(crate::hosting::transport_error)?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
+        let mut response = client(CHECK_TIMEOUT)?.get(ENDPOINT)
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send().await.map_err(crate::hosting::transport_error)?;
+        // Only a valid manifest can confirm that a pending update was withdrawn.
         if !response.status().is_success() {
             return Err(tr!("core-system-the-update-feed-answered", status = response.status()));
         }
@@ -277,6 +277,19 @@ pub fn download(update: &Update, progress: impl Fn(Option<u32>) + Send) -> Resul
     let path = dir.join(file_name(&update.url));
     std::fs::write(&path, &bytes).map_err(|e| tr!("core-system-could-not-save-the-update", error = e))?;
     Ok(path)
+}
+
+/// Reuse a staged installer only when its bytes still match the current
+/// release. A temporary file may have been removed or changed since download.
+pub fn matches_download(file: &Path, update: &Update) -> bool {
+    use std::io::Read;
+    let Ok(meta) = file.symlink_metadata() else { return false };
+    if !meta.is_file() || meta.len() > MAX_DOWNLOAD { return false; }
+    let Ok(input) = std::fs::File::open(file) else { return false };
+    let mut bytes = Vec::new();
+    input.take(MAX_DOWNLOAD + 1).read_to_end(&mut bytes).is_ok()
+        && bytes.len() as u64 <= MAX_DOWNLOAD
+        && verify(&bytes, &update.signature, PUBLIC_KEY, &update.version).is_ok()
 }
 
 /// Install a downloaded update. On Windows the installer is scheduled after this
@@ -733,6 +746,16 @@ mod tests {
     #[test]
     fn the_built_in_key_is_a_minisign_key() {
         assert!(minisign_verify::PublicKey::decode(&decode_text(PUBLIC_KEY).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn missing_or_invalid_downloads_cannot_be_reused() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("installer");
+        let asset = pick(&manifest("0.2.0", "https://example.invalid/a"), "0.1.0", &["linux-x86_64"]).unwrap().unwrap();
+        assert!(!matches_download(&file, &asset));
+        std::fs::write(&file, b"invalid").unwrap();
+        assert!(!matches_download(&file, &asset));
     }
 
     #[test]

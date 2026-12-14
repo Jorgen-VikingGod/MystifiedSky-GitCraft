@@ -494,11 +494,11 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
                 icons::paint(ui, r, Icon::TriangleAlert, 14.0, WARN);
                 let text = if installing {
-                    tr!("app-installing-gitcraft-update")
+                    tr!("app-installing-gitcraft-update").to_owned()
                 } else if ready {
-                    tr!("prefs-restart-and-install-update")
+                    tr!("app-update-to-version", version = self.update.version())
                 } else {
-                    tr!("prefs-downloading-update")
+                    tr!("prefs-downloading-update").to_owned()
                 };
                 ui.label(egui::RichText::new(text).size(12.5).color(c.white(1.0)));
                 if !installing {
@@ -506,8 +506,7 @@ impl App {
                         let label = if ready { tr!("prefs-restart") } else { tr!("prefs-update-now") };
                         let link = ui.add_enabled(ready, egui::Label::new(egui::RichText::new(label).size(12.5).color(c.link).underline()).sense(egui::Sense::click()));
                         if link.clicked() {
-                            let ctx = ui.ctx().clone();
-                            self.install_update(&ctx);
+                            self.install_update();
                             *close = true;
                         }
                     });
@@ -583,7 +582,7 @@ impl App {
             match category {
                 NoticeCategory::Git => self.log_dialog(),
                 NoticeCategory::Hosting => self.open_launchpad(),
-                NoticeCategory::Updates => self.check_for_updates(true),
+                NoticeCategory::Updates => self.check_for_updates(),
                 NoticeCategory::Other => {}
             }
             *close = true;

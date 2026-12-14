@@ -162,7 +162,7 @@ impl App {
             }
             "app.exit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "app.window" => self.open_in_new_window(),
-            "app.update" => self.check_for_updates(true),
+            "app.update" => self.check_for_updates(),
             "app.sign_out" => self.sign_out_all(),
             "ui:detailPanelBottom" => self.settings.toggle("rightPanelBottom", false),
             "help.plan" => self.plan_dialog(),
