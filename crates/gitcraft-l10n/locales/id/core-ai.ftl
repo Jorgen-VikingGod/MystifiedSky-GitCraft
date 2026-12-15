@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } bukan JSON yang valid, jadi GitCraft meninggalkannya saja.
+core-ai-claude-codes-settings-are-not-an = Pengaturan Claude Code bukanlah objek.
+core-ai-claude-codes-hooks-are-not-an = Kail Claude Code bukanlah objek.
+core-ai-codex-already-runs-another-notify-program = Codex sudah menjalankan program notifikasi lain, jadi GitCraft meninggalkannya di tempat.
+core-ai-untitled-session = (sesi tanpa judul)
+core-ai-your-compatible-ai-server = server AI kompatibel Anda
+core-ai-settings = Preferensi > AI
+core-ai-choose-a-supported-provider-in-preferences = Pilih penyedia yang didukung di { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = Tetapkan URL titik akhir API ke { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = Masukkan titik akhir http:// atau https:// lengkap di { core-ai-settings }.
+core-ai-use-an-http-or-https-endpoint = Gunakan endpoint HTTP atau HTTPS tanpa detail login atau #fragment. Simpan kunci API secara terpisah.
+core-ai-set-a-default-model-in-preferences = Tetapkan Model Default pada { core-ai-settings }, atau model override untuk fitur ini.
+core-ai-expected-a-json-object = Diperkirakan sebuah objek JSON
+core-ai-missing-field = Hilang bidang '{ $name }'
+core-ai-unexpected-field = Medan tak terduga '{ $name }'
+core-ai-expected-an-array = Diperkirakan sebuah array
+core-ai-expected-text = Teks yang diharapkan
+core-ai-expected-true-or-false = Diharapkan benar atau salah
+core-ai-returned-an-invalid-json-answer-try = { $name } mengembalikan jawaban JSON yang tidak sah. Coba model atau mode respon lain di { core-ai-settings }.
+core-ai-returned-an-incomplete-answer-try-another = { $name } mengembalikan jawaban yang tidak lengkap ({ $error }). Coba model lain.
+core-ai-ai-features-are-turned-off-preferences = Fitur AI dimatikan ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Tambahkan { $name } kunci API Anda di { core-ai-settings }.
+core-ai-the-model-declined-this-request = Model menolak permintaan ini.
+core-ai-the-answer-was-cut-off-try = Jawaban terpotong. Coba dengan perubahan lebih sedikit.
+core-ai-request-failed = permintaan gagal
+core-ai-redirected-the-request-update-the-endpoint = { $name } mengarahkan permintaannya./ Perbarui titik akhir di { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = Penanggapan AI melebihi anggaran 10 MB.
+core-ai-returned-an-invalid-api-response = { $name } mengembalikan respon API yang tidak sah.
+core-ai-rejected-the-size-of-the-request = { $name } menolak ukuran permintaan.
+core-ai-rejected-access-check-the-api-key = { $name } Akses ditolak. Periksa kunci API dan titik akhir di { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = { $name } sedang sibuk atau batas kecepatannya telah dicapai. Coba lagi sebentar lagi.
+core-ai-provider-error = Error { $provider } { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Pilih mode respons di { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = Jawaban telah dipotong. Cobalah dengan perubahan yang lebih sedikit atau tambahkan batas keluaran server Anda.
+core-ai-the-server-could-not-produce-a = Server tidak dapat menghasilkan respons yang didukung. Pilih mode respons di { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = Server merespons, tetapi tidak lulus tes koneksi.
+core-ai-connected-to-the-selected-model-answered = Terhubung ke { $name } — model yang dipilih berhasil menjawab
+core-ai-there-are-no-changes-to-describe = Tidak ada perubahan yang bisa dijelaskan.
+core-ai-provider-default = Default provider
+
+core-ai-provider-model-instructions-first-request =
+    Penyedia· { $name }
+    Model · { $model }
+
+    Instruksi
+    { $instructions }
+
+    Permintaan pertama
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI mengembalikan ringkasan commit kosong. Coba lagi atau pilih model lain di { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = Tidak ada perubahan pada stash.
+core-ai-there-are-no-changes-to-tracked = Tidak ada perubahan pada berkas yang dilacak untuk dijelaskan.
+core-ai-has-no-changes-compared-with = { $branch } tidak memiliki perubahan dibandingkan dengan { $base }.
+core-ai-there-are-no-changes-to-compose = Tidak ada perubahan yang harus disusun menjadi commit.
+core-ai-there-are-no-tree-changes-to = Tidak ada perubahan pohon untuk digabungkan kembali menjadi commit.
+core-ai-has-no-changes-compared-with-2 = { $source } tidak memiliki perubahan dibandingkan dengan { $target }.
+core-ai-was-not-found-install-it-or = { $name } tidak ditemukan. Pasang atau pilih file eksekusinya di { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = Jalankan `codex login` di terminal dan pilih ChatGPT, lalu coba lagi di { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = Jalankan `claude auth login` di terminal menggunakan folder Claude Code yang sama, masuk dengan akun Claude Anda, lalu coba lagi di { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = Log masuk dengan GitHub di { core-ai-settings }, atau jalankan `copilot login` dengan folder CLI Copilot yang sama, lalu coba lagi.
+core-ai-choose-an-absolute-config-folder-in = Pilih folder konfigurasi mutlak di { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = Pilih path executable mutlak di { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Node.js diperlukan untuk menjalankan instalasi npm ini. Pasangnya atau pilih executable CLI mandiri.
+core-ai-choose-the-exe-file-in-preferences = Pilih { $name } .exe file di { core-ai-settings }.
+core-ai-gitcraft-could-not-write-the-response = GitCraft tidak dapat menulis skema respons.
+core-ai-update-github-copilot-cli-to-use = Update GitHub Copilot CLI untuk menggunakannya dengan GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = Tak dapat mempersiapkan folder sementara untuk login Copilot.
+core-ai-github-copilot-sign-in-did-not = Masuk GitHub Copilot belum selesai. Coba lagi atau jalankan `copilot login` di terminal.
+core-ai-could-not-prepare-a-temporary-folder-2 = Tidak dapat mempersiapkan folder sementara untuk ditemukan.
+core-ai-found-a-program-but-it-did = Temukan program, tapi tidak mengidentifikasi dirinya sebagai { $name }. Pilih file eksekusinya secara manual.
+core-ai-could-not-prepare-a-temporary-folder-3 = Tak dapat mempersiapkan folder sementara untuk daftar model.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI tidak mengembalikan daftar model.
+core-ai-claude-code-did-not-return-a = Claude Code tidak mengembalikan daftar model. Perbarui Claude Code atau masukkan ID model secara manual.
+core-ai-codex-did-not-return-a-model = Codex tidak mengembalikan daftar model.
+core-ai-could-not-separate-local-codex-aliases = Tidak dapat memisahkan alias Codex lokal dari model ChatGPT. Perbarui Codex CLI atau masukkan ID model secara manual.
+core-ai-the-codex-model-list-did-not = Daftar model Codex belum selesai. Coba fetch lagi.
+core-ai-could-not-start = Tak dapat memulai { $name }.
+core-ai-could-not-send-a-request-to = Tak bisa mengirim permintaan ke { $name }.
+core-ai-did-not-answer-check-your-sign = { $name } tidak menjawab. Periksa versi login dan CLI Anda.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot meminta sebuah alat selama permintaan hanya teks.
+core-ai-rejected-the-request-check-the-sign = { $name } menolak permintaan. Periksa login, versi CLI, dan model yang dipilih.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI tidak memulai sesi.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI tidak dapat mengkonfigurasi sesi hanya-teks.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot tidak mengembalikan jawaban yang terstruktur. Cobalah set perubahan yang lebih kecil atau model yang berbeda.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft tidak dapat membuat folder sementara untuk permintaan AI.
+core-ai-codex-returned-an-unreadable-response = Codex kembali dengan jawaban yang tidak dapat dibaca.
+core-ai-claude-did-not-return-a-complete = Claude tidak mengembalikan jawaban yang terstruktur. Cobalah dengan serangkaian perubahan yang lebih kecil atau model yang berbeda.
+core-ai-your-usage-limit-was-reached-try = Batas penggunaan { $name } telah dicapai. Coba lagi nanti atau pilih penyedia lain di { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = Update { $name } untuk menggunakannya dengan GitCraft, lalu coba lagi di { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } tidak dapat menyelesaikan permintaan. Periksa log masuk dan model di { core-ai-settings }.
+core-ai-gitcraft-could-not-start = GitCraft tidak dapat memulai { $name }.
+core-ai-timed-out-try-again-or-send = { $name } waktu habis. Coba lagi atau kirim set perubahan yang lebih kecil.
+core-ai-gitcraft-could-not-wait-for = GitCraft tidak dapat menunggu { $name }.
+core-ai-could-not-send-the-ai-prompt = Tak dapat mengirimkan prompt AI.
+core-ai-the-ai-process-did-not-receive = Proses AI tidak menerima prompt yang lengkap.
+core-ai-could-not-read-the-ai-response = Tidak dapat membaca respon AI.
+core-ai-the-ai-process-returned-too-much = Proses AI mengembalikan terlalu banyak keluaran.
+core-ai-could-not-read-the-selected-changes = Tidak dapat membaca perubahan yang dipilih untuk konteks AI.
+core-ai-the-ai-file-preview-expired-review = Pralihat berkas AI telah habis. Periksa berkas lagi sebelum mengirim.
+core-ai-invalid-ai-endpoint-url = URL titik akhir AI tidak valid.
+core-ai-could-not-locate-the-model-list = Tidak dapat menemukan daftar model untuk titik akhir ini.
+core-ai-save-your-api-key-first-then = Simpan kunci API { $name } Anda terlebih dahulu, lalu fetch model.
+core-ai-redirected-the-model-request-set-the = { $name } mengarahkan kembali permintaan model. Tetapkan titik akhir ke alamat akhir.
+core-ai-rejected-access-to-the-model-list = { $name } penolakan akses ke daftar model. Periksa kunci API yang disimpan.
+core-ai-does-not-expose-a-model-list = { $name } tidak memaparkan daftar model pada titik akhir ini. Anda masih dapat memasukkan ID model secara manual.
+core-ai-returned-http-while-listing-models = { $name } mengembalikan HTTP { $code } saat memasukkan model.
+core-ai-returned-a-model-list-larger-than = { $name } mengembalikan daftar model yang lebih besar dari 4 MB.
+core-ai-did-not-return-a-readable-model = { $name } tidak mengembalikan daftar model yang dapat dibaca.
+core-ai-did-not-return-a-model-list = { $name } tidak mengembalikan daftar model. Anda dapat memasukkan ID model secara manual.
+core-ai-the-model-list-did-not-include = Daftar model tidak termasuk halaman berikutnya.
+core-ai-the-model-server-returned-the-same = Model server mengembalikan halaman yang sama dua kali.
+core-ai-the-model-list-exceeded-the-page = Daftar model melebihi batas halaman. Masukkan ID model secara manual.
+core-ai-could-not-read-codex-config = Tidak dapat membaca konfigurasi Codex pada { $file }: { $error }
+core-ai-invalid-codex-config = Konfigurasi Codex di { $file } tidak valid TOML, jadi GitCraft meninggalkannya tanpa perubahan: { $error }

@@ -274,6 +274,11 @@ gitcraft/src/app/fonts.rs: Heiti TC
 gitcraft/src/app/fonts.rs: Noto Sans CJK KR
 gitcraft/src/app/fonts.rs: Malgun Gothic
 gitcraft/src/app/fonts.rs: Apple SD Gothic Neo
+gitcraft/src/app/fonts.rs: Noto Sans Devanagari
+gitcraft/src/app/fonts.rs: Nirmala UI
+gitcraft/src/app/fonts.rs: Kohinoor Devanagari
+gitcraft/src/app/fonts.rs: Noto Sans Thai
+gitcraft/src/app/fonts.rs: Leelawadee UI
 
 # A date format pattern.
 gitcraft/src/app/graph.rs: MM/DD/YYYY @ h:mm A

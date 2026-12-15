@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } není platný JSON, takže GitCraft to nechal tak.
+core-ai-claude-codes-settings-are-not-an = Nastavení Claude Code nejsou objektem.
+core-ai-claude-codes-hooks-are-not-an = Claude Codeho háčky nejsou objekty.
+core-ai-codex-already-runs-another-notify-program = Codex již používá jiný program pro oznámení, takže GitCraft ho nechal na místě.
+core-ai-untitled-session = (bez názvu)
+core-ai-your-compatible-ai-server = Váš kompatibilní AI server
+core-ai-settings = Předvolby > AI
+core-ai-choose-a-supported-provider-in-preferences = Vyberte podporovaného poskytovatele v { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = Nastavte adresu URL koncového bodu rozhraní API na { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = Do pole { core-ai-settings } zadejte úplný koncový bod http:// nebo https://.
+core-ai-use-an-http-or-https-endpoint = Použijte koncový bod HTTP nebo HTTPS bez přihlašovacích údajů nebo #fragmentu. Uložte klíč rozhraní API zvlášť.
+core-ai-set-a-default-model-in-preferences = Nastavte Modelový vzor v { core-ai-settings } nebo přetížení modelu pro tuto funkci.
+core-ai-expected-a-json-object = Očekávaný objekt JSON
+core-ai-missing-field = Chybějící pole '{ $name }'
+core-ai-unexpected-field = Neočekávané pole '{ $name }'
+core-ai-expected-an-array = Očekávaly pole
+core-ai-expected-text = Očekávaný text
+core-ai-expected-true-or-false = Očekávaná hodnota true nebo false
+core-ai-returned-an-invalid-json-answer-try = { $name } vrátila neplatnou odpověď JSON. Zkuste jiný model nebo režim odpovědi v { core-ai-settings }.
+core-ai-returned-an-incomplete-answer-try-another = { $name } vrátil neúplnou odpověď ({ $error }). Zkuste jiný model.
+core-ai-ai-features-are-turned-off-preferences = Funkce AI jsou vypnuty ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Přidejte svůj { $name } API klíč do { core-ai-settings }.
+core-ai-the-model-declined-this-request = Modelka tuto žádost odmítla.
+core-ai-the-answer-was-cut-off-try = Odpověď byla odříznuta. Zkuste méně změn.
+core-ai-request-failed = Požadavek se nezdařil
+core-ai-redirected-the-request-update-the-endpoint = { $name } přesměroval požadavek. Aktualizujte koncový bod v { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = Odpověď AI překročila svůj 10 MB rozpočet.
+core-ai-returned-an-invalid-api-response = { $name } vrátila neplatnou odpověď API.
+core-ai-rejected-the-size-of-the-request = { $name } odmítl velikost požadavku.
+core-ai-rejected-access-check-the-api-key = { $name } Přístup byl zamítnut. Zkontrolujte klíč API a koncový bod v { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = { $name } je zaneprázdněn nebo byl dosažen limit rychlosti. Zkuste to za chvíli znovu.
+core-ai-provider-error = { $provider } chyba { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Zvolte režim odezvy v { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = Odpověď byla odříznuta. Zkuste méně změn nebo zvyšte limit výstupu serveru.
+core-ai-the-server-could-not-produce-a = Server nemohl vytvořit podporovanou odpověď. Vyberte režim odpovědi v { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = Server odpověděl, ale neprošel test připojení.
+core-ai-connected-to-the-selected-model-answered = Připojeno k { $name } — vybraný model úspěšně odpověděl
+core-ai-there-are-no-changes-to-describe = Neexistují žádné změny k popisu.
+core-ai-provider-default = Výchozí nastavení poskytovatele
+
+core-ai-provider-model-instructions-first-request =
+    Poskytovatel· { $name }
+    Model · { $model }
+
+    Pokyny
+    { $instructions }
+
+    První požadavek
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI vrátila prázdný souhrn commitu. Zkuste znovu nebo vyberte jiný model v { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = Stash neobsahuje žádné změny.
+core-ai-there-are-no-changes-to-tracked = Neexistují žádné změny sledovaných souborů, které by bylo třeba vysvětlit.
+core-ai-has-no-changes-compared-with = { $branch } nemá žádné změny ve srovnání s { $base }.
+core-ai-there-are-no-changes-to-compose = Nejsou žádné změny, které by se měly zařadit do revizí.
+core-ai-there-are-no-tree-changes-to = Nejsou žádné změny stromu, které by bylo možné přeložit do revizí.
+core-ai-has-no-changes-compared-with-2 = { $source } nemá žádné změny ve srovnání s { $target }.
+core-ai-was-not-found-install-it-or = { $name } nebyl nalezen. Nainstalujte jej nebo zvolte jeho spustitelný soubor v { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = Spusťte `codex login` v terminálu a zvolte ChatGPT, pak to zkuste znovu v { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = Spusťte `claude auth login` v terminálu pomocí stejné složky Claude Code, přihlaste se svým Claude účtem a zkuste to znovu v { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = Přihlaste se pomocí GitHub v { core-ai-settings }, nebo spusťte `copilot login` se stejným Copilot CLI složky, pak to zkuste znovu.
+core-ai-choose-an-absolute-config-folder-in = Vyberte absolutní konfigurační složku v { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = Zvolte absolutní cestu spustitelného souboru v { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Node.js je potřeba ke spuštění této instalace npm, nainstalujte jej nebo zvolte samostatný spustitelný soubor CLI.
+core-ai-choose-the-exe-file-in-preferences = V { core-ai-settings } vyberte { $name } .exe soubor.
+core-ai-gitcraft-could-not-write-the-response = GitCraft nemohl zapsat schéma odpovědi.
+core-ai-update-github-copilot-cli-to-use = Aktualizujte GitHub Copilot CLI, abyste jej mohli použít s GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = Nelze připravit dočasnou složku pro přihlášení Copilot.
+core-ai-github-copilot-sign-in-did-not = Přihlášení GitHub Copilot se neuskoklo. Zkuste znovu nebo spusťte `copilot login` v terminálu.
+core-ai-could-not-prepare-a-temporary-folder-2 = Nelze připravit dočasnou složku pro zjišťování.
+core-ai-found-a-program-but-it-did = Našel jsem program, ale neidentifikoval se jako { $name }. Vyberte jeho spustitelný soubor ručně.
+core-ai-could-not-prepare-a-temporary-folder-3 = Nelze připravit dočasnou složku pro zobrazení seznamu modelů.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI nevrátil seznam modelů.
+core-ai-claude-code-did-not-return-a = Claude Code nevrátil seznam modelů. Aktualizovat Claude Code nebo zadejte ID modelu ručně.
+core-ai-codex-did-not-return-a-model = Codex nevrátil seznam modelů.
+core-ai-could-not-separate-local-codex-aliases = Nelze oddělit lokální aliasy Codex od modelů ChatGPT. Aktualizujte Codex CLI nebo zadajte ID modelu ručně.
+core-ai-the-codex-model-list-did-not = Seznam modelů Codexu nebyl dokončen. Zkuste jej načíst znovu.
+core-ai-could-not-start = Nelze spustit { $name }.
+core-ai-could-not-send-a-request-to = Nelze odeslat požadavek na { $name }.
+core-ai-did-not-answer-check-your-sign = { $name } neodpověděl. Zkontrolujte přihlašovací údaje a verzi CLI.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot požadoval nástroj během žádosti pouze v textové podobě.
+core-ai-rejected-the-request-check-the-sign = { $name } požadavek odmítl. Zkontrolujte přihlášení, verzi CLI a vybraný model.
+core-ai-github-copilot-cli-did-not-start = Rozhraní příkazového řádku GitHub Copilot nezahájilo relaci.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI nemohl nakonfigurovat relace pouze text.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot nevrátil úplnou strukturovanou odpověď. Zkuste menší sadu změn nebo jiný model.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft nemohl vytvořit dočasnou složku pro požadavek AI.
+core-ai-codex-returned-an-unreadable-response = Codex vrátil nečitelnou odpověď.
+core-ai-claude-did-not-return-a-complete = Claude nevrátil kompletní strukturovanou odpověď, zkuste menší sadu změn nebo jiný model.
+core-ai-your-usage-limit-was-reached-try = Dosáhl jste limitu pro { $name }. Zkuste znovu později nebo vyberte jiný poskytovatel v { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = Aktualizujte { $name }, abyste jej mohli použít s GitCraftem, a zkuste to znovu v { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } nemohl dokončit požadavek. Zkontrolujte přihlášení a model v { core-ai-settings }.
+core-ai-gitcraft-could-not-start = GitCraft nemohl spustit { $name }.
+core-ai-timed-out-try-again-or-send = { $name } Časový limit vypršel. Zkuste to znovu nebo odešlete menší sadu změn.
+core-ai-gitcraft-could-not-wait-for = GitCraft nemohl čekat na { $name }.
+core-ai-could-not-send-the-ai-prompt = Nelze odeslat prompt AI.
+core-ai-the-ai-process-did-not-receive = Proces AI neobdržel kompletní prompt.
+core-ai-could-not-read-the-ai-response = Nelze přečíst odpověď AI.
+core-ai-the-ai-process-returned-too-much = Proces AI vrátil příliš mnoho výstupu.
+core-ai-could-not-read-the-selected-changes = Nelze přečíst vybrané změny pro kontext AI.
+core-ai-the-ai-file-preview-expired-review = Platnost náhledu souboru AI vypršela. Před odesláním soubory znovu zkontrolujte.
+core-ai-invalid-ai-endpoint-url = Neplatná adresa URL koncového bodu AI.
+core-ai-could-not-locate-the-model-list = Nelze najít seznam modelů pro tento endpoint.
+core-ai-save-your-api-key-first-then = Nejdříve uložte klíč API pro { $name }, poté stáhnout modely.
+core-ai-redirected-the-model-request-set-the = { $name } přesměroval požadavek na model. Nastavte koncový bod na konečnou adresu.
+core-ai-rejected-access-to-the-model-list = { $name } odmítnutý přístup k seznamu modelů. Zkontrolujte uložený klíč API.
+core-ai-does-not-expose-a-model-list = { $name } nezobrazí seznam modelů v tomto koncovém bodě.I tak můžete zadat ID modelu ručně.
+core-ai-returned-http-while-listing-models = { $name } vrátil HTTP { $code } při zobrazování modelů.
+core-ai-returned-a-model-list-larger-than = { $name } vrátil seznam modelů větší než 4 MB.
+core-ai-did-not-return-a-readable-model = { $name } nevrátil čitelný seznam modelů.
+core-ai-did-not-return-a-model-list = { $name } nevrátil seznam modelů. ID modelu můžete zadat ručně.
+core-ai-the-model-list-did-not-include = Seznam modelů neobsahoval další stránku.
+core-ai-the-model-server-returned-the-same = Server modelu vrátil stejnou stránku dvakrát.
+core-ai-the-model-list-exceeded-the-page = Seznam modelů překročil limit počtu stránek. Zadejte ID modelu ručně.
+core-ai-could-not-read-codex-config = Nelze načíst konfiguraci Codex v { $file }: { $error }
+core-ai-invalid-codex-config = Konfigurace Codexu na { $file } není platný TOML, takže GitCraft ji ponechal beze změny: { $error }

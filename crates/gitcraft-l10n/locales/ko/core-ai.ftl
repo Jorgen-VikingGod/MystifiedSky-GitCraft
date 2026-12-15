@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file }은 유효한 JSON이 아니기 때문에 GitCraft는 그냥 두었습니다.
+core-ai-claude-codes-settings-are-not-an = Claude Code의 설정은 개체가 아닙니다.
+core-ai-claude-codes-hooks-are-not-an = Claude Code의 훅은 개체가 아닙니다.
+core-ai-codex-already-runs-another-notify-program = Codex는 이미 다른 알림 프로그램을 실행하고 있기 때문에 GitCraft는 그것을 그대로 두었다.
+core-ai-untitled-session = (제목 없는 세션)
+core-ai-your-compatible-ai-server = 호환 AI 서버
+core-ai-settings = 환경 설정 > AI
+core-ai-choose-a-supported-provider-in-preferences = { core-ai-settings }에서 지원되는 공급자를 선택합니다.
+core-ai-set-the-api-endpoint-url-in = API 엔드포인트 URL을 { core-ai-settings }으로 설정합니다.
+core-ai-enter-a-complete-http-or-https = { core-ai-settings }에 완전한 http:// 또는 https:// 엔드포인트를 입력합니다.
+core-ai-use-an-http-or-https-endpoint = 로그인 정보나 #fragment 없이 HTTP 또는 HTTPS 엔드포인트를 사용하세요. API 키는 별도로 저장하세요.
+core-ai-set-a-default-model-in-preferences = { core-ai-settings }에서 기본 모델을 설정하거나 이 기능에 대한 모델 오버라이드를 설정합니다.
+core-ai-expected-a-json-object = JSON 객체 예상됨
+core-ai-missing-field = 필드 '{ $name }'이 누락되었습니다.
+core-ai-unexpected-field = 예상치 못한 필드 '{ $name }'
+core-ai-expected-an-array = 배열이 예상됨
+core-ai-expected-text = 예상 텍스트
+core-ai-expected-true-or-false = 예상값 true 또는 false
+core-ai-returned-an-invalid-json-answer-try = { $name }이 잘못된 JSON 응답을 반환했습니다. { core-ai-settings }에서 다른 모델 또는 응답 모드를 시도하십시오.
+core-ai-returned-an-incomplete-answer-try-another = { $name }은 불완전한 답변({ $error })을 반환했습니다. 다른 모델을 시도해 보십시오.
+core-ai-ai-features-are-turned-off-preferences = AI 기능이 꺼져 있습니다 ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = { core-ai-settings }에 { $name } API 키를 추가합니다.
+core-ai-the-model-declined-this-request = 모델은 이 요청을 거절했다.
+core-ai-the-answer-was-cut-off-try = 응답이 잘렸습니다. 변경 사항을 줄여서 다시 시도하세요.
+core-ai-request-failed = 요청 실패
+core-ai-redirected-the-request-update-the-endpoint = { $name } 요청을 리디렉션했습니다. { core-ai-settings }에서 엔드포인트를 업데이트합니다.
+core-ai-the-ai-response-exceeded-its-10 = AI 응답은 10MB 예산을 초과했습니다.
+core-ai-returned-an-invalid-api-response = { $name } 잘못된 API 응답을 반환했습니다.
+core-ai-rejected-the-size-of-the-request = { $name } 요청의 크기를 거부했습니다.
+core-ai-rejected-access-check-the-api-key = { $name } 액세스 거부. { core-ai-settings }에서 API 키 및 엔드포인트를 확인합니다.
+core-ai-is-busy-or-its-rate-limit = { $name }이( 가) 바쁘거나 속도 제한에 도달했습니다. 곧 다시 시도해 주십시오.
+core-ai-provider-error = { $provider } 오류 { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = { core-ai-settings }에서 응답 모드를 선택합니다.
+core-ai-the-answer-was-cut-off-try-2 = 답변이 잘렸습니다. 변경 사항을 줄이거나 서버의 출력 제한을 늘려 보십시오.
+core-ai-the-server-could-not-produce-a = 서버가 지원되는 응답을 생성할 수 없습니다. { core-ai-settings }에서 응답 모드를 선택하세요.
+core-ai-the-server-answered-but-did-not = 서버는 응답했지만 연결 테스트를 통과하지 못했습니다.
+core-ai-connected-to-the-selected-model-answered = { $name }에 연결됨 — 선택한 모델이 성공적으로 응답했습니다.
+core-ai-there-are-no-changes-to-describe = 설명할 변화가 없습니다.
+core-ai-provider-default = 제공자 기본값
+
+core-ai-provider-model-instructions-first-request =
+    제공자· { $name }
+    모델 · { $model }
+
+    안내
+    { $instructions }
+
+    첫 번째 요청
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI가 빈 커밋 요약을 반환했습니다. 다시 시도하거나 { core-ai-settings }에서 다른 모델을 선택하십시오.
+core-ai-there-are-no-changes-to-stash = 스태시에 변경 사항이 없습니다.
+core-ai-there-are-no-changes-to-tracked = 설명할 추적 파일의 변경 사항이 없습니다.
+core-ai-has-no-changes-compared-with = { $branch }는 { $base }와 변경 사항이 없습니다.
+core-ai-there-are-no-changes-to-compose = 커밋으로 컴포지트할 변경사항은 없습니다.
+core-ai-there-are-no-tree-changes-to = 커밋으로 재구성할 트리 변경사항이 없습니다.
+core-ai-has-no-changes-compared-with-2 = { $source }는 { $target }와 변경 사항이 없습니다.
+core-ai-was-not-found-install-it-or = { $name }을 찾을 수 없습니다. 설치하거나 { core-ai-settings }에서 실행 파일을 선택하십시오.
+core-ai-run-codex-login-in-a-terminal = 터미널에서 `codex login`을 실행하고 ChatGPT를 선택한 다음 { core-ai-settings }에서 다시 시도하십시오.
+core-ai-run-claude-auth-login-in-a = Claude Code 폴더를 사용하여 터미널에서 `claude auth login`을 실행하고 Claude 계정으로 로그인한 다음 { core-ai-settings }에서 다시 시도하십시오.
+core-ai-sign-in-with-github-in-preferences = { core-ai-settings }에서 GitHub로 로그인하거나 동일한 Copilot CLI 폴더에서 `copilot login`을 실행한 다음 다시 시도하십시오.
+core-ai-choose-an-absolute-config-folder-in = { core-ai-settings }에서 절대 설정 폴더를 선택합니다.
+core-ai-choose-an-absolute-executable-path-in = { core-ai-settings }에서 절대 실행 경로를 선택합니다.
+core-ai-node-js-is-needed-to-run = 이 npm 설치를 실행하기 위해서는 Node.js가 필요합니다. 설치하거나 독립 실행형 CLI 실행 파일을 선택하십시오.
+core-ai-choose-the-exe-file-in-preferences = { core-ai-settings }에서 { $name } .exe 파일을 선택합니다.
+core-ai-gitcraft-could-not-write-the-response = GitCraft가 응답 스키마를 작성할 수 없습니다.
+core-ai-update-github-copilot-cli-to-use = GitHub Copilot CLI를 업데이트하여 GitCraft에서 사용할 수 있습니다.
+core-ai-could-not-prepare-a-temporary-folder = Copilot 로그인을 위한 임시 폴더를 준비할 수 없습니다.
+core-ai-github-copilot-sign-in-did-not = GitHub Copilot 로그인이 완료되지 않았습니다. 다시 시도하거나 터미널에서 `copilot login`을 실행하세요.
+core-ai-could-not-prepare-a-temporary-folder-2 = 검색을 위한 임시 폴더를 준비할 수 없습니다.
+core-ai-found-a-program-but-it-did = 프로그램을 찾았지만 { $name }로 식별되지 않았습니다. 실행 파일을 수동으로 선택하십시오.
+core-ai-could-not-prepare-a-temporary-folder-3 = 모델을 나열하기 위한 임시 폴더를 준비할 수 없습니다.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI가 모델 목록을 반환하지 않았습니다.
+core-ai-claude-code-did-not-return-a = Claude Code에서 모델 목록을 반환하지 않았습니다. Claude Code를 업데이트하거나 수동으로 모델 ID를 입력하십시오.
+core-ai-codex-did-not-return-a-model = Codex는 모델 목록을 반환하지 않았습니다.
+core-ai-could-not-separate-local-codex-aliases = ChatGPT 모델에서 로컬 Codex 별칭을 분리할 수 없습니다. Codex CLI를 업데이트하거나 수동으로 모델 ID를 입력하십시오.
+core-ai-the-codex-model-list-did-not = Codex 모델 목록이 완료되지 않았습니다. 다시 가져오기를 시도하세요.
+core-ai-could-not-start = { $name } 시작할 수 없음.
+core-ai-could-not-send-a-request-to = { $name }로 요청을 보낼 수 없습니다.
+core-ai-did-not-answer-check-your-sign = { $name }이 응답하지 않았습니다. 로그인 및 CLI 버전을 확인하세요.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot가 텍스트 전용 요청 중에 도구를 요청했습니다.
+core-ai-rejected-the-request-check-the-sign = { $name } 요청이 거부되었습니다. 로그인, CLI 버전 및 선택한 모델을 확인하십시오.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI가 세션을 시작하지 못했습니다.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI가 텍스트 전용 세션을 구성할 수 없습니다.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot 는 완전한 구조화된 답변을 반환하지 않았습니다. 작은 변경 내용을 시도하거나 다른 모델을 시도해 보십시오.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft가 AI 요청을 위한 임시 폴더를 생성할 수 없습니다.
+core-ai-codex-returned-an-unreadable-response = Codex는 읽을 수 없는 응답을 반환했습니다.
+core-ai-claude-did-not-return-a-complete = Claude가 완전한 구조화된 답변을 반환하지 않았습니다. 작은 변경 내용을 시도하거나 다른 모델을 시도해 보십시오.
+core-ai-your-usage-limit-was-reached-try = { $name } 사용 한도에 도달했습니다. 나중에 다시 시도하거나 { core-ai-settings }에서 다른 공급자를 선택하십시오.
+core-ai-update-to-use-it-with-gitcraft = GitCraft에서 사용할 수 있도록 { $name }을 업데이트한 다음 { core-ai-settings }에서 다시 시도해 보자.
+core-ai-could-not-finish-the-request-check = { $name } 요청을 완료할 수 없습니다. { core-ai-settings }의 로그인 및 모델을 확인하십시오.
+core-ai-gitcraft-could-not-start = GitCraft가 { $name }을 시작할 수 없습니다.
+core-ai-timed-out-try-again-or-send = { $name } 시간이 초과되었습니다. 다시 시도하거나 변경 사항을 줄여서 보내십시오.
+core-ai-gitcraft-could-not-wait-for = GitCraft가 { $name }을 기다릴 수 없습니다.
+core-ai-could-not-send-the-ai-prompt = 인공지능 프롬프트를 보낼 수 없습니다.
+core-ai-the-ai-process-did-not-receive = AI 프로세스는 완전한 프롬프트를 받지 못했습니다.
+core-ai-could-not-read-the-ai-response = AI 응답을 읽을 수 없습니다.
+core-ai-the-ai-process-returned-too-much = AI 프로세스가 너무 많은 출력을 반환했습니다.
+core-ai-could-not-read-the-selected-changes = AI 컨텍스트에 대한 선택된 변경 사항을 읽을 수 없습니다.
+core-ai-the-ai-file-preview-expired-review = AI 파일 미리 보기가 만료되었습니다. 보내기 전에 파일을 다시 검토하십시오.
+core-ai-invalid-ai-endpoint-url = 잘못된 AI 엔드포인트 URL입니다.
+core-ai-could-not-locate-the-model-list = 이 엔드포인트에 대한 모델 목록을 찾을 수 없습니다.
+core-ai-save-your-api-key-first-then = { $name } API 키를 먼저 저장한 후 모델을 가져오세요.
+core-ai-redirected-the-model-request-set-the = { $name } 모델 요청을 리디렉션했습니다. 엔드포인트를 최종 주소로 설정합니다.
+core-ai-rejected-access-to-the-model-list = { $name } 모델 목록에 대한 액세스가 거부되었습니다. 저장된 API 키를 확인하십시오.
+core-ai-does-not-expose-a-model-list = { $name }은 이 엔드포인트에서 모델 목록을 노출하지 않습니다. 여전히 모델 ID를 수동으로 입력할 수 있습니다.
+core-ai-returned-http-while-listing-models = { $name }은 모델을 나열하는 동안 HTTP { $code }를 반환합니다.
+core-ai-returned-a-model-list-larger-than = { $name }은 4MB보다 큰 모델 목록을 반환했습니다.
+core-ai-did-not-return-a-readable-model = { $name }은 읽을 수 있는 모델 목록을 반환하지 않았습니다.
+core-ai-did-not-return-a-model-list = { $name }이 모델 목록을 반환하지 않았습니다. 모델 ID를 수동으로 입력할 수 있습니다.
+core-ai-the-model-list-did-not-include = 모델 목록에 다음 페이지가 포함되지 않았습니다.
+core-ai-the-model-server-returned-the-same = 모델 서버가 동일한 페이지를 두 번 반환했습니다.
+core-ai-the-model-list-exceeded-the-page = 모델 목록이 페이지 제한을 초과했습니다. 수동으로 모델 ID를 입력하십시오.
+core-ai-could-not-read-codex-config = { $file }에서 Codex 구성을 읽을 수 없습니다.: { $error }
+core-ai-invalid-codex-config = { $file }의 Codex 설정이 유효한 TOML이 아니므로 GitCraft가 변경하지 않고 유지했습니다.: { $error }

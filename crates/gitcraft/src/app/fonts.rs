@@ -72,9 +72,10 @@ pub fn install(ctx: &egui::Context, interface_language: &str) {
     #[cfg(windows)]
     load_windows_emoji(ctx, families.clone());
     let first = preferred_han(interface_language, super::system_language::preferred());
-    // An interface written in Han characters shows no text without these faces, so it waits for
-    // them. Otherwise they only draw file names and commit messages and load in the background.
-    load_cjk_fallbacks(ctx, families, first, Han::of(interface_language).is_some());
+    // Wait for the system fonts when the interface itself needs them. Otherwise load
+    // them in the background for repository text and the language picker.
+    let now = Han::of(interface_language).is_some() || matches!(interface_language, "hi" | "th");
+    load_script_fallbacks(ctx, families, first, now);
 }
 
 /// The regional form of Han characters a language is written with. Chinese, Japanese and Korean
@@ -134,17 +135,27 @@ fn cjk_order(first: Option<Han>) -> Vec<Han> {
     first.into_iter().chain(Han::ALL.into_iter().filter(|han| Some(*han) != first)).collect()
 }
 
-fn load_cjk_fallbacks(ctx: &Context, families: Vec<FontFamily>, first: Option<Han>, now: bool) {
-    static FACES: OnceLock<Vec<(Han, &str, FontData)>> = OnceLock::new();
+fn load_script_fallbacks(ctx: &Context, families: Vec<FontFamily>, first: Option<Han>, now: bool) {
+    static FACES: OnceLock<Vec<(Option<Han>, &str, FontData)>> = OnceLock::new();
     let ctx = ctx.clone();
     let load = move || {
         let found = FACES.get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
-            Han::ALL.into_iter().filter_map(|han| han.faces().into_iter().find_map(|name| regular_face(&db, name).map(|font| (han, name, font)))).collect()
+            let other_scripts = [
+                (None, ["Noto Sans Devanagari", "Nirmala UI", "Kohinoor Devanagari", "Mangal"]),
+                (None, ["Noto Sans Thai", "Leelawadee UI", "Thonburi", "Tahoma"]),
+            ];
+            Han::ALL.into_iter()
+                .map(|han| (Some(han), han.faces()))
+                .chain(other_scripts)
+                .filter_map(|(han, names)| names.into_iter().find_map(|name| regular_face(&db, name).map(|font| (han, name, font))))
+                .collect()
         });
         // Faces added at the lowest priority are tried in the order they are added.
-        let faces = cjk_order(first).into_iter().filter_map(|han| found.iter().find(|(face, ..)| *face == han));
+        let faces = cjk_order(first).into_iter()
+            .filter_map(|han| found.iter().find(|(face, ..)| *face == Some(han)))
+            .chain(found.iter().filter(|(face, ..)| face.is_none()));
         for (_, name, data) in faces {
             let target = families.iter().filter(|family| match family {
                 FontFamily::Name(name) => matches!(name.as_ref(), SEMIBOLD | BOLD),

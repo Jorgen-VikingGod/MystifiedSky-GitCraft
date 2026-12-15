@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file }は有効な JSON ではありませんので、GitCraft はそれをそのまま残しました。
+core-ai-claude-codes-settings-are-not-an = Claude Codeの設定はオブジェクトではありません。
+core-ai-claude-codes-hooks-are-not-an = Claude Codeのフックがオブジェクトではありません。
+core-ai-codex-already-runs-another-notify-program = Codex は既に他の通知プログラムを実行しているので、GitCraft はそれをそのまま残した。
+core-ai-untitled-session = (未命名セッション)
+core-ai-your-compatible-ai-server = 互換性のあるAIサーバーを
+core-ai-settings = 設定 > AI
+core-ai-choose-a-supported-provider-in-preferences = { core-ai-settings } でサポートされているプロバイダを選択します。
+core-ai-set-the-api-endpoint-url-in = API エンドポイント URL を { core-ai-settings } に設定します。
+core-ai-enter-a-complete-http-or-https = { core-ai-settings } に完全な http://または https://エンドポイントを入力してください。
+core-ai-use-an-http-or-https-endpoint = ログイン情報や#fragmentなしでHTTPまたはHTTPSエンドポイントを使用してください。APIキーは別途保存してください。
+core-ai-set-a-default-model-in-preferences = { core-ai-settings } にデフォルトモデルを設定します。またはこの機能のモデルオーバーライドを設定できます。
+core-ai-expected-a-json-object = JSON オブジェクトが期待されました
+core-ai-missing-field = フィールド '{ $name }' が欠落しています
+core-ai-unexpected-field = 予期しないフィールド '{ $name }'
+core-ai-expected-an-array = 配列を期待していました
+core-ai-expected-text = 期待されるテキスト
+core-ai-expected-true-or-false = 期待値 true または false
+core-ai-returned-an-invalid-json-answer-try = { $name } は無効な JSON 応答を返しました。{ core-ai-settings } で別のモデルまたは応答モードを試してください。
+core-ai-returned-an-incomplete-answer-try-another = { $name } は不完全な応答 ({ $error }) を返しました。別のモデルを試してください。
+core-ai-ai-features-are-turned-off-preferences = AI機能はオフになっています({ core-ai-settings })。
+core-ai-add-your-api-key-in-preferences = { $name } APIキーを{ core-ai-settings }に追加
+core-ai-the-model-declined-this-request = モデルはこの要求を拒否した。
+core-ai-the-answer-was-cut-off-try = 答えが切り離されました。少し変更してください。
+core-ai-request-failed = 要求に失敗しました
+core-ai-redirected-the-request-update-the-endpoint = { $name }が要求をリダイレクトしました。 { core-ai-settings }でエンドポイントを更新してください。
+core-ai-the-ai-response-exceeded-its-10 = AIの応答が10 MBの制限を超えました。
+core-ai-returned-an-invalid-api-response = { $name } は無効な API 応答を返しました。
+core-ai-rejected-the-size-of-the-request = { $name }は要求のサイズを拒否しました。
+core-ai-rejected-access-check-the-api-key = { $name } アクセス拒否。{ core-ai-settings } で API キーとエンドポイントを確認してください。
+core-ai-is-busy-or-its-rate-limit = { $name } は忙しいか、速度制限に達しました。すぐにやり直してください。
+core-ai-provider-error = { $provider } エラー { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = { core-ai-settings }の応答モードを選択
+core-ai-the-answer-was-cut-off-try-2 = 返信が切り離されました。変更を少なくしてみるか、サーバの出力制限を増やしてみてください。
+core-ai-the-server-could-not-produce-a = サーバはサポートされている応答を生成できませんでした。 { core-ai-settings } で応答モードを選択してください。
+core-ai-the-server-answered-but-did-not = サーバーは応答しましたが、接続テストに失敗しました。
+core-ai-connected-to-the-selected-model-answered = { $name }に接続しました - 選択したモデルが応答しました
+core-ai-there-are-no-changes-to-describe = 説明する変更はありません。
+core-ai-provider-default = プロバイダのデフォルト
+
+core-ai-provider-model-instructions-first-request =
+    プロバイダ· { $name }
+    モデル · { $model }
+
+    説明
+    { $instructions }
+
+    初回リクエスト
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI は空のコミット要約を返しました。もう一度試してください。もしくは、{ core-ai-settings } で別のモデルを選択してください。
+core-ai-there-are-no-changes-to-stash = スタッシュに変更はありません。
+core-ai-there-are-no-changes-to-tracked = 追跡ファイルには説明する変更はありません。
+core-ai-has-no-changes-compared-with = { $branch } は { $base } と比較して変更がありません。
+core-ai-there-are-no-changes-to-compose = コミットに作成する変更はありません。
+core-ai-there-are-no-tree-changes-to = コミットに再構成するツリーの変更はありません。
+core-ai-has-no-changes-compared-with-2 = { $source } は { $target } と比較して変更がありません。
+core-ai-was-not-found-install-it-or = { $name } が見つかりません。インストールするか、{ core-ai-settings } で実行ファイルを選択してください。
+core-ai-run-codex-login-in-a-terminal = ターミナルで`codex login'を実行し、ChatGPTを選択し、{ core-ai-settings }で再試行します。
+core-ai-run-claude-auth-login-in-a = 同じ Claude Code フォルダを使ってターミナルで 'claude auth login' を実行し、Claude アカウントでログインし、{ core-ai-settings }で再試してください。
+core-ai-sign-in-with-github-in-preferences = { core-ai-settings }で GitHub にログインするか、同じ Copilot CLI フォルダで `copilot login' を実行し、再度試してください。
+core-ai-choose-an-absolute-config-folder-in = { core-ai-settings } で絶対的な設定フォルダを選択します。
+core-ai-choose-an-absolute-executable-path-in = { core-ai-settings } に絶対的な実行ファイルパスを選択します。
+core-ai-node-js-is-needed-to-run = この npm インストールを実行するには Node.js が必要です。インストールするか、独立した CLI 実行ファイルを選択してください。
+core-ai-choose-the-exe-file-in-preferences = { core-ai-settings }で{ $name }の .exeファイルを選択
+core-ai-gitcraft-could-not-write-the-response = GitCraft は応答スキームを書き込めませんでした。
+core-ai-update-github-copilot-cli-to-use = GitHub Copilot CLI を GitCraft で使用するために更新します。
+core-ai-could-not-prepare-a-temporary-folder = Copilot ログインのための一時フォルダを作成できませんでした。
+core-ai-github-copilot-sign-in-did-not = GitHub Copilotのサインインが完了しませんでした。もう一度試すか、ターミナルで`copilot login`を実行してください。
+core-ai-could-not-prepare-a-temporary-folder-2 = 検出のための一時フォルダを準備できませんでした。
+core-ai-found-a-program-but-it-did = プログラムが見つかりましたが、{ $name } として識別されていません。実行ファイルを手動で選択してください。
+core-ai-could-not-prepare-a-temporary-folder-3 = モデルをリストするための一時ディレクトリを作成できませんでした。
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI はモデルリストを返しませんでした。
+core-ai-claude-code-did-not-return-a = Claude Code はモデルリストを返しませんでした。Claude Code を更新するか、手動でモデル ID を入力してください。
+core-ai-codex-did-not-return-a-model = Codex はモデルリストを返さなかった。
+core-ai-could-not-separate-local-codex-aliases = ローカル Codex エイリアスを ChatGPT モデルから分離できませんでした。 Codex CLI を更新するか、手動でモデル ID を入力してください。
+core-ai-the-codex-model-list-did-not = Codexモデルのリストが完了しませんでした。再度フェッチを試してください。
+core-ai-could-not-start = { $name } を起動できませんでした。
+core-ai-could-not-send-a-request-to = { $name }に要求を送信できませんでした。
+core-ai-did-not-answer-check-your-sign = { $name } は応答しませんでした。ログインと CLI バージョンを確認してください。
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot はテキストのみの要求中にツールを要求しました。
+core-ai-rejected-the-request-check-the-sign = { $name } が要求を拒否しました。ログイン、CLI バージョン、選択したモデルを確認してください。
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLIがセッションを開始できませんでした。
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLIがテキストのみのセッションを設定できませんでした。
+core-ai-github-copilot-did-not-return-a = GitHub Copilot は完全な構造化された応答を返しませんでした。小さな変更セットまたは別のモデルを試してください。
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft は AI 要求のための一時フォルダを作成できませんでした。
+core-ai-codex-returned-an-unreadable-response = Codexが読み取り不能な応答を返しました。
+core-ai-claude-did-not-return-a-complete = Claude は完全な構造化された返事を返しませんでした。小さな変更セットまたは別のモデルを試してください。
+core-ai-your-usage-limit-was-reached-try = { $name } の使用制限に達しました。 後でやり直してください。または { core-ai-settings } で別のプロバイダを選択してください。
+core-ai-update-to-use-it-with-gitcraft = GitCraft で使うには { $name } を更新し、{ core-ai-settings } で再試してください。
+core-ai-could-not-finish-the-request-check = { $name } は要求を完了できませんでした。{ core-ai-settings } のログインとモデルを確認してください。
+core-ai-gitcraft-could-not-start = GitCraftが{ $name }を開始できませんでした。
+core-ai-timed-out-try-again-or-send = { $name } 時間切れ。もう一度やってみるか、少ない変更を送信してください。
+core-ai-gitcraft-could-not-wait-for = GitCraftが{ $name }の待機ができませんでした。
+core-ai-could-not-send-the-ai-prompt = AI プロンプトを送信できませんでした。
+core-ai-the-ai-process-did-not-receive = ＡＩプロセスは完全なプロンプトを受け取らなかった。
+core-ai-could-not-read-the-ai-response = AI 応答を読み込めませんでした。
+core-ai-the-ai-process-returned-too-much = ＡＩプロセスは出力が多すぎた。
+core-ai-could-not-read-the-selected-changes = 選択した変更を AI コンテキストに読み込めませんでした。
+core-ai-the-ai-file-preview-expired-review = AI ファイルのプレビューが終了しました。送信する前にファイルを再確認してください。
+core-ai-invalid-ai-endpoint-url = 不正な AI エンドポイント URL。
+core-ai-could-not-locate-the-model-list = このエンドポイントのモデルリストを見つけることができませんでした。
+core-ai-save-your-api-key-first-then = { $name } APIキーを先に保存してから、モデルをフェッチしてください。
+core-ai-redirected-the-model-request-set-the = { $name } モデル要求をリダイレクトしました エンドポイントを最終アドレスに設定してください
+core-ai-rejected-access-to-the-model-list = { $name } モデルリストへのアクセスが拒否されました。保存された API キーを確認してください。
+core-ai-does-not-expose-a-model-list = { $name } はこのエンドポイントでモデルリストを公開しません。モデル ID を手動で入力することもできます。
+core-ai-returned-http-while-listing-models = { $name }はモデルをリストする間にHTTP { $code }を返しました。
+core-ai-returned-a-model-list-larger-than = { $name }は4MB以上のモデルリストを返しました。
+core-ai-did-not-return-a-readable-model = { $name }は読み取り可能なモデルリストを返さなかった。
+core-ai-did-not-return-a-model-list = { $name } はモデルリストを返しませんでした。モデル ID を手動で入力してください。
+core-ai-the-model-list-did-not-include = モデルリストに次のページが含まれていませんでした。
+core-ai-the-model-server-returned-the-same = モデルサーバーが同じページを2回返しました。
+core-ai-the-model-list-exceeded-the-page = モデルリストのページ数が制限を超えました。手動でモデル ID を入力してください。
+core-ai-could-not-read-codex-config = { $file } で Codex の設定を読み込めませんでした: { $error }
+core-ai-invalid-codex-config = { $file } のCodex設定は有効なTOMLではありませんでした。GitCraftは変更せずに残しました。: { $error }

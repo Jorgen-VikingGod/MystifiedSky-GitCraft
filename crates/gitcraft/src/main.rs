@@ -24,8 +24,8 @@ Options:
   --screenshot <file.png>   Start with default preferences, save the window as a PNG and exit
   --theme <name>            Use this theme for this run: system, dark, light, dark-hc, light-hc
   --shot-view <view>        With --screenshot: show diff, file, inline, split, history, blame or palette
-  --language <code>         Show the interface in this language for this run: en, es, fr,
-                            zh-Hans or zh-Hant, or pseudo to find text that isn't translated
+  --language <code>         Set the interface language for this run (codes listed below)
+                            Use pseudo to find text that isn't translated
   --new-window              Open the repository in a window of its own
   --help                    Show this help
 ";
@@ -51,7 +51,8 @@ fn parse_args() -> Result<StartOptions, String> {
                 o.language = Some(gitcraft_l10n::Language::from_code(&code).ok_or_else(|| format!("Unknown language {code}. Try --help."))?);
             }
             "--help" | "-h" => {
-                print!("{HELP}");
+                let codes = gitcraft_l10n::Language::OFFERED.iter().map(|language| language.code()).collect::<Vec<_>>();
+                println!("{HELP}\n{}", codes.join(", "));
                 std::process::exit(0);
             }
             other if other.starts_with("--") => return Err(format!("Unknown option {other}. Try --help.")),

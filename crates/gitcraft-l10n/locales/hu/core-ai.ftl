@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = A { $file } nem érvényes JSON, ezért a GitCraft egyedül hagyta.
+core-ai-claude-codes-settings-are-not-an = Claude Code beállításai nem objektumok.
+core-ai-claude-codes-hooks-are-not-an = Claude Code horogjai nem objektumok.
+core-ai-codex-already-runs-another-notify-program = A Codex már futtat egy másik értesítő programot, így a GitCraft a helyén hagyta.
+core-ai-untitled-session = (cím nélküli ülés)
+core-ai-your-compatible-ai-server = A kompatibilis AI szerver
+core-ai-settings = Beállítások > AI
+core-ai-choose-a-supported-provider-in-preferences = Válasszon egy támogatott szolgáltatót a { core-ai-settings }-ben.
+core-ai-set-the-api-endpoint-url-in = Állítsa be az API végpont URL-jét { core-ai-settings }-re.
+core-ai-enter-a-complete-http-or-https = A { core-ai-settings }-es számnál adjon meg egy teljes http:// vagy https:// végpontot.
+core-ai-use-an-http-or-https-endpoint = Használjon HTTP vagy HTTPS végpontot bejelentkezési adatok vagy #fragment nélkül, és mentse el az API-kulcsot külön.
+core-ai-set-a-default-model-in-preferences = Állítson be egy alapértelmezett modellt a { core-ai-settings }-ben, vagy egy modell felülbírálást ehhez a funkcióhoz.
+core-ai-expected-a-json-object = Várható JSON objektum
+core-ai-missing-field = Hiányzó mező '{ $name }'
+core-ai-unexpected-field = Váratlan mező '{ $name }'
+core-ai-expected-an-array = Tömb várható
+core-ai-expected-text = Várható szöveg
+core-ai-expected-true-or-false = Várható igaz vagy hamis
+core-ai-returned-an-invalid-json-answer-try = { $name } érvénytelen JSON választ adott vissza. Próbáljon ki egy másik modellt vagy válaszmódot a { core-ai-settings }-ben.
+core-ai-returned-an-incomplete-answer-try-another = A { $name } hiányos választ adott ({ $error }). Próbáljon ki egy másik modellt.
+core-ai-ai-features-are-turned-off-preferences = Az AI funkciók ki vannak kapcsolva ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Adja hozzá a { $name } API kulcsát a { core-ai-settings }-ben.
+core-ai-the-model-declined-this-request = A modell visszautasította ezt a kérést.
+core-ai-the-answer-was-cut-off-try = A választ levágták. Próbálkozzon kevesebb változtatással.
+core-ai-request-failed = A kérés sikertelen.
+core-ai-redirected-the-request-update-the-endpoint = { $name } átirányította a kérelmet. Frissítse a végpontot a { core-ai-settings }-ben.
+core-ai-the-ai-response-exceeded-its-10 = A MI válasza meghaladta a 10 MB-os költségvetést.
+core-ai-returned-an-invalid-api-response = { $name } érvénytelen API-választ adott vissza.
+core-ai-rejected-the-size-of-the-request = { $name } elutasította a kérés méretét.
+core-ai-rejected-access-check-the-api-key = { $name } A hozzáférés megtagadva. Ellenőrizze az API-kulcsot és a végpontot a { core-ai-settings }-es számban.
+core-ai-is-busy-or-its-rate-limit = A { $name }-es foglalt, vagy elérte a sebességkorlátot. Próbálkozzon hamarosan újra.
+core-ai-provider-error = { $provider } hiba { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Válasszon válaszmódot a { core-ai-settings }-ben.
+core-ai-the-answer-was-cut-off-try-2 = A válasz le lett vágva. Próbálkozzon kevesebb módosítással, vagy növelje a szerver kimeneti korlátját.
+core-ai-the-server-could-not-produce-a = A kiszolgáló nem tudott támogatott választ adni. Válasszon válaszmódot a { core-ai-settings }-es számnál.
+core-ai-the-server-answered-but-did-not = A szerver válaszolt, de nem przejette át a kapcsolatellenőrzést.
+core-ai-connected-to-the-selected-model-answered = Csatlakozás a { $name }-hez — a kiválasztott modell sikeresen válaszolt
+core-ai-there-are-no-changes-to-describe = Nincsenek leírandó változások.
+core-ai-provider-default = Szolgáltató alapértelmezett beállításai
+
+core-ai-provider-model-instructions-first-request =
+    Szolgáltató· { $name }
+    Modell · { $model }
+
+    Útmutatók
+    { $instructions }
+
+    Első kérelem
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = Az AI üres commit összefoglalót adott vissza. Próbálja újra vagy válasszon más modellt { core-ai-settings }-ből.
+core-ai-there-are-no-changes-to-stash = Nincsenek stashbe helyezhető módosítások.
+core-ai-there-are-no-changes-to-tracked = Nincsenek magyarázatra szoruló változások a nyomon követett fájlokban.
+core-ai-has-no-changes-compared-with = A { $branch } nincs változása a { $base }-hez képest.
+core-ai-there-are-no-changes-to-compose = Nincsenek változások, amelyeket véglegesítésekbe kellene összeállítani.
+core-ai-there-are-no-tree-changes-to = Nincs fájltár változása a commit-ekbe átalakításra.
+core-ai-has-no-changes-compared-with-2 = A { $source } nincs változása a { $target }-hez képest.
+core-ai-was-not-found-install-it-or = { $name } nem található. Telepítse vagy válassza ki a végrehajtható fájlt a { core-ai-settings }-ben.
+core-ai-run-codex-login-in-a-terminal = Futtassa a `codex login` parancsot egy terminálon, és válassza a ChatGPT-t, majd próbálkozzon újra a { core-ai-settings }-ben.
+core-ai-run-claude-auth-login-in-a = Futtasd a `claude auth login` parancsot egy terminálon ugyanazzal a Claude Code mappával, jelentkezz be a Claude fiókoddal, majd próbáld újra a { core-ai-settings }-ben.
+core-ai-sign-in-with-github-in-preferences = Jelentkezzen be a GitHub-ba a { core-ai-settings }-ben, vagy futtassa a `copilot login` parancsot ugyanazzal a Copilot CLI mappával, majd próbálkozzon újra.
+core-ai-choose-an-absolute-config-folder-in = Válasszon egy abszolút konfigurációs mappát a { core-ai-settings }-ben.
+core-ai-choose-an-absolute-executable-path-in = Válasszon egy abszolút végrehajtható elérési utat a { core-ai-settings }-ben.
+core-ai-node-js-is-needed-to-run = Az npm telepítéshez Node.js szükséges, telepítsd vagy válaszd a standalone CLI futtatható fájlt.
+core-ai-choose-the-exe-file-in-preferences = Válassza ki a { $name }.exe fájlt a { core-ai-settings }-ben.
+core-ai-gitcraft-could-not-write-the-response = A GitCraft nem tudta írni a válaszsémát.
+core-ai-update-github-copilot-cli-to-use = Frissítse a GitHub Copilot CLI-t a GitCraft használatához.
+core-ai-could-not-prepare-a-temporary-folder = Nem sikerült ideiglenes mappát készíteni a Copilot bejelentkezéshez.
+core-ai-github-copilot-sign-in-did-not = A GitHub Copilot bejelentkezés nem fejeződött be. Próbálja újra, vagy futtassa `copilot login` egy terminalban.
+core-ai-could-not-prepare-a-temporary-folder-2 = Nem sikerült előkészíteni egy ideiglenes mappát a felderítéshez.
+core-ai-found-a-program-but-it-did = Talált egy programot, de nem azonosította magát { $name }-ként. Válassza ki a végrehajtható fájlt kézzel.
+core-ai-could-not-prepare-a-temporary-folder-3 = Nem sikerült ideiglenes mappát készíteni a modellek listázásához.
+core-ai-github-copilot-cli-did-not-return = A GitHub Copilot CLI nem adott vissza modelllistát.
+core-ai-claude-code-did-not-return-a = A Claude Code nem adott vissza modelllistát. Frissítse a Claude Code-ot, vagy adja meg kézzel a modellazonosítót.
+core-ai-codex-did-not-return-a-model = A Codex nem adott vissza modelllistát.
+core-ai-could-not-separate-local-codex-aliases = Nem sikerült elválasztani a helyi Codex aliasokat a ChatGPT modellektől. Frissítse a Codex CLI-t vagy adja meg a modellazonosítót manuálisan.
+core-ai-the-codex-model-list-did-not = A Codex modelllista nem fejeződött be. Próbálja meg újra betölteni.
+core-ai-could-not-start = Nem sikerült elindítani a { $name }.
+core-ai-could-not-send-a-request-to = Nem sikerült kérést küldeni a { $name }-es számra.
+core-ai-did-not-answer-check-your-sign = A { $name } nem válaszolt. Ellenőrizze a bejelentkezését és a CLI verzióját.
+core-ai-github-copilot-requested-a-tool-during = A GitHub Copilot egy eszközt kért egy csak szöveges kérés során.
+core-ai-rejected-the-request-check-the-sign = { $name } elutasította a kérelmet. Ellenőrizze a bejelentkezést, a CLI verziót és a kiválasztott modellt.
+core-ai-github-copilot-cli-did-not-start = A GitHub Copilot CLI nem indított munkamenetet.
+core-ai-github-copilot-cli-could-not-configure = A GitHub Copilot CLI nem tudott konfigurálni egy csak szöveges munkamenetet.
+core-ai-github-copilot-did-not-return-a = A GitHub Copilot nem adott vissza teljes, strukturált választ. Próbáljon ki egy kisebb változáskészletet vagy egy másik modellt.
+core-ai-gitcraft-could-not-create-a-temporary = A GitCraft nem tudott ideiglenes mappát létrehozni az AI kéréshez.
+core-ai-codex-returned-an-unreadable-response = A Codex nem olvasható válaszot adott vissza.
+core-ai-claude-did-not-return-a-complete = Claude nem adott vissza teljes, strukturált választ, próbálkozzon kisebb változtatásokkal vagy egy másik modellel.
+core-ai-your-usage-limit-was-reached-try = Elérte a { $name } használat korlátját. Próbálja újra később, vagy válasszon egy másik szolgáltatót a { core-ai-settings }-ben.
+core-ai-update-to-use-it-with-gitcraft = Frissítse a { $name }-et, hogy GitCraft-tal használja, majd próbálja újra a { core-ai-settings }-ben.
+core-ai-could-not-finish-the-request-check = A { $name } nem tudta befejezni a kérést. Ellenőrizze a bejelentkezést és a modellt a { core-ai-settings }-ben.
+core-ai-gitcraft-could-not-start = Nem sikerült elindítani a/az GitCraft programot: { $name }.
+core-ai-timed-out-try-again-or-send = { $name } Időtúllépés. Próbálkozzon újra, vagy küldjön be kisebb változtatáskészletet.
+core-ai-gitcraft-could-not-wait-for = A GitCraft nem várhatott { $name }-re.
+core-ai-could-not-send-the-ai-prompt = Nem sikerült elküldeni az AI promptot.
+core-ai-the-ai-process-did-not-receive = A mesterséges intelligencia folyamat nem kapta meg a teljes promptot.
+core-ai-could-not-read-the-ai-response = Nem sikerült beolvasni az AI választ.
+core-ai-the-ai-process-returned-too-much = Az AI folyamat túl sok kimenetet adott vissza.
+core-ai-could-not-read-the-selected-changes = Nem sikerült beolvasni a kijelölt AI környezet változásait.
+core-ai-the-ai-file-preview-expired-review = Az AI-fájl előnézete lejárt. Ellenőrizze újra a fájlokat, mielőtt elküldi őket.
+core-ai-invalid-ai-endpoint-url = Érvénytelen AI végpont URL.
+core-ai-could-not-locate-the-model-list = Nem található meg a modelllista ezen a végpontra.
+core-ai-save-your-api-key-first-then = Először mentse a(z) { $name } API-kulcsát, majd kérje le a modelleket.
+core-ai-redirected-the-model-request-set-the = { $name } átirányította a modell kérést. Állítsa be a végpontot a végső címre.
+core-ai-rejected-access-to-the-model-list = { $name } A modelllistához való hozzáférés megtagadva. Ellenőrizze a mentett API-kulcsot.
+core-ai-does-not-expose-a-model-list = A { $name }-es verzió nem teszi közzé a modelllistát ezen a végponton, de a modellazonosítót manuálisan is megadhatja.
+core-ai-returned-http-while-listing-models = { $name } visszatért HTTP { $code } közben felsorolva a modelleket.
+core-ai-returned-a-model-list-larger-than = A { $name } 4 MB-nál nagyobb modelllistát adott vissza.
+core-ai-did-not-return-a-readable-model = A { $name } nem adott vissza olvasható modelllistát.
+core-ai-did-not-return-a-model-list = A { $name } nem adott vissza modelllistát. A modellazonosítót kézzel is megadhatja.
+core-ai-the-model-list-did-not-include = A modelllista nem tartalmazta a következő oldalt.
+core-ai-the-model-server-returned-the-same = A modell szerver ugyanazt az oldalt adta vissza kétszer.
+core-ai-the-model-list-exceeded-the-page = A modelllista túllépte az oldalak számát. Kérjük, adja meg a modellazonosítót kézzel.
+core-ai-could-not-read-codex-config = Nem sikerült olvasni a Codex konfigurációt a { $file }-es számnál: { $error }
+core-ai-invalid-codex-config = A Codex konfiguráció a { $file }-es számnál nem érvényes TOML, ezért a GitCraft változatlanul hagyta: { $error }

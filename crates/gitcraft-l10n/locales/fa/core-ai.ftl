@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } یک JSON معتبر نیست، بنابراین GitCraft آن را تنها گذاشت.
+core-ai-claude-codes-settings-are-not-an = تنظیمات Claude Code یک شیء نیست.
+core-ai-claude-codes-hooks-are-not-an = هوک‌های Claude Code یک شیء نیست.
+core-ai-codex-already-runs-another-notify-program = Codex در حال اجرای یک برنامه اعلان دیگر است، بنابراین GitCraft آن را در جای خود باقی گذاشت.
+core-ai-untitled-session = ) نشست بی‌عنوان (
+core-ai-your-compatible-ai-server = سرور هوش مصنوعی سازگار شما
+core-ai-settings = ترجیحات > AI
+core-ai-choose-a-supported-provider-in-preferences = یک ارائه‌دهنده پشتیبانی شده را در { core-ai-settings } انتخاب کنید.
+core-ai-set-the-api-endpoint-url-in = آدرس نقطه پایانی API را در { core-ai-settings } تنظیم کنید.
+core-ai-enter-a-complete-http-or-https = یک نقطه پایانی http:// یا https:// کامل را در { core-ai-settings } وارد کنید.
+core-ai-use-an-http-or-https-endpoint = استفاده از یک نقطه پایانی HTTP یا HTTPS بدون جزئیات ورود یا #fragment. کلید API را جداگانه ذخیره کنید.
+core-ai-set-a-default-model-in-preferences = یک مدل پیش‌فرض در { core-ai-settings } تنظیم کنید، یا یک بازنویسی مدل برای این ویژگی.
+core-ai-expected-a-json-object = شیء JSON مورد انتظار
+core-ai-missing-field = فیلد '{ $name }' از دست رفته است
+core-ai-unexpected-field = فیلد '{ $name }' غیرمنتظره است
+core-ai-expected-an-array = آرایه مورد انتظار
+core-ai-expected-text = متن مورد انتظار
+core-ai-expected-true-or-false = انتظار درست یا نادرست
+core-ai-returned-an-invalid-json-answer-try = { $name } پاسخ JSON نامعتبری برگرداند. یک مدل یا حالت پاسخ دیگر را در { core-ai-settings } امتحان کنید.
+core-ai-returned-an-incomplete-answer-try-another = { $name } پاسخ ناقصی ({ $error }) برگرداند. یک مدل دیگر را امتحان کنید.
+core-ai-ai-features-are-turned-off-preferences = ویژگی‌های هوش مصنوعی خاموش هستند ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = { $name } API key را در { core-ai-settings } اضافه کنید.
+core-ai-the-model-declined-this-request = اما این مدل این درخواست را رد کرد.
+core-ai-the-answer-was-cut-off-try = پاسخ بریده شد. با تغییرات کمتر امتحان کنید.
+core-ai-request-failed = درخواست شکست خورد
+core-ai-redirected-the-request-update-the-endpoint = { $name } درخواست رو دوباره فرستاده نقطه انتهايي رو در { core-ai-settings } به روز کن
+core-ai-the-ai-response-exceeded-its-10 = پاسخ هوش مصنوعی از بودجه 10 مگابایتی خود فراتر رفت.
+core-ai-returned-an-invalid-api-response = { $name } پاسخ API نامعتبری را بازگرداند.
+core-ai-rejected-the-size-of-the-request = { $name } اندازه درخواست را رد کرد.
+core-ai-rejected-access-check-the-api-key = { $name } دسترسی رد شد. کلید API و نقطه پایانی در { core-ai-settings } را بررسی کنید.
+core-ai-is-busy-or-its-rate-limit = { $name } مشغول است یا محدودیت نرخ آن به پایان رسیده است. به زودی دوباره تلاش کنید.
+core-ai-provider-error = { $provider } خطا { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = يه حالت پاسخگويي رو در { core-ai-settings } انتخاب کنيد
+core-ai-the-answer-was-cut-off-try-2 = پاسخ قطع شد. سعی کنید با تغییرات کمتر یا افزایش حد خروجی کارسازتان.
+core-ai-the-server-could-not-produce-a = سرور نتوانست پاسخ پشتیبانی شده‌ای تولید کند. یک حالت پاسخ را در { core-ai-settings } انتخاب کنید.
+core-ai-the-server-answered-but-did-not = سرور پاسخ داد، اما آزمون اتصال ناموفق بود.
+core-ai-connected-to-the-selected-model-answered = متصل به { $name } — مدل انتخاب شده با موفقیت پاسخ داد
+core-ai-there-are-no-changes-to-describe = هيچ تغييري براي توصيف وجود نداره
+core-ai-provider-default = ارائه‌دهندۀ پیش‌فرض
+
+core-ai-provider-model-instructions-first-request =
+    ارائه‌دهنده· { $name }
+    مدل · { $model }
+
+    دستورالعمل‌ها
+    { $instructions }
+
+    اولین درخواست
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = خلاصه کامیت توسط هوش مصنوعی خالی برگردانده شد. دوباره تلاش کنید یا مدل دیگری را در { core-ai-settings } انتخاب کنید.
+core-ai-there-are-no-changes-to-stash = هیچ تغییری در stash وجود ندارد.
+core-ai-there-are-no-changes-to-tracked = هیچ تغییری در پرونده های ردیابی شده برای توضیح وجود ندارد.
+core-ai-has-no-changes-compared-with = { $branch } نسبت به { $base } تغییراتی ندارد.
+core-ai-there-are-no-changes-to-compose = هیچ تغییری برای ساختن commitها وجود ندارد.
+core-ai-there-are-no-tree-changes-to = هیچ تغییر در درخت برای ترکیب به کامیت‌ها وجود ندارد.
+core-ai-has-no-changes-compared-with-2 = { $source } نسبت به { $target } تغییراتی ندارد.
+core-ai-was-not-found-install-it-or = { $name } یافت نشد. آن را نصب کنید یا فایل اجرایی آن را در { core-ai-settings } انتخاب کنید.
+core-ai-run-codex-login-in-a-terminal = در ترمینال `codex login` را اجرا کرده و ChatGPT را انتخاب کنید، سپس در { core-ai-settings } دوباره تلاش کنید.
+core-ai-run-claude-auth-login-in-a = در ترمینال با استفاده از همان پوشه Claude Code، `claude auth login` را اجرا کنید، با حساب Claude خود وارد شوید، سپس در { core-ai-settings } دوباره تلاش کنید.
+core-ai-sign-in-with-github-in-preferences = با GitHub در { core-ai-settings } وارد شوید، یا `copilot login` را با همان پوشه CLI Copilot اجرا کنید، سپس دوباره سعی کنید.
+core-ai-choose-an-absolute-config-folder-in = یک پوشه پیکربندی مطلق را در { core-ai-settings } انتخاب کنید.
+core-ai-choose-an-absolute-executable-path-in = یک مسیر اجرایی مطلق را در { core-ai-settings } انتخاب کنید.
+core-ai-node-js-is-needed-to-run = Node.js برای اجرای این نصب npm مورد نیاز است. نصب آن یا انتخاب اجرایی CLI مستقل.
+core-ai-choose-the-exe-file-in-preferences = فایل { $name }.exe را در { core-ai-settings } انتخاب کنید.
+core-ai-gitcraft-could-not-write-the-response = GitCraft نتوانست طرحواره پاسخ را بنویسد.
+core-ai-update-github-copilot-cli-to-use = GitHub Copilot CLI را به روز کنید تا با GitCraft استفاده شود.
+core-ai-could-not-prepare-a-temporary-folder = نمی‌توان پوشۀ موقت را برای ورود Copilot آماده کرد.
+core-ai-github-copilot-sign-in-did-not = ورود GitHub Copilot تکمیل نشد. دوباره تلاش کنید یا `copilot login` را در ترمینال اجرا کنید.
+core-ai-could-not-prepare-a-temporary-folder-2 = نمی‌توان پوشۀ موقت را برای کشف آماده کرد.
+core-ai-found-a-program-but-it-did = برنامه‌ای پیدا شد، اما خود را به عنوان { $name } شناسایی نکرد. فایل اجرایی آن را به صورت دستی انتخاب کنید.
+core-ai-could-not-prepare-a-temporary-folder-3 = نمی‌توان پوشۀ موقت را برای فهرست کردن مدلها آماده کرد.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI یک لیست مدل را بازنگرداند.
+core-ai-claude-code-did-not-return-a = Claude Code فهرست مدلی را برنگرداند. Claude Code را به‌روزرسانی کنید یا شناسۀ مدل را به صورت دستی وارد کنید.
+core-ai-codex-did-not-return-a-model = Codex لیست مدل‌ها را برنگرداند.
+core-ai-could-not-separate-local-codex-aliases = نتوانست آلی‌آس‌های محلی Codex را از مدل‌های ChatGPT جدا کند. Codex CLI را به‌روزرسانی کنید یا شناسه مدل را به صورت دستی وارد کنید.
+core-ai-the-codex-model-list-did-not = فهرست مدل Codex تمام نشد. دوباره سعی کنید آن را بازیابی کنید.
+core-ai-could-not-start = نتوانست { $name } را شروع کند.
+core-ai-could-not-send-a-request-to = نتوانست درخواستی به { $name } ارسال کند.
+core-ai-did-not-answer-check-your-sign = { $name } پاسخ نداد. وضعیت ورود و نسخه CLI خود را بررسی کنید.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot در یک درخواست متنی ابزاری درخواست کرد.
+core-ai-rejected-the-request-check-the-sign = { $name } درخواست را رد کرد. وضعیت ورود، نسخه CLI و مدل انتخاب شده را بررسی کنید.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI یک جلسه را آغاز نکرد.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI نتوانست یک جلسه متنی را پیکربندی کند.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot پاسخ ساختاریافته کاملی برنگرداند. یک مجموعه تغییرات کوچک‌تر یا یک مدل متفاوت را امتحان کنید.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft نتوانست یک پوشه‌ی موقت برای درخواست AI ایجاد کند.
+core-ai-codex-returned-an-unreadable-response = Codex پاسخ غیرقابل خواندنی برگرداند.
+core-ai-claude-did-not-return-a-complete = Claude پاسخ ساختاری کاملی برنگرداند. مجموعه کوچکتری از تغییرات یا مدل دیگری را امتحان کنید.
+core-ai-your-usage-limit-was-reached-try = محدودیت استفاده از { $name } شما به پایان رسید. بعداً دوباره تلاش کنید یا یک ارائه‌دهنده متفاوت را در { core-ai-settings } انتخاب کنید.
+core-ai-update-to-use-it-with-gitcraft = { $name } را برای استفاده با GitCraft به‌روزرسانی کنید، سپس در { core-ai-settings } دوباره تلاش کنید.
+core-ai-could-not-finish-the-request-check = { $name } نتوانست درخواست را تکمیل کند. وارد کردن و مدل را در { core-ai-settings } بررسی کنید.
+core-ai-gitcraft-could-not-start = GitCraft نتوانست { $name } را آغاز کند.
+core-ai-timed-out-try-again-or-send = { $name } زمان‌بندی (timeout) شد. دوباره تلاش کنید یا مجموعه‌ای کوچک‌تر از تغییرات ارسال کنید.
+core-ai-gitcraft-could-not-wait-for = GitCraft نتوانست منتظر { $name } بماند.
+core-ai-could-not-send-the-ai-prompt = نتوانست پرامپت هوش مصنوعی ارسال شود.
+core-ai-the-ai-process-did-not-receive = فرآیند هوش مصنوعی پرامپت کامل را دریافت نکرد.
+core-ai-could-not-read-the-ai-response = نتوانست پاسخ هوش مصنوعی را بخواند.
+core-ai-the-ai-process-returned-too-much = فرآیند هوش مصنوعی خروجی بیش از حد زیادی برگرداند.
+core-ai-could-not-read-the-selected-changes = نتوانست تغییرات انتخاب شده را برای زمینه هوش مصنوعی بخواند.
+core-ai-the-ai-file-preview-expired-review = پیش‌نمایش پروندۀ AI به پایان رسید. پیش از فرستادن پرونده‌ها را دوباره بررسی کنید.
+core-ai-invalid-ai-endpoint-url = آدرس نقطه پایانی (endpoint) هوش مصنوعی نامعتبر است.
+core-ai-could-not-locate-the-model-list = نتوانست لیست مدل‌ها را برای این نقطه پایانی پیدا کند.
+core-ai-save-your-api-key-first-then = ابتدا کلید API { $name } خود را ذخیره کرده، سپس مدل‌ها را واکشی کنید.
+core-ai-redirected-the-model-request-set-the = { $name } درخواست مدل دوباره هدايت شد. نقطه انتهايي رو به آدرس نهایی تنظیم کن.
+core-ai-rejected-access-to-the-model-list = { $name } دسترسی به فهرست مدل رد شد. کلید ذخیره‌شده API را بررسی کنید.
+core-ai-does-not-expose-a-model-list = { $name } لیست مدل را در این نقطه پایانی نمایش نمی‌دهد. همچنان می‌توانید شناسه مدل را به صورت دستی وارد کنید.
+core-ai-returned-http-while-listing-models = { $name } هنگام فهرست کردن مدل‌ها کد HTTP { $code } را برگرداند.
+core-ai-returned-a-model-list-larger-than = { $name } لیستی از مدل‌ها بزرگتر از 4 مگابایت برگرداند.
+core-ai-did-not-return-a-readable-model = { $name } لیست مدل قابل خواندن برنگرداند.
+core-ai-did-not-return-a-model-list = { $name } لیست مدل را برنگرداند. می‌توانید شناسه مدل را به صورت دستی وارد کنید.
+core-ai-the-model-list-did-not-include = لیست مدل شامل صفحه بعدی نبود.
+core-ai-the-model-server-returned-the-same = سرور مدل همان صفحه را دو بار برگرداند.
+core-ai-the-model-list-exceeded-the-page = فهرست مدل از حد صفحۀ مجاز تجاوز کرد. شناسۀ مدل را به صورت دستی وارد کنید.
+core-ai-could-not-read-codex-config = نتوانست پیکربندی Codex را در { $file } بخواند: { $error }
+core-ai-invalid-codex-config = پیکربندی Codex در { $file } فرمت TOML معتبر نیست، بنابراین GitCraft آن را بدون تغییر باقی گذاشت: { $error }

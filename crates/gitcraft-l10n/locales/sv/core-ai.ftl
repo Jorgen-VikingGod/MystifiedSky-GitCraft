@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } är inte giltig JSON, så GitCraft lämnade den i fred.
+core-ai-claude-codes-settings-are-not-an = Claude Codes inställningar är inte ett objekt.
+core-ai-claude-codes-hooks-are-not-an = Claude Codes krokar är inte ett objekt.
+core-ai-codex-already-runs-another-notify-program = Codex kör redan ett annat notify-program, så GitCraft lämnade det på plats.
+core-ai-untitled-session = (onamngiven session)
+core-ai-your-compatible-ai-server = din kompatibla AI-server
+core-ai-settings = Inställningar > AI
+core-ai-choose-a-supported-provider-in-preferences = Välj en leverantör som stöds i { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = Ange API-slutpunktens URL till { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = Ange en komplett http://- eller https://-slutpunkt i { core-ai-settings }.
+core-ai-use-an-http-or-https-endpoint = Använd en HTTP- eller HTTPS-slutpunkt utan inloggningsuppgifter eller #fragment. Spara API-nyckeln separat.
+core-ai-set-a-default-model-in-preferences = Ange en standardmodell i { core-ai-settings } eller en modellåsidosättning för den här funktionen.
+core-ai-expected-a-json-object = Förväntat ett JSON-objekt
+core-ai-missing-field = Saknas fält '{ $name }'
+core-ai-unexpected-field = Oväntat fält '{ $name }'
+core-ai-expected-an-array = Förväntade en array
+core-ai-expected-text = Förväntad text
+core-ai-expected-true-or-false = Förväntat sant eller falskt
+core-ai-returned-an-invalid-json-answer-try = { $name } returnerade ett ogiltigt JSON-svar. Prova en annan modell eller ett annat svarsläge i { core-ai-settings }.
+core-ai-returned-an-incomplete-answer-try-another = { $name } returnerade ett ofullständigt svar ({ $error }). Prova en annan modell.
+core-ai-ai-features-are-turned-off-preferences = AI-funktioner är avstängda ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Lägg till din { $name } API-nyckel i { core-ai-settings }.
+core-ai-the-model-declined-this-request = Modellen avböjde denna begäran.
+core-ai-the-answer-was-cut-off-try = Svaret klipptes av. Försök med färre ändringar.
+core-ai-request-failed = Förfrågan misslyckades
+core-ai-redirected-the-request-update-the-endpoint = { $name } omdirigerade begäran. Uppdatera slutpunkten i { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = AI-svaret överskred sin budget på 10 MB.
+core-ai-returned-an-invalid-api-response = { $name } returnerade ett ogiltigt API-svar.
+core-ai-rejected-the-size-of-the-request = { $name } avvisade storleken på begäran.
+core-ai-rejected-access-check-the-api-key = { $name } åtkomst nekad. Kontrollera API-nyckeln och slutpunkten i { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = { $name } är upptagen eller dess hastighetsgräns har nåtts. Försök igen inom kort.
+core-ai-provider-error = { $provider } fel { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Välj ett svarläge i { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = Svaret avbröts. Försök med färre ändringar eller öka serverns utdatagräns.
+core-ai-the-server-could-not-produce-a = Servern kunde inte producera ett stödsvar. Välj ett svarsläge i { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = Servern svarade, men klarade inte anslutningstestet.
+core-ai-connected-to-the-selected-model-answered = Ansluten till { $name } – den valda modellen svarade
+core-ai-there-are-no-changes-to-describe = Det finns inga förändringar att beskriva.
+core-ai-provider-default = Leverantörs standard
+
+core-ai-provider-model-instructions-first-request =
+    Leverantör· { $name }
+    Modell · { $model }
+
+    Instruktioner
+    { $instructions }
+
+    Första förfrågan
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI returnerade en tom commit-sammanfattning. Försök igen eller välj en annan modell i { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = Det finns inga ändringar i stash.
+core-ai-there-are-no-changes-to-tracked = Det finns inga ändringar i spårade filer att förklara.
+core-ai-has-no-changes-compared-with = { $branch } har inga förändringar jämfört med { $base }.
+core-ai-there-are-no-changes-to-compose = Det finns inga ändringar att sammanställa till commits.
+core-ai-there-are-no-tree-changes-to = Det finns inga trädförändringar att omkomponera till commits.
+core-ai-has-no-changes-compared-with-2 = { $source } har inga förändringar jämfört med { $target }.
+core-ai-was-not-found-install-it-or = { $name } hittades inte. Installera den eller välj dess körbara fil i { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = Kör `codex login` i en terminal och välj ChatGPT, försök sedan igen i { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = Kör `claude auth login` i en terminal med samma Claude Code mapp, logga in med ditt Claude konto, försök sedan igen i { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = Logga in med GitHub i { core-ai-settings }, eller kör `copilot login` med samma Copilot CLI-mapp, försök sedan igen.
+core-ai-choose-an-absolute-config-folder-in = Välj en absolut konfigurationsmapp i { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = Välj en absolut körbar sökväg i { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Node.js behövs för att köra denna npm installation, installera det eller välj den fristående CLI körbara.
+core-ai-choose-the-exe-file-in-preferences = Välj { $name } .exe-filen i { core-ai-settings }.
+core-ai-gitcraft-could-not-write-the-response = GitCraft kunde inte skriva svarsschemat.
+core-ai-update-github-copilot-cli-to-use = Uppdatera GitHub Copilot CLI för att använda den med GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = Det gick inte att förbereda en tillfällig mapp för inloggning i Copilot.
+core-ai-github-copilot-sign-in-did-not = GitHub Copilot inloggning slutfördes inte. Försök igen eller kör `copilot login` i en terminal.
+core-ai-could-not-prepare-a-temporary-folder-2 = Det gick inte att förbereda en tillfällig mapp för identifiering.
+core-ai-found-a-program-but-it-did = Hittade ett program, men det identifierade sig inte som { $name }. Välj dess körbara fil manuellt.
+core-ai-could-not-prepare-a-temporary-folder-3 = Det gick inte att förbereda en tillfällig mapp för att lista modeller.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI returnerade inte en modelllista.
+core-ai-claude-code-did-not-return-a = Claude Code returnerade inte en modelllista. Uppdatera Claude Code eller ange ett modell-ID manuellt.
+core-ai-codex-did-not-return-a-model = Codex returnerade inte en modelllista.
+core-ai-could-not-separate-local-codex-aliases = Det gick inte att separera lokala Codex-alias från ChatGPT-modeller. Uppdatera Codex CLI eller ange ett modell-ID manuellt.
+core-ai-the-codex-model-list-did-not = Codex-modelllistan är inte färdig. Försök att hämta den igen.
+core-ai-could-not-start = Det gick inte att starta { $name }.
+core-ai-could-not-send-a-request-to = Det gick inte att skicka en begäran till { $name }.
+core-ai-did-not-answer-check-your-sign = { $name } svarade inte. Kontrollera din inloggning och CLI-version.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot begärde ett verktyg under en textbaserad förfrågan.
+core-ai-rejected-the-request-check-the-sign = { $name } begäran avvisades. Kontrollera inloggning, CLI-version och vald modell.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI startade inte en session.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI kunde inte konfigurera en session med endast text.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot returnerade inte ett fullständigt strukturerat svar. Prova en mindre uppsättning ändringar eller en annan modell.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft kunde inte skapa en tillfällig mapp för AI-begäran.
+core-ai-codex-returned-an-unreadable-response = Codex returnerade ett oläsligt svar.
+core-ai-claude-did-not-return-a-complete = Claude returnerade inte ett fullständigt strukturerat svar, prova en mindre uppsättning ändringar eller en annan modell.
+core-ai-your-usage-limit-was-reached-try = Din { $name }-användningsgräns har nåtts, försök igen senare eller välj en annan leverantör i { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = Uppdatera { $name } för att använda den med GitCraft, försök sedan igen i { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } kunde inte slutföra begäran. Kontrollera inloggning och modell i { core-ai-settings }.
+core-ai-gitcraft-could-not-start = Det gick inte att starta GitCraft { $name }.
+core-ai-timed-out-try-again-or-send = { $name } timeout. Försök igen eller skicka en mindre uppsättning ändringar.
+core-ai-gitcraft-could-not-wait-for = GitCraft kunde inte vänta på { $name }.
+core-ai-could-not-send-the-ai-prompt = Kunde inte skicka AI-prompten.
+core-ai-the-ai-process-did-not-receive = AI-processen fick inte den fullständiga prompten.
+core-ai-could-not-read-the-ai-response = Det gick inte att läsa AI-svaret.
+core-ai-the-ai-process-returned-too-much = AI-processen returnerade för mycket utdata.
+core-ai-could-not-read-the-selected-changes = Det gick inte att läsa de valda ändringarna för AI-kontext.
+core-ai-the-ai-file-preview-expired-review = Förhandsgranskningen av AI-filen har upphört. Granska filerna igen innan du skickar.
+core-ai-invalid-ai-endpoint-url = Ogiltig AI-slutpunkts-URL.
+core-ai-could-not-locate-the-model-list = Det gick inte att hitta modelllistan för den här slutpunkten.
+core-ai-save-your-api-key-first-then = Spara din { $name } API-nyckel först, sedan hämta modeller.
+core-ai-redirected-the-model-request-set-the = { $name } omdirigerade modellbegäran. Ställ in slutpunkten till den slutliga adressen.
+core-ai-rejected-access-to-the-model-list = { $name } nekad åtkomst till modelllistan. Kontrollera den sparade API-nyckeln.
+core-ai-does-not-expose-a-model-list = { $name } visar inte en modelllista vid den här slutpunkten, men du kan fortfarande ange ett modell-ID manuellt.
+core-ai-returned-http-while-listing-models = { $name } returnerade HTTP { $code } när du listar modeller.
+core-ai-returned-a-model-list-larger-than = { $name } returnerade en modelllista som var större än 4 MB.
+core-ai-did-not-return-a-readable-model = { $name } returnerade inte en läsbar modelllista.
+core-ai-did-not-return-a-model-list = { $name } returnerade inte en modelllista. Du kan ange ett modell-ID manuellt.
+core-ai-the-model-list-did-not-include = Modelllistan innehöll inte sin nästa sida.
+core-ai-the-model-server-returned-the-same = Modellservern returnerade samma sida två gånger.
+core-ai-the-model-list-exceeded-the-page = Modelllistan har överskridit sidgränsen. Ange ett modell-ID manuellt.
+core-ai-could-not-read-codex-config = Kunde inte läsa Codex-konfiguration vid { $file }: { $error }
+core-ai-invalid-codex-config = Codex konfiguration vid { $file } är inte giltig TOML, så GitCraft lämnade den oförändrad: { $error }

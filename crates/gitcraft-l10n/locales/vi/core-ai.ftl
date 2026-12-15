@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } không phải là JSON hợp lệ, vì vậy GitCraft đã bỏ qua nó.
+core-ai-claude-codes-settings-are-not-an = Cấu hình của Claude Code không phải là một đối tượng.
+core-ai-claude-codes-hooks-are-not-an = Móng của Claude Code không phải là vật.
+core-ai-codex-already-runs-another-notify-program = Codex đã chạy một chương trình thông báo khác, vì vậy GitCraft đã để nó ở chỗ.
+core-ai-untitled-session = (phiên không có tên)
+core-ai-your-compatible-ai-server = máy chủ AI tương thích của bạn
+core-ai-settings = Tùy chọn > AI
+core-ai-choose-a-supported-provider-in-preferences = Chọn một nhà cung cấp hỗ trợ trong { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = Đặt URL điểm kết thúc API là { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = Nhập điểm cuối http:// hoặc https:// đầy đủ trong { core-ai-settings }.
+core-ai-use-an-http-or-https-endpoint = Sử dụng điểm cuối HTTP hoặc HTTPS mà không có chi tiết đăng nhập hoặc #fragment. Lưu khóa API riêng biệt.
+core-ai-set-a-default-model-in-preferences = Đặt một mô hình mặc định trong { core-ai-settings }, hoặc một mô hình thay thế cho tính năng này.
+core-ai-expected-a-json-object = Đã mong đợi đối tượng JSON
+core-ai-missing-field = Thiếu ô '{ $name }'
+core-ai-unexpected-field = Trường { $name } không mong đợi
+core-ai-expected-an-array = Mong đợi một mảng
+core-ai-expected-text = Văn bản mong đợi
+core-ai-expected-true-or-false = Được mong đợi là đúng hoặc sai
+core-ai-returned-an-invalid-json-answer-try = { $name } trả về một câu trả lời JSON không hợp lệ. Hãy thử một mô hình hoặc chế độ đáp ứng khác trong { core-ai-settings }.
+core-ai-returned-an-incomplete-answer-try-another = { $name } trả về câu trả lời không hoàn chỉnh ({ $error }). Thử một mô hình khác.
+core-ai-ai-features-are-turned-off-preferences = Các tính năng AI được tắt ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Điền khóa API { $name } vào { core-ai-settings }.
+core-ai-the-model-declined-this-request = Người mẫu từ chối yêu cầu này.
+core-ai-the-answer-was-cut-off-try = Câu trả lời bị cắt. Cố gắng thay đổi ít hơn.
+core-ai-request-failed = yêu cầu thất bại
+core-ai-redirected-the-request-update-the-endpoint = { $name } đã chuyển hướng yêu cầu. Cập nhật điểm kết thúc ở { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = Phản ứng AI vượt quá ngân sách 10 MB của nó.
+core-ai-returned-an-invalid-api-response = { $name } trả về một đáp ứng API không hợp lệ.
+core-ai-rejected-the-size-of-the-request = { $name } từ chối kích thước yêu cầu.
+core-ai-rejected-access-check-the-api-key = { $name } truy cập bị từ chối. Kiểm tra khóa API và điểm kết thúc trong { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = { $name } đang bận hoặc giới hạn tốc độ của nó đã đạt đến. Vui lòng thử lại sau.
+core-ai-provider-error = { $provider } lỗi { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Chọn chế độ đáp ứng trong { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = Câu trả lời đã bị cắt. Hãy thử ít thay đổi hơn hoặc tăng giới hạn xuất của máy phục vụ.
+core-ai-the-server-could-not-produce-a = Máy phục vụ không thể tạo ra một đáp ứng được hỗ trợ. Hãy chọn chế độ đáp ứng trong { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = Máy chủ đã phản hồi, nhưng không vượt qua được kiểm tra kết nối.
+core-ai-connected-to-the-selected-model-answered = Đã kết nối với { $name } — mẫu đã chọn đã trả lời thành công
+core-ai-there-are-no-changes-to-describe = Không có thay đổi nào để mô tả.
+core-ai-provider-default = Mặc định của nhà cung cấp
+
+core-ai-provider-model-instructions-first-request =
+    Nhà cung cấp· { $name }
+    Mô hình · { $model }
+
+    Hướng dẫn
+    { $instructions }
+
+    Yêu cầu đầu tiên
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI trả về tóm tắt commit trống. Thử lại hoặc chọn mô hình khác trong { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = Không có thay đổi nào trong stash.
+core-ai-there-are-no-changes-to-tracked = Không có thay đổi nào trong tập tin theo dõi để giải thích.
+core-ai-has-no-changes-compared-with = { $branch } không có thay đổi so với { $base }.
+core-ai-there-are-no-changes-to-compose = Không có thay đổi để tạo commit.
+core-ai-there-are-no-tree-changes-to = Không có thay đổi cây để tái cấu trúc thành commit.
+core-ai-has-no-changes-compared-with-2 = { $source } không có thay đổi so với { $target }.
+core-ai-was-not-found-install-it-or = Không tìm thấy { $name }. Cài đặt nó hoặc chọn tập tin thực thi của nó trong { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = Chạy `codex login` trong một đầu cuối và chọn ChatGPT, sau đó thử lại trong { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = Chạy `claude auth login` trong một đầu cuối sử dụng cùng thư mục Claude Code, đăng nhập với tài khoản Claude của bạn, sau đó thử lại trong { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = Đăng nhập với GitHub trong { core-ai-settings }, hoặc chạy `copilot login` với cùng thư mục CLI Copilot, rồi thử lại.
+core-ai-choose-an-absolute-config-folder-in = Chọn thư mục cấu hình tuyệt đối trong { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = Chọn một đường dẫn thực thi tuyệt đối trong { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Cần Node. js để chạy cài đặt npm này. Cài đặt nó hoặc chọn tập tin thực thi CLI độc lập.
+core-ai-choose-the-exe-file-in-preferences = Chọn tập tin { $name }.exe trong { core-ai-settings }.
+core-ai-gitcraft-could-not-write-the-response = GitCraft không thể viết mô hình đáp ứng.
+core-ai-update-github-copilot-cli-to-use = Cập nhật GitHub Copilot CLI để sử dụng nó với GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = Không thể chuẩn bị thư mục tạm thời cho đăng nhập Copilot.
+core-ai-github-copilot-sign-in-did-not = Đăng nhập Copilot GitHub chưa hoàn tất. Hãy thử lại hoặc chạy `copilot login` trong một đầu cuối.
+core-ai-could-not-prepare-a-temporary-folder-2 = Không thể chuẩn bị thư mục tạm thời để tìm kiếm.
+core-ai-found-a-program-but-it-did = Tìm thấy một chương trình, nhưng nó không tự nhận dạng là { $name }. Hãy chọn file thực thi bằng tay.
+core-ai-could-not-prepare-a-temporary-folder-3 = Không thể chuẩn bị thư mục tạm thời để liệt kê các mẫu.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI không trả về danh sách mô hình.
+core-ai-claude-code-did-not-return-a = Claude Code không trả về danh sách mô hình. Cập nhật Claude Code hoặc nhập mã số mô hình thủ công.
+core-ai-codex-did-not-return-a-model = Codex không trả về danh sách mẫu.
+core-ai-could-not-separate-local-codex-aliases = Không thể tách biệt tên giả Codex cục bộ với các mô hình ChatGPT. Cập nhật Codex CLI hoặc nhập mã ID mô hình bằng tay.
+core-ai-the-codex-model-list-did-not = Danh sách mô hình Codex chưa hoàn tất. Thử tải về lại.
+core-ai-could-not-start = Không thể khởi động { $name }.
+core-ai-could-not-send-a-request-to = Không thể gửi yêu cầu đến { $name }.
+core-ai-did-not-answer-check-your-sign = { $name } không trả lời. Kiểm tra đăng nhập và phiên bản CLI của bạn.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot yêu cầu một công cụ trong một yêu cầu chỉ văn bản.
+core-ai-rejected-the-request-check-the-sign = { $name } đã từ chối yêu cầu. Kiểm tra đăng nhập, phiên bản CLI và mô hình đã chọn.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI không khởi động phiên chạy.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI không thể cấu hình phiên làm việc chỉ văn bản.
+core-ai-github-copilot-did-not-return-a = Copilot của GitHub không trả về câu trả lời có cấu trúc đầy đủ. Thử một tập hợp thay đổi nhỏ hơn hoặc một mô hình khác.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft không thể tạo thư mục tạm thời cho yêu cầu AI.
+core-ai-codex-returned-an-unreadable-response = Codex trả lại một câu trả lời không đọc được.
+core-ai-claude-did-not-return-a-complete = Claude không trả về câu trả lời có cấu trúc đầy đủ. Hãy thử một tập hợp thay đổi nhỏ hơn hoặc một mô hình khác.
+core-ai-your-usage-limit-was-reached-try = Giới hạn sử dụng { $name } của bạn đã đến. Hãy thử lại sau hoặc chọn một nhà cung cấp khác trong { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = Cập nhật { $name } để sử dụng nó với GitCraft, sau đó thử lại trong { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } không thể hoàn thành yêu cầu. Kiểm tra đăng nhập và mô hình trong { core-ai-settings }.
+core-ai-gitcraft-could-not-start = GitCraft không thể khởi động { $name }.
+core-ai-timed-out-try-again-or-send = { $name } quá giờ. Hãy thử lại hoặc gửi một tập hợp thay đổi nhỏ hơn.
+core-ai-gitcraft-could-not-wait-for = GitCraft không thể chờ { $name }.
+core-ai-could-not-send-the-ai-prompt = Không thể gửi yêu cầu AI.
+core-ai-the-ai-process-did-not-receive = Quá trình AI không nhận được lời nhắc đầy đủ.
+core-ai-could-not-read-the-ai-response = Không thể đọc phản hồi AI.
+core-ai-the-ai-process-returned-too-much = Quá trình AI đã trả lại quá nhiều kết quả.
+core-ai-could-not-read-the-selected-changes = Không thể đọc các thay đổi đã chọn cho bối cảnh AI.
+core-ai-the-ai-file-preview-expired-review = Xem thử tập tin AI đã hết hạn. Hãy xem lại các tập tin trước khi gửi.
+core-ai-invalid-ai-endpoint-url = URL điểm kết thúc AI không hợp lệ.
+core-ai-could-not-locate-the-model-list = Không thể tìm thấy danh sách mẫu cho điểm cuối này.
+core-ai-save-your-api-key-first-then = Lưu khóa API { $name } của bạn trước, sau đó tải về các mô hình.
+core-ai-redirected-the-model-request-set-the = { $name } đã chuyển hướng yêu cầu mô hình. Đặt điểm kết thúc là địa chỉ cuối cùng.
+core-ai-rejected-access-to-the-model-list = { $name } đã từ chối truy cập danh sách mẫu. Kiểm tra chìa khóa API đã lưu.
+core-ai-does-not-expose-a-model-list = { $name } không cho ra danh sách mô hình ở điểm kết thúc này. Bạn vẫn có thể nhập mã số mô hình bằng tay.
+core-ai-returned-http-while-listing-models = { $name } trả về HTTP { $code } khi liệt kê các mẫu.
+core-ai-returned-a-model-list-larger-than = { $name } trả về một danh sách mẫu lớn hơn 4 MB.
+core-ai-did-not-return-a-readable-model = { $name } không trả về một danh sách các mẫu có thể đọc được.
+core-ai-did-not-return-a-model-list = { $name } không trả về danh sách mẫu. Bạn có thể nhập mã số mẫu bằng tay.
+core-ai-the-model-list-did-not-include = Danh sách mẫu không bao gồm trang tiếp theo của nó.
+core-ai-the-model-server-returned-the-same = Máy chủ mô hình trả lại cùng một trang hai lần.
+core-ai-the-model-list-exceeded-the-page = Danh sách mẫu vượt quá giới hạn trang. Hãy nhập mã số mẫu thủ công.
+core-ai-could-not-read-codex-config = Không thể đọc cấu hình Codex tại { $file }: { $error }
+core-ai-invalid-codex-config = Cấu hình Codex tại { $file } không phải là TOML hợp lệ, vì vậy GitCraft đã để nó không thay đổi: { $error }

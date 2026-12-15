@@ -1,0 +1,1 @@
+Choose from 21 more interface languages in Preferences, including Brazilian Portuguese, Italian, Swedish, Japanese, Polish, Romanian, German, Vietnamese, Hungarian, Russian, Dutch, Greek, Indonesian, Arabic, Czech, Korean, Hindi, Persian, Turkish, Ukrainian and Thai. The walkthrough keeps the exact commit and stash titles used in the sample repository.

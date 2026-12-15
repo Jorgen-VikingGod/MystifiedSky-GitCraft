@@ -1,6 +1,6 @@
 //! Checks that keep the catalogs and the code in step. Each test lists every problem it finds.
 
-use super::{Language, catalog_files, format, language, set_language, text};
+use super::{Language, catalog_files, language, set_language, text};
 use fluent_syntax::ast;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -158,6 +158,10 @@ fn translations_have_english_messages_files_and_variables() {
             for reference in &message.references {
                 if !english.contains_key(reference) {
                     problems.push(format!("{directory}/{}: {id} refers to {reference}, which English doesn't define", message.file));
+                } else if !translated.contains_key(reference) {
+                    // Fluent resolves references within one bundle. Only a top-level
+                    // lookup can fall back to English.
+                    problems.push(format!("{directory}/{}: {id} needs a translation of {reference}", message.file));
                 }
             }
         }
@@ -377,23 +381,32 @@ fn test_code(code: &str, strings: &[std::ops::Range<usize>]) -> Vec<std::ops::Ra
 }
 
 #[test]
-fn every_english_message_formats_with_its_arguments() {
+fn every_catalog_formats_with_the_arguments_supplied_by_the_app() {
     let english = english();
     let mut problems = Vec::new();
-    for (id, message) in &english {
-        let id: &'static str = String::leak(id.clone());
-        if message.variables.all.is_empty() {
-            if text(id) == id {
-                problems.push(format!("{id}: no plain text"));
+    for &language in Language::OFFERED {
+        let catalog = super::catalog(language);
+        for (id, message) in &english {
+            let Some(pattern) = catalog.bundle.get_message(id).and_then(|message| message.value()) else {
+                continue; // Missing translations use the English bundle.
+            };
+            if message.variables.all.is_empty() {
+                if !catalog.plain.contains_key(id.as_str()) {
+                    problems.push(format!("{language:?}/{id}: no plain text"));
+                }
+                continue;
             }
-            continue;
-        }
-        for count in [0, 1, 2, 5, 21] {
-            let args: Vec<_> = message.variables.all.iter().map(|name| (&*String::leak(name.clone()), super::Arg(fluent_bundle::FluentValue::from(count)))).collect();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| format(id, args)));
-            if result.is_err() {
-                problems.push(format!("{id}: formatting failed with {count}"));
-                break;
+            for count in [0, 1, 2, 3, 5, 11, 21, 100] {
+                let mut args = fluent_bundle::FluentArgs::new();
+                for name in &message.variables.all {
+                    args.set(name.as_str(), count);
+                }
+                let mut errors = Vec::new();
+                let _ = catalog.bundle.format_pattern(pattern, Some(&args), &mut errors);
+                if !errors.is_empty() {
+                    problems.push(format!("{language:?}/{id} with {count}: {errors:?}"));
+                    break;
+                }
             }
         }
     }
@@ -433,12 +446,23 @@ fn a_missing_translation_shows_english_and_pseudo_marks_every_message() {
 fn language_codes_and_system_tags_pick_offered_languages() {
     for language in Language::OFFERED {
         assert_eq!(Language::from_code(language.code()), Some(*language));
+        assert_eq!(Language::for_tag(language.code()), Some(*language));
+        assert_eq!(Language::ALL[language.index()], *language);
+        assert!(!language.name().is_empty());
     }
     assert_eq!(Language::from_code("pseudo"), Some(Language::Pseudo));
     assert_eq!(Language::for_tag("pseudo"), None);
     assert_eq!(Language::for_tag("en-US"), Some(Language::English));
     assert_eq!(Language::for_tag("es_MX.UTF-8"), Some(Language::Spanish));
     for (tag, language) in [
+        ("pt_BR.UTF-8", Language::BrazilianPortuguese),
+        ("pt", Language::BrazilianPortuguese),
+        ("pt-PT", Language::BrazilianPortuguese),
+        ("ja_JP.UTF-8", Language::Japanese),
+        ("ko-KR", Language::Korean),
+        ("ar-EG", Language::Arabic),
+        ("fa_IR", Language::Persian),
+        ("in-ID", Language::Indonesian),
         ("zh", Language::SimplifiedChinese),
         ("zh-CN", Language::SimplifiedChinese),
         ("zh_SG.UTF-8", Language::SimplifiedChinese),
@@ -454,10 +478,95 @@ fn language_codes_and_system_tags_pick_offered_languages() {
     ] {
         assert_eq!(Language::for_tag(tag), Some(language), "{tag}");
     }
+    assert_eq!(Language::from_code("PT-br"), Some(Language::BrazilianPortuguese));
     assert_eq!(Language::from_code("ZH-hant"), Some(Language::TraditionalChinese));
     assert_eq!(Language::for_tag("fr-FR"), Some(Language::French));
     assert_eq!(Language::for_tag("fr_CA.UTF-8"), Some(Language::French));
     assert_eq!(Language::for_tag(""), None);
+}
+
+#[test]
+fn mixed_direction_messages_isolate_the_tab_title() {
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("title", "feature/123");
+    for language in [Language::Arabic, Language::Persian] {
+        let shown = super::format_in(super::catalog(language), "app-close-2", &args);
+        assert!(shown.contains("\u{2068}feature/123\u{2069}"), "{language:?}: {shown}");
+    }
+}
+
+#[test]
+fn translations_preserve_literal_names_and_tool_placeholders() {
+    // These identify real objects in the sample repo, filesystem paths and
+    // substitution tokens. Fluent cannot check them as it does variables.
+    for (language, files) in catalog_files() {
+        for (id, literal) in [
+            ("app-expand-stashes-and-select-draft-release", "Draft release note edits"),
+            ("app-select-document-the-release-checks-in", "Document the release checks"),
+            ("dialogs-ssh-host-key-changed-verify-the", "known_hosts"),
+            ("repo-ssh-found-a-different-key-than", "known_hosts"),
+            ("dialogs-choose-a-private-repository-that-you", "gitcraft-patches"),
+            ("commands-pattern-for-example-psd-or-assets", "*.psd"),
+            ("commands-pattern-for-example-psd-or-assets", "assets/**"),
+            ("core-ai-enter-a-complete-http-or-https", "http://"),
+            ("core-ai-enter-a-complete-http-or-https", "https://"),
+            ("prefs-used-when-a-remotes-address-starts", "~/.ssh/config"),
+            ("prefs-a-local-gpg-ssh-allowedsignersfile-config", "gpg.ssh.allowedSignersFile"),
+            ("prefs-delete-orig-files-after-merging", ".orig"),
+            ("repo-removed-orig-backup-files", ".orig"),
+            ("prefs-arguments-file-is-the-file-repo", "$FILE"),
+            ("prefs-arguments-file-is-the-file-repo", "$REPO_PATH"),
+            ("prefs-arguments-repo-path-is-the-repository", "$REPO_PATH"),
+            ("prefs-repo-path-is-the-repository-folder", "$REPO_PATH"),
+        ] {
+            let prefix = format!("{id} =");
+            for (_, source) in files.iter() {
+                let mut lines = source.lines();
+                if let Some(first) = lines.find(|line| line.starts_with(&prefix)) {
+                    let mut value = std::iter::once(first).chain(lines.take_while(|line| line.starts_with(' ')));
+                    assert!(
+                        value.any(|line| line.match_indices(literal).any(|(offset, _)| !line[..offset].ends_with('\\'))),
+                        "{language}: {id} must contain unescaped {literal}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn plural_forms_do_not_assume_one_means_exactly_one() {
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("count", 21);
+    for language in [Language::Russian, Language::Ukrainian] {
+        for id in [
+            "diff-show-hidden-unchanged-lines",
+            "diff-show-unchanged-lines-above",
+            "diff-show-unchanged-lines-below",
+            "panels-file-conflicts-were-found",
+            "ai-recompose-commits-text",
+        ] {
+            let label = super::format_in(super::catalog(language), id, &args);
+            assert!(label.contains("21"), "{language:?} {id}: {label}");
+        }
+    }
+}
+
+#[test]
+fn file_counts_use_the_selected_languages_plural_rules() {
+    for (language, count, expected) in [
+        (Language::BrazilianPortuguese, 1, "1 arquivo"),
+        (Language::BrazilianPortuguese, 2, "2 arquivos"),
+        (Language::Japanese, 2, "2 ファイル"),
+        (Language::Polish, 2, "2 pliki"),
+        (Language::Polish, 12, "12 plików"),
+        (Language::Russian, 21, "21 файл"),
+        (Language::Arabic, 2, "ملفان"),
+    ] {
+        let mut args = fluent_bundle::FluentArgs::new();
+        args.set("count", count);
+        assert_eq!(super::format_in(super::catalog(language), "graph-file-count", &args), expected);
+    }
 }
 
 #[test]

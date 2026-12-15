@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } geçerli JSON değildir, bu yüzden GitCraft onu yalnız bıraktı.
+core-ai-claude-codes-settings-are-not-an = Claude Code'un ayarları bir nesne değil.
+core-ai-claude-codes-hooks-are-not-an = Claude Code'un kancaları bir nesne değil.
+core-ai-codex-already-runs-another-notify-program = Codex zaten başka bir bildirim programı çalıştırıyor, bu yüzden GitCraft onu yerinde bıraktı.
+core-ai-untitled-session = (başlıklandırılmamış oturum)
+core-ai-your-compatible-ai-server = uyumlu AI sunucusu
+core-ai-settings = Tercihler > AI
+core-ai-choose-a-supported-provider-in-preferences = { core-ai-settings }'de desteklenen bir sağlayıcı seçin.
+core-ai-set-the-api-endpoint-url-in = { core-ai-settings } bölümünde API uç noktasının URL’sini ayarlayın.
+core-ai-enter-a-complete-http-or-https = { core-ai-settings } alanına tam bir http:// veya https:// uç noktası girin.
+core-ai-use-an-http-or-https-endpoint = Giriş detayları veya #fragment olmadan HTTP veya HTTPS son noktası kullanın. API anahtarı ayrı olarak kaydedin.
+core-ai-set-a-default-model-in-preferences = { core-ai-settings }'de bir Varsayılan Model veya bu özellik için bir model üstatlamasını ayarlayın.
+core-ai-expected-a-json-object = JSON nesnesi bekleniyor
+core-ai-missing-field = Eksik alan '{ $name }'
+core-ai-unexpected-field = Beklenmedik alan '{ $name }'
+core-ai-expected-an-array = Bir dizi bekleniyordu
+core-ai-expected-text = Beklenen metin
+core-ai-expected-true-or-false = Beklenen doğru ya da yanlış
+core-ai-returned-an-invalid-json-answer-try = { $name } geçersiz bir JSON cevabı verdi. { core-ai-settings }'de başka bir model veya cevap modunu deneyin.
+core-ai-returned-an-incomplete-answer-try-another = { $name } eksik bir cevap verdi ({ $error }). Başka bir model deneyin.
+core-ai-ai-features-are-turned-off-preferences = AI özellikleri kapatılmıştır ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = { $name } API anahtarınızı { core-ai-settings }'ye ekleyin.
+core-ai-the-model-declined-this-request = Model bu isteği reddetti.
+core-ai-the-answer-was-cut-off-try = Cevap kesildi. Daha az değişiklik ile deneyin.
+core-ai-request-failed = istek başarısız oldu
+core-ai-redirected-the-request-update-the-endpoint = { $name } isteği yönlendirdi. { core-ai-settings }'teki uç noktayı güncelleyin.
+core-ai-the-ai-response-exceeded-its-10 = AI cevabı 10 MB bütçesini aştı.
+core-ai-returned-an-invalid-api-response = { $name } geçersiz bir API cevabı geri gönderdi.
+core-ai-rejected-the-size-of-the-request = { $name }, talebin büyüklüğünü reddetti.
+core-ai-rejected-access-check-the-api-key = { $name } erişim reddedildi. API anahtarı ve { core-ai-settings }'deki son noktayı kontrol edin.
+core-ai-is-busy-or-its-rate-limit = { $name } meşgul veya hız limitine ulaşmıştır. Lütfen yakında tekrar deneyin.
+core-ai-provider-error = { $provider } hata { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = { core-ai-settings }'de bir cevap modu seçin.
+core-ai-the-answer-was-cut-off-try-2 = Cevap kesildi. Daha az değişiklik yaparak deneyin veya sunucunun çıkış limitini artırın.
+core-ai-the-server-could-not-produce-a = Sunucu desteklenen bir cevap üretemedi. Lütfen { core-ai-settings }'de bir cevap modu seçin.
+core-ai-the-server-answered-but-did-not = Sunucu yanıt verdi ancak bağlantı testi geçilemedi.
+core-ai-connected-to-the-selected-model-answered = { $name }'e bağlandı — seçilen model başarıyla yanıt verdi
+core-ai-there-are-no-changes-to-describe = Değişiklik yok.
+core-ai-provider-default = Sağlayıcı varsayımı
+
+core-ai-provider-model-instructions-first-request =
+    Sağlayıcı· { $name }
+    Model · { $model }
+
+    Talimatlar
+    { $instructions }
+
+    İlk istek
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = Yapay zeka boş bir commit özeti döndürdü. Tekrar deneyin veya { core-ai-settings } içinde farklı bir model seçin.
+core-ai-there-are-no-changes-to-stash = Sakla'da değişiklik yok.
+core-ai-there-are-no-changes-to-tracked = İzlenen dosyalarda açıklamak için değişiklik yok.
+core-ai-has-no-changes-compared-with = { $branch }'in { $base }'ye göre hiçbir değişikliği yoktur.
+core-ai-there-are-no-changes-to-compose = Commit'lere dönüştürülecek değişiklik yok.
+core-ai-there-are-no-tree-changes-to = Commit'lere dönüştürülecek ağaç değişikliği yok.
+core-ai-has-no-changes-compared-with-2 = { $source }'in { $target }'ye göre hiçbir değişikliği yoktur.
+core-ai-was-not-found-install-it-or = { $name } bulunamamıştır. Lütfen kurun veya { core-ai-settings }'de yürütülen dosyasını seçin.
+core-ai-run-codex-login-in-a-terminal = Bir terminalde `codex login`i çalıştırın ve ChatGPT'yi seçin, sonra { core-ai-settings }'de tekrar deneyin.
+core-ai-run-claude-auth-login-in-a = Claude Code dizinini kullanarak bir terminalde 'claude auth login'i çalıştırın, Claude hesabınızla giriş yapın, sonra { core-ai-settings }'de tekrar deneyin.
+core-ai-sign-in-with-github-in-preferences = GitHub ile { core-ai-settings }'de giriş yapın, ya da aynı Copilot CLI dizini ile `copilot login`u çalıştırın, sonra tekrar deneyin.
+core-ai-choose-an-absolute-config-folder-in = { core-ai-settings }'de mutlak bir yapılandırma dizini seçin.
+core-ai-choose-an-absolute-executable-path-in = { core-ai-settings }'de mutlak bir yürütülen yol seçin.
+core-ai-node-js-is-needed-to-run = Bu npm kurulumunu çalıştırmak için Node.js gereklidir. Kurulun veya bağımsız CLI yürütüleni seçiniz.
+core-ai-choose-the-exe-file-in-preferences = { core-ai-settings }'de { $name }.exe dosyasını seçin.
+core-ai-gitcraft-could-not-write-the-response = GitCraft cevap şemasını yazamadı.
+core-ai-update-github-copilot-cli-to-use = GitHub Copilot CLI'yi GitCraft ile kullanmak için güncelle.
+core-ai-could-not-prepare-a-temporary-folder = Copilot girişi için geçici bir klasör hazırlanamadı.
+core-ai-github-copilot-sign-in-did-not = GitHub Copilot girişi tamamlanmadı. Tekrar deneyin veya bir terminalde `copilot login` çalıştırın.
+core-ai-could-not-prepare-a-temporary-folder-2 = Geçici bir dizin keşif için hazırlanamadı.
+core-ai-found-a-program-but-it-did = Bir program bulundu, fakat kendisini { $name } olarak tanımlamadı. Onun yürütülen dosyasını elle seçin.
+core-ai-could-not-prepare-a-temporary-folder-3 = Modelleri listelemek için geçici bir dizin hazırlanamadı.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI bir model listesi geri vermedi.
+core-ai-claude-code-did-not-return-a = Claude Code bir model listesi vermedi. Claude Code' u güncelleyin veya el ile bir model ID' si girin.
+core-ai-codex-did-not-return-a-model = Codex bir model listesi vermedi.
+core-ai-could-not-separate-local-codex-aliases = Yerel Codex takma adlarını ChatGPT modellerinden ayırmak mümkün olmadı. Codex CLI'ı güncelleyin veya bir model kimliğini manuel olarak girin.
+core-ai-the-codex-model-list-did-not = Codex model listesi tamamlanmadı. Tekrar getirmeyi deneyin.
+core-ai-could-not-start = { $name } başlatılamadı.
+core-ai-could-not-send-a-request-to = { $name }'e bir istek gönderilemedi.
+core-ai-did-not-answer-check-your-sign = { $name } cevap vermedi. Giriş bilgilerinizi ve CLI sürümünü kontrol edin.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot sadece metin talepleri sırasında bir araç istedi.
+core-ai-rejected-the-request-check-the-sign = { $name } isteği reddetti. Giriş, CLI sürümü ve seçilen modeli kontrol edin.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI bir oturum başlatmadı.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI metin tabanlı bir oturum yapılandıramadı.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot eksiksiz bir yapısal cevap vermedi. Daha küçük bir değişiklik seti veya farklı bir model deneyin.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft AI isteği için geçici bir dizin oluşturamadı.
+core-ai-codex-returned-an-unreadable-response = Codex okunamaz bir yanıt döndürdü.
+core-ai-claude-did-not-return-a-complete = Claude tam bir yapısal cevap vermedi. Lütfen daha küçük bir değişiklik seti veya farklı bir model deneyin.
+core-ai-your-usage-limit-was-reached-try = { $name } kullanım limitinize ulaştınız. Daha sonra tekrar deneyin veya { core-ai-settings }'de farklı bir sağlayıcı seçin.
+core-ai-update-to-use-it-with-gitcraft = GitCraft ile kullanmak için { $name }'i güncelleyin, sonra { core-ai-settings }'de tekrar deneyin.
+core-ai-could-not-finish-the-request-check = { $name } isteği tamamlayamadı. { core-ai-settings } bölümünde oturumu ve modeli kontrol edin.
+core-ai-gitcraft-could-not-start = GitCraft { $name }'i başlatamadı.
+core-ai-timed-out-try-again-or-send = { $name } zaman aşımı. Tekrar deneyelim ya da daha küçük bir değişiklik seti gönderelim.
+core-ai-gitcraft-could-not-wait-for = GitCraft { $name }'i bekleyemedi.
+core-ai-could-not-send-the-ai-prompt = Yapay zeka istemi gönderilemedi.
+core-ai-the-ai-process-did-not-receive = AI süreci tam bir uyarı almadı.
+core-ai-could-not-read-the-ai-response = Yapay zeka yanıtı okunamadı.
+core-ai-the-ai-process-returned-too-much = AI süreci çok fazla çıktı verdi.
+core-ai-could-not-read-the-selected-changes = AI bağlamı için seçilen değişiklikler okunamamıştır.
+core-ai-the-ai-file-preview-expired-review = AI dosyasının önizlemesi süresi doldu. Göndermeden önce dosyaları tekrar inceleyin.
+core-ai-invalid-ai-endpoint-url = Geçersiz AI son nokta URL' si.
+core-ai-could-not-locate-the-model-list = Bu uç nokta için model listesi bulunamadı.
+core-ai-save-your-api-key-first-then = { $name } API anahtarınızı önce kaydedin, sonra modelleri getirin.
+core-ai-redirected-the-model-request-set-the = { $name } model isteğini yönlendirdi. Uç noktayı yönlendirmenin son adresine ayarlayın.
+core-ai-rejected-access-to-the-model-list = { $name } model listesine erişim reddedildi. Depolanmış API anahtarına bakınız.
+core-ai-does-not-expose-a-model-list = { $name } bu son noktada bir model listesi açığa çıkarmaz. Hala el ile bir model ID girebilirsiniz.
+core-ai-returned-http-while-listing-models = { $name }, model listeleme sırasında HTTP { $code }'yi geri gönderdi.
+core-ai-returned-a-model-list-larger-than = { $name } 4 MB'dan büyük bir model listesi geri döndü.
+core-ai-did-not-return-a-readable-model = { $name } okunabilir bir model listesi vermedi.
+core-ai-did-not-return-a-model-list = { $name } bir model listesi göndermedi. Bir model ID'sini elle girebilirsiniz.
+core-ai-the-model-list-did-not-include = Model listesi bir sonraki sayfasını içermiyordu.
+core-ai-the-model-server-returned-the-same = Model sunucusu aynı sayfayı iki kez geri gönderdi.
+core-ai-the-model-list-exceeded-the-page = Model listesi sayfa sınırını aştı. Lütfen el ile bir model ID' si girin.
+core-ai-could-not-read-codex-config = { $file } dosyasındaki Codex yapılandırması okunamadı: { $error }
+core-ai-invalid-codex-config = { $file } dosyasındaki Codex yapılandırması geçerli TOML değil, bu yüzden GitCraft değiştirmeden bıraktı: { $error }

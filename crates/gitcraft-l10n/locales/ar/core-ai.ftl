@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } ليس بتنسيق JSON صالح، لذا ترك GitCraftه كما هو.
+core-ai-claude-codes-settings-are-not-an = إعدادات Claude Code ليست كائنًا.
+core-ai-claude-codes-hooks-are-not-an = خطافات Claude Code ليست كائنًا.
+core-ai-codex-already-runs-another-notify-program = يقوم Codex بالفعل بتشغيل برنامج إشعار آخر، لذا ترك GitCraftه في مكانه.
+core-ai-untitled-session = (جلسة بدون عنوان)
+core-ai-your-compatible-ai-server = خادم الذكاء الاصطناعي المتوافق
+core-ai-settings = التفضيلات > AI
+core-ai-choose-a-supported-provider-in-preferences = اختار مقدم خدمة مدعوم في { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = حدد عنوان نقطة نهاية API في { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = يدرج نقطة نهاية كاملة http:// أو https:// في { core-ai-settings }.
+core-ai-use-an-http-or-https-endpoint = استخدم نقطة نهاية HTTP أو HTTPS بدون تفاصيل الدخول أو #fragment. حفظ مفتاح API بشكل منفصل.
+core-ai-set-a-default-model-in-preferences = حدد نموذجا تلقائيا في { core-ai-settings }، أو نموذجا لتجاوز هذه الخاصية.
+core-ai-expected-a-json-object = كان متوقعاً كائن JSON
+core-ai-missing-field = الحقل المفقود '{ $name }'
+core-ai-unexpected-field = حقل غير متوقع '{ $name }'
+core-ai-expected-an-array = كان متوقع مصفوفة
+core-ai-expected-text = النص المتوقع
+core-ai-expected-true-or-false = كان متوقع true أو false
+core-ai-returned-an-invalid-json-answer-try = { $name } أعاد رد JSON غير صحيح. حاول نموذج آخر أو طريقة استجابة في { core-ai-settings }.
+core-ai-returned-an-incomplete-answer-try-another = { $name } أعاد إجابة غير كاملة ({ $error }). جرّب نموذجاً آخر.
+core-ai-ai-features-are-turned-off-preferences = تم إيقاف ميزات الذكاء الاصطناعي ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = أضف مفتاحك { $name } API في { core-ai-settings }.
+core-ai-the-model-declined-this-request = ورفض النموذج هذا الطلب.
+core-ai-the-answer-was-cut-off-try = الإجابة قد قطعت حاول بتغييرات أقل
+core-ai-request-failed = فشل الطلب
+core-ai-redirected-the-request-update-the-endpoint = { $name } أعاد توجيه الطلب. تحديث نقطة النهاية في { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = وتجاوزت استجابة منظمة العفو الدولية ميزانيتها البالغة 10 ميغابايت.
+core-ai-returned-an-invalid-api-response = { $name } أعاد استجابة API غير صحيحة.
+core-ai-rejected-the-size-of-the-request = { $name } رفض حجم الطلب.
+core-ai-rejected-access-check-the-api-key = { $name } رفض الوصول، تحقق من مفتاح API ونقطة النهاية في { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = { $name } مشغول أو بلغ حد السرعة. حاول مرة أخرى قريباً.
+core-ai-provider-error = خطأ { $provider } { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = اختر وضع الاستجابة في { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = تم قطع الإجابة. حاول بتغييرات أقل أو زيادة حد الخادم الخاص بك.
+core-ai-the-server-could-not-produce-a = لم يتمكن الخادم من إنتاج استجابة مدعومة. اختار طريقة استجابة في { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = أجاب الخادم، لكنه لم يجتز اختبار الاتصال.
+core-ai-connected-to-the-selected-model-answered = متصل بـ { $name } — أجاب النموذج المختار بنجاح
+core-ai-there-are-no-changes-to-describe = لا توجد تغييرات تحتاج إلى وصف.
+core-ai-provider-default = تقصير مقدم الخدمة
+
+core-ai-provider-model-instructions-first-request =
+    المزود· { $name }
+    النموذج · { $model }
+
+    التعليمات
+    { $instructions }
+
+    الطلب الأول
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = أعاد الذكاء الاصطناعي ملخص إيداع فارغ. حاول مرة أخرى أو اختر نموذجًا مختلفًا في { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = لا توجد تغييرات في حفظ مؤقت.
+core-ai-there-are-no-changes-to-tracked = لا توجد تغييرات في الملفات المتتبعة تستدعي التوضيح.
+core-ai-has-no-changes-compared-with = { $branch } لا توجد تغييرات مقارنة بـ { $base }.
+core-ai-there-are-no-changes-to-compose = لا توجد تغييرات لتجميعها في إيداعات.
+core-ai-there-are-no-tree-changes-to = لا توجد تغييرات في الشجرة لتجميعها في إيداعات.
+core-ai-has-no-changes-compared-with-2 = { $source } لا توجد تغييرات مقارنة بـ { $target }.
+core-ai-was-not-found-install-it-or = لم يتم العثور على { $name }. قم بتثبيته أو اختار ملفه التنفيذي في { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = تشغيل `codex login` في محطة طرفية واختار ChatGPT، ثم حاول مرة أخرى في { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = تشغيل `claude auth login` في محطة طرفية باستخدام نفس مجلد Claude Code، وتسجيل الدخول مع حسابك Claude، ثم حاول مرة أخرى في { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = سجل الدخول باستخدام GitHub في { core-ai-settings }، أو قم بتشغيل `copilot login` بنفس مجلد سطر أوامر Copilot، ثم أعد المحاولة.
+core-ai-choose-an-absolute-config-folder-in = اختار مجلد تكوين مطلق في { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = اختر مسار تنفيذي مطلق في { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Node.js مطلوب لتشغيل هذا npm تركيب. تركيبه أو اختار القابل للتنفيذ CLI لوحده.
+core-ai-choose-the-exe-file-in-preferences = اختار ملف { $name } .exe في { core-ai-settings }.
+core-ai-gitcraft-could-not-write-the-response = لم يستطع GitCraft كتابة مخطط الاستجابة.
+core-ai-update-github-copilot-cli-to-use = تحديث GitHub Copilot CLI لاستخدامه مع GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = تعذر إعداد مجلد مؤقت لتسجيل الدخول إلى Copilot.
+core-ai-github-copilot-sign-in-did-not = لم يكتمل تسجيل الدخول إلى GitHub Copilot. حاول مجددًا أو شغّل `copilot login` في الطرفية.
+core-ai-could-not-prepare-a-temporary-folder-2 = تعذر إعداد مجلد مؤقت للاكتشاف.
+core-ai-found-a-program-but-it-did = وجدت برنامجاً، لكنه لم يحدد نفسه على أنه { $name } اختر ملفه التنفيذي يدوياً
+core-ai-could-not-prepare-a-temporary-folder-3 = لم يتسن إعداد مجلد مؤقت لقائمة النماذج.
+core-ai-github-copilot-cli-did-not-return = لم يُرجع سطر أوامر GitHub Copilot قائمة بالنماذج.
+core-ai-claude-code-did-not-return-a = لم يُرجع Claude Code قائمة بالنماذج. قم بتحديث Claude Code أو أدخل مُعرّف نموذج يدويًا.
+core-ai-codex-did-not-return-a-model = لم يُرجع Codex قائمة النماذج.
+core-ai-could-not-separate-local-codex-aliases = تعذر فصل أسماء مستعارات Codex المحلية عن نماذج ChatGPT. قم بتحديث Codex CLI أو أدخل مُعرّف نموذج يدويًا.
+core-ai-the-codex-model-list-did-not = لم تنتهِ قائمة نماذج Codex. حاول جلبها مرة أخرى.
+core-ai-could-not-start = لم يكن بالإمكان بدء { $name }.
+core-ai-could-not-send-a-request-to = لم يكن بالإمكان إرسال طلب إلى { $name }.
+core-ai-did-not-answer-check-your-sign = { $name } لم يُجب. تحقق من تسجيل الدخول وإصدار CLI.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot طلب أداة خلال طلب نصي فقط.
+core-ai-rejected-the-request-check-the-sign = { $name } رفض الطلب. تحقق من التسجيل، وإصدار CLI، والنموذج المختار.
+core-ai-github-copilot-cli-did-not-start = لم يبدأ مستخدم قائمة الأوامر Copilot في GitHub جلسة.
+core-ai-github-copilot-cli-could-not-configure = لم يتمكن مستخدم لغة الأوامر Copilot في GitHub من تكوين جلسة نصية فقط.
+core-ai-github-copilot-did-not-return-a = لم يُرجع GitHub Copilot إجابة مُهيكلة كاملة. حاول مجموعة أصغر من التغييرات أو نموذج مختلف.
+core-ai-gitcraft-could-not-create-a-temporary = لم يتمكن GitCraft من إنشاء مجلد مؤقت لطلب AI.
+core-ai-codex-returned-an-unreadable-response = أرجع Codex استجابة غير قابلة للقراءة.
+core-ai-claude-did-not-return-a-complete = لم يُرجع Claude إجابة مُهيكلة كاملة. حاول مجموعة أصغر من التغييرات أو نموذج مختلف.
+core-ai-your-usage-limit-was-reached-try = تم الوصول إلى حد استخدامك { $name }. حاول مرة أخرى لاحقاً أو اختر مقدم خدمة مختلف في { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = تحديث { $name } لاستخدامه مع GitCraft، ثم حاول مرة أخرى في { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } لم يستطع إكمال الطلب، تحقق من الدخول والنموذج في { core-ai-settings }.
+core-ai-gitcraft-could-not-start = لم يستطع GitCraft بدء { $name }.
+core-ai-timed-out-try-again-or-send = { $name } انتهى الوقت المحدد. حاول مرة أخرى أو أرسل مجموعة أصغر من التغييرات.
+core-ai-gitcraft-could-not-wait-for = GitCraft لم يستطع الانتظار ل { $name }.
+core-ai-could-not-send-the-ai-prompt = تعذر إرسال موجه الذكاء الاصطناعي.
+core-ai-the-ai-process-did-not-receive = لم يستلم مُعالجة الذكاء الاصطناعي الموجه الكامل.
+core-ai-could-not-read-the-ai-response = تعذر قراءة استجابة الذكاء الاصطناعي.
+core-ai-the-ai-process-returned-too-much = أرجع مُعالجة الذكاء الاصطناعي مخرجات أكثر من اللازم.
+core-ai-could-not-read-the-selected-changes = لم يكن بالإمكان قراءة التغييرات المختارة لسياق الذكاء الاصطناعي.
+core-ai-the-ai-file-preview-expired-review = انتهى أجل الملف AI. انظر الملفات مرة أخرى قبل إرسالها.
+core-ai-invalid-ai-endpoint-url = عنوان نهاية نقطة نهاية الذكاء الاصطناعي غير صالح.
+core-ai-could-not-locate-the-model-list = لم يتسن تحديد موقع قائمة النماذج لهذه النقطة النهائية.
+core-ai-save-your-api-key-first-then = احفظ مفتاح API الخاص بـ { $name } أولاً، ثم جلب النماذج.
+core-ai-redirected-the-model-request-set-the = { $name } أعاد توجيه الطلب النموذجي حدد نقطة النهاية إلى العنوان النهائي
+core-ai-rejected-access-to-the-model-list = { $name } رفض الوصول إلى قائمة النماذج. تحقق من مفتاح API المحفوظ.
+core-ai-does-not-expose-a-model-list = { $name } لا يعرض قائمة نماذج في هذه النقطة النهائية. لا يزال بإمكانك إدخال مُعرّف نموذج يدويًا.
+core-ai-returned-http-while-listing-models = { $name } أعاد HTTP { $code } بينما يقوم بإدراج النماذج.
+core-ai-returned-a-model-list-larger-than = { $name } أعاد قائمة نماذج أكبر من 4 ميغابايت.
+core-ai-did-not-return-a-readable-model = لم يُرجع { $name } قائمة نماذج قابلة للقراءة.
+core-ai-did-not-return-a-model-list = لم يُرجع { $name } قائمة نماذج. يمكنك إدخال مُعرّف نموذج يدويًا.
+core-ai-the-model-list-did-not-include = ولم تتضمن القائمة النموذجية الصفحة التالية.
+core-ai-the-model-server-returned-the-same = لقد أعاد الخادم النموذجي نفس الصفحة مرتين
+core-ai-the-model-list-exceeded-the-page = تجاوزت قائمة النماذج حد الصفحة. أدخل مُعرّف نموذج يدويًا.
+core-ai-could-not-read-codex-config = تعذر قراءة إعدادات Codex في { $file }: { $error }
+core-ai-invalid-codex-config = إعدادات Codex في { $file } ليست بصيغة TOML صالحة، لذا ترك GitCraftها دون تغيير: { $error }

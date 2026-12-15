@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } не є коректним JSON, тому GitCraft залишив його без змін.
+core-ai-claude-codes-settings-are-not-an = Параметри Claude Code не є об' єктом.
+core-ai-claude-codes-hooks-are-not-an = Хуки Claude Code не є об'єктом.
+core-ai-codex-already-runs-another-notify-program = Codex вже запускає іншу програму сповіщення, тому GitCraft залишив її на місці.
+core-ai-untitled-session = (сеанс без назви)
+core-ai-your-compatible-ai-server = ваш сумісний сервер штучного інтелекту
+core-ai-settings = Налаштування > AI
+core-ai-choose-a-supported-provider-in-preferences = Виберіть підтримуваний постачальник у { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = Встановити адресу URL кінцевої точки API у { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = У розділі «{ core-ai-settings }» введіть повну адресу кінцевої точки з http:// або https://.
+core-ai-use-an-http-or-https-endpoint = Використовувати кінцеву точку HTTP або HTTPS без даних реєстрації або # фрагмента. Зберегти ключ API окремо.
+core-ai-set-a-default-model-in-preferences = Встановити типову модель у { core-ai-settings } або перевизначення моделі для цієї можливості.
+core-ai-expected-a-json-object = Очікувався об' єкт JSON
+core-ai-missing-field = Відсутнє поле « { $name } »
+core-ai-unexpected-field = Неочікуване поле « { $name } »
+core-ai-expected-an-array = Очікувався масив
+core-ai-expected-text = Очікувався текст
+core-ai-expected-true-or-false = Очікується true або false
+core-ai-returned-an-invalid-json-answer-try = { $name } повернув некоректну відповідь JSON. Спробуйте іншу модель або режим відповіді у { core-ai-settings }.
+core-ai-returned-an-incomplete-answer-try-another = { $name } повернув неповний результат ({ $error }). Спробуйте іншу модель.
+core-ai-ai-features-are-turned-off-preferences = Функції ШІ вимкнені ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Додати ваш { $name } API ключ у { core-ai-settings }.
+core-ai-the-model-declined-this-request = Модель відхилила цей запит.
+core-ai-the-answer-was-cut-off-try = Відповідь було обрізано. Спробуйте з меншою кількістю змін.
+core-ai-request-failed = запит зазнав невдачі
+core-ai-redirected-the-request-update-the-endpoint = { $name } перенаправив запит. Оновити кінцеву точку у { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = Відповідь ШІ перевищила свій бюджет в 10 МБ.
+core-ai-returned-an-invalid-api-response = { $name } повернув некоректну відповідь API.
+core-ai-rejected-the-size-of-the-request = { $name } відхилено за розміром запиту.
+core-ai-rejected-access-check-the-api-key = { $name } Відмовлено у доступі. Перевірте ключ API і кінцеву точку у { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = { $name } зайнятий або його обмеження швидкості досягнуто. Спробуйте ще раз незабаром.
+core-ai-provider-error = Помилка { $provider } { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Виберіть режим відповіді в { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = Відповідь було відрізано. Спробуйте з меншою кількістю змін або збільште обмеження виводу вашого сервера.
+core-ai-the-server-could-not-produce-a = Сервер не зміг надати відповідь, яка підтримується. Виберіть режим відповіді у { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = Сервер відповів, але не пройшов перевірку з'єднання.
+core-ai-connected-to-the-selected-model-answered = З’ єднано з { $name } — вибрана модель успішно відповіла
+core-ai-there-are-no-changes-to-describe = Немає змін, які можна описати.
+core-ai-provider-default = Значення за замовчуванням провайдера
+
+core-ai-provider-model-instructions-first-request =
+    Провайдер· { $name }
+    Модель · { $model }
+
+    Інструкції
+    { $instructions }
+
+    Перший запит
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = ШІ повернув порожній опис коміту. Спробуйте ще раз або виберіть іншу модель у { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = У застарілому stash немає змін.
+core-ai-there-are-no-changes-to-tracked = Немає змін у файлах, за якими стежили, які слід пояснити.
+core-ai-has-no-changes-compared-with = { $branch } не має змін порівняно з { $base }.
+core-ai-there-are-no-changes-to-compose = Немає змін для створення комітів.
+core-ai-there-are-no-tree-changes-to = Немає змін у дереві, які можна було б перекомпонувати у зобов’ язання.
+core-ai-has-no-changes-compared-with-2 = { $source } не має змін порівняно з { $target }.
+core-ai-was-not-found-install-it-or = { $name } не знайдено. Будь ласка, встановіть його або виберіть його програму у { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = Запустіть « codex login » у терміналі і оберіть ChatGPT, потім спробуйте ще раз у { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = Запустіть « claude auth login » у терміналі за допомогою тієї ж теки Claude Code, увійдіть за допомогою облікового запису Claude, а потім спробуйте ще раз у { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = Ввійдіть за допомогою GitHub у { core-ai-settings } або запустіть « copilot login » з тією ж текою CLI Copilot, а потім спробуйте знову.
+core-ai-choose-an-absolute-config-folder-in = Виберіть абсолютну теку налаштувань у { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = Виберіть абсолютний шлях до файла програми у { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Для запуску цього встановленого npm потрібен Node. js. Встановіть його або оберіть окремий програмний файл CLI.
+core-ai-choose-the-exe-file-in-preferences = Виберіть файл { $name } .exe в { core-ai-settings }.
+core-ai-gitcraft-could-not-write-the-response = GitCraft не вдалося записати схему відповіді.
+core-ai-update-github-copilot-cli-to-use = Оновити інтерфейс командної рядки GitHub Copilot для використання з GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = Не вдалося підготувати тимчасову теку для входу до Copilot.
+core-ai-github-copilot-sign-in-did-not = Вхід у систему GitHub Copilot не завершено. Спробуйте ще раз або запустіть « copilot login » у терміналі.
+core-ai-could-not-prepare-a-temporary-folder-2 = Не вдалося підготувати тимчасову теку для виявлення.
+core-ai-found-a-program-but-it-did = Знайдено програму, але вона не визначила себе як { $name }. Виберіть її файл вручну.
+core-ai-could-not-prepare-a-temporary-folder-3 = Не вдалося підготувати тимчасову теку для показу списку моделей.
+core-ai-github-copilot-cli-did-not-return = CLI Copilot GitHub не повернув список моделей.
+core-ai-claude-code-did-not-return-a = Claude Code не повернув список моделей. Оновіть Claude Code або введіть ідентифікатор моделі вручну.
+core-ai-codex-did-not-return-a-model = Codex не повернув список моделей.
+core-ai-could-not-separate-local-codex-aliases = Не вдалося відокремити локальні псевдоніми Codex від моделей ChatGPT. Оновіть CLI Codex або введіть ідентифікатор моделі вручну.
+core-ai-the-codex-model-list-did-not = Список моделей Codex не завершився. Спробуйте завантажити його знову.
+core-ai-could-not-start = Не вдалося запустити { $name }.
+core-ai-could-not-send-a-request-to = Не вдалося надіслати запит на { $name }.
+core-ai-did-not-answer-check-your-sign = { $name } не відповів. Перевірте ваші дані входу та версію CLI.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot запросив інструмент під час текстового запиту.
+core-ai-rejected-the-request-check-the-sign = { $name } запит відхилено. Перевірте реєстрацію, версію CLI і вибрану модель.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI не запустив сесію.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI не зміг налаштувати текстову сесію.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot не повернув повної структурованої відповіді. Спробуйте з меншим набором змін або іншою моделлю.
+core-ai-gitcraft-could-not-create-a-temporary = Не вдалося створити тимчасову теку для запиту AI у GitCraft.
+core-ai-codex-returned-an-unreadable-response = Codex повернув нечитабельний відповідь.
+core-ai-claude-did-not-return-a-complete = Claude не повернув повної структурованої відповіді. Спробуйте з меншим набором змін або іншою моделлю.
+core-ai-your-usage-limit-was-reached-try = Ваше обмеження на використання { $name } було досягнуто. Спробуйте знову пізніше або оберіть іншого постачальника у { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = Оновіть { $name }, щоб використовувати його з GitCraft, а потім спробуйте знову в { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } не вдалося завершити запит. Перевірте реєстрацію та модель у { core-ai-settings }.
+core-ai-gitcraft-could-not-start = Не вдалося запустити GitCraft { $name }.
+core-ai-timed-out-try-again-or-send = { $name } Перевищено час очікування. Спробуйте ще раз або надішліть менший набір змін.
+core-ai-gitcraft-could-not-wait-for = GitCraft не зміг дочекатися { $name }.
+core-ai-could-not-send-the-ai-prompt = Не вдалося надіслати запит до AI.
+core-ai-the-ai-process-did-not-receive = Процес AI не отримав повного запиту.
+core-ai-could-not-read-the-ai-response = Не вдалося прочитати відповідь штучного інтелекту.
+core-ai-the-ai-process-returned-too-much = Процес AI повернув занадто багато виводу.
+core-ai-could-not-read-the-selected-changes = Не вдалося прочитати вибрані зміни для контексту AI.
+core-ai-the-ai-file-preview-expired-review = Термін дії перегляду файла AI закінчився. Перегляньте файли ще раз перед надсиланням.
+core-ai-invalid-ai-endpoint-url = Некоректна адреса URL кінцевої точки AI.
+core-ai-could-not-locate-the-model-list = Не вдалося знайти список моделей для цієї кінцевої точки.
+core-ai-save-your-api-key-first-then = Спочатку збережіть ваш ключ API { $name }, а потім завантажте моделі.
+core-ai-redirected-the-model-request-set-the = { $name } перенаправив запит моделі. Встановіть кінцеву точку на кінцеву адресу.
+core-ai-rejected-access-to-the-model-list = { $name } Відмовлено у доступі до списку моделей. Перевірте збережений ключ API.
+core-ai-does-not-expose-a-model-list = { $name } не показує список моделей у цій кінцевій точці. Ви все ще можете ввести ІД моделі вручну.
+core-ai-returned-http-while-listing-models = { $name } повернув HTTP { $code } під час переліку моделей.
+core-ai-returned-a-model-list-larger-than = { $name } повернув список моделей більший за 4 МБ.
+core-ai-did-not-return-a-readable-model = { $name } не повернув список моделей, який можна читати.
+core-ai-did-not-return-a-model-list = { $name } не повернув список моделей. Ви можете ввести ідентифікатор моделі вручну.
+core-ai-the-model-list-did-not-include = Список моделей не містить наступну сторінку.
+core-ai-the-model-server-returned-the-same = Сервер моделі двічі повернув одну і ту ж сторінку.
+core-ai-the-model-list-exceeded-the-page = Список моделей перевищив обмеження сторінок. Введіть ІД моделі вручну.
+core-ai-could-not-read-codex-config = Не вдалося прочитати налаштування Codex на { $file }: { $error }
+core-ai-invalid-codex-config = Конфігурація Codex у { $file } не є дійсним TOML, тому GitCraft залишив її без змін.: { $error }

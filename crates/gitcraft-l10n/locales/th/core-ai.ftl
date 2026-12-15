@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } ไม่ใช่ JSON ที่ถูกต้อง ดังนั้น GitCraft จึงปล่อยมันไว้อย่างนั้น
+core-ai-claude-codes-settings-are-not-an = ตั้งค่าของ Claude Code ไม่ใช่วัตถุ
+core-ai-claude-codes-hooks-are-not-an = ฮุกของ Claude Code ไม่ใช่ object
+core-ai-codex-already-runs-another-notify-program = Codex กำลังทำงานโปรแกรมแจ้งเตือนอื่นอยู่แล้ว GitCraft เลยทิ้งมันไว้
+core-ai-untitled-session = (เซสชันที่ไม่ได้ตั้งชื่อ)
+core-ai-your-compatible-ai-server = เซิร์ฟเวอร์ AI ที่เข้ากันได้
+core-ai-settings = การตั้งค่า > AI
+core-ai-choose-a-supported-provider-in-preferences = เลือกผู้ให้บริการที่รองรับใน { core-ai-settings }
+core-ai-set-the-api-endpoint-url-in = ตั้งค่า URL ของจุดสิ้นสุดของ API เป็น { core-ai-settings }
+core-ai-enter-a-complete-http-or-https = ป้อนที่อยู่ปลายทางแบบเต็มที่ขึ้นต้นด้วย http:// หรือ https:// ใน { core-ai-settings }
+core-ai-use-an-http-or-https-endpoint = ใช้ endpoint HTTP หรือ HTTPS โดยไม่มีรายละเอียดการเข้าสู่ระบบหรือ #fragment บันทึก API key แยกต่างหาก
+core-ai-set-a-default-model-in-preferences = ตั้งค่าโมเดลปริยายเป็น { core-ai-settings } หรือใช้โมเดลแทนที่สำหรับคุณสมบัตินี้
+core-ai-expected-a-json-object = คาดการณ์ไว้ว่าจะเป็นวัตถุ JSON
+core-ai-missing-field = ขาดช่อง '{ $name }'
+core-ai-unexpected-field = ช่องที่ไม่คาดคิด '{ $name }'
+core-ai-expected-an-array = คาดหวังอาร์เรย์
+core-ai-expected-text = คาดหวังข้อความ
+core-ai-expected-true-or-false = ค่าที่คาดการณ์ไว้คือ true หรือ false
+core-ai-returned-an-invalid-json-answer-try = { $name } คืนค่า JSON ที่ไม่ถูกต้อง โปรดลองใช้โมเดลหรือโหมดการตอบสนองอื่นใน { core-ai-settings }
+core-ai-returned-an-incomplete-answer-try-another = { $name } คืนค่ากลับมาไม่สมบูรณ์ ({ $error }) ลองใช้โมเดลอื่นดู
+core-ai-ai-features-are-turned-off-preferences = ฟีเจอร์ AI ถูกปิดใช้งาน ({ core-ai-settings })
+core-ai-add-your-api-key-in-preferences = เพิ่มกุญแจ API { $name } ของคุณใน { core-ai-settings }
+core-ai-the-model-declined-this-request = โมเดลปฏิเสธคำขอนี้
+core-ai-the-answer-was-cut-off-try = คำตอบถูกตัดออก ลองเปลี่ยนแปลงให้น้อยลง
+core-ai-request-failed = การร้องขอล้มเหลว
+core-ai-redirected-the-request-update-the-endpoint = { $name } เปลี่ยนเส้นทางคำขอ ปรับปรุงจุดจบใน { core-ai-settings }
+core-ai-the-ai-response-exceeded-its-10 = คำตอบของ AI เกินขีดจำกัด 10 MB
+core-ai-returned-an-invalid-api-response = { $name } คืนค่า API ที่ไม่ถูกต้อง
+core-ai-rejected-the-size-of-the-request = { $name } ปฏิเสธขนาดของคำขอ
+core-ai-rejected-access-check-the-api-key = { $name } ปฏิเสธการเข้าถึง ตรวจสอบกุญแจ API และจุดจบใน { core-ai-settings }
+core-ai-is-busy-or-its-rate-limit = { $name } กำลังยุ่งอยู่ หรือกำลังจะถึงขีดจำกัดความเร็ว โปรดลองใหม่อีกครั้ง
+core-ai-provider-error = ข้อผิดพลาด { $provider } ข้อผิดเ { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = เลือกโหมดตอบสนองใน { core-ai-settings }
+core-ai-the-answer-was-cut-off-try-2 = คำตอบถูกตัดออก ลองด้วยการเปลี่ยนแปลงน้อยลงหรือเพิ่มขีดจำกัดเอาต์พุตของเซิร์ฟเวอร์ของคุณ
+core-ai-the-server-could-not-produce-a = เซิร์ฟเวอร์ไม่สามารถสร้างการตอบกลับที่รองรับได้ เลือกโหมดการตอบกลับใน { core-ai-settings }
+core-ai-the-server-answered-but-did-not = เซิร์ฟเวอร์ตอบกลับ แต่ไม่ผ่านการทดสอบการเชื่อมต่อ
+core-ai-connected-to-the-selected-model-answered = เชื่อมต่อไปยัง { $name } - โมเดลที่เลือกตอบสนองได้สำเร็จ
+core-ai-there-are-no-changes-to-describe = ไม่มีเปลี่ยนแปลงให้แสดง
+core-ai-provider-default = ค่าเริ่มต้นของผู้ให้บริการ
+
+core-ai-provider-model-instructions-first-request =
+    ผู้ให้บริการ· { $name }
+    โมเดล · { $model }
+
+    คำแนะนำ
+    { $instructions }
+
+    คำขอแรก
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI กลับมาพร้อมกับรายละเอียดการคอมมิทที่ว่างอยู่ ลองใหม่ หรือเลือกโมเดลอื่นใน { core-ai-settings }
+core-ai-there-are-no-changes-to-stash = ไม่มีเปลี่ยนแปลงใน stash
+core-ai-there-are-no-changes-to-tracked = ไม่มีการเปลี่ยนแปลงในแฟ้มที่ติดตามไว้ที่จะอธิบาย
+core-ai-has-no-changes-compared-with = { $branch } ไม่มีเปลี่ยนแปลงเมื่อเทียบกับ { $base }
+core-ai-there-are-no-changes-to-compose = ไม่มีการเปลี่ยนแปลงที่จะเขียนเข้าไปในคอมมิท
+core-ai-there-are-no-tree-changes-to = ไม่มีการเปลี่ยนแปลงในต้นไม้ที่จะนำมารวมเข้ากับการคอมมิทใหม่
+core-ai-has-no-changes-compared-with-2 = { $source } ไม่มีเปลี่ยนแปลงเมื่อเทียบกับ { $target }
+core-ai-was-not-found-install-it-or = ไม่พบ { $name } โปรดติดตั้งหรือเลือกไฟล์ประมวลผลของมันใน { core-ai-settings }
+core-ai-run-codex-login-in-a-terminal = เรียกใช้ 'codex login' ในเทอร์มินัล และเลือก ChatGPT จากนั้นลองใหม่ใน { core-ai-settings }
+core-ai-run-claude-auth-login-in-a = เรียกใช้ 'claude auth login' ในเทอร์มินัล โดยใช้โฟลเดอร์ Claude Code เดียวกัน ล็อกอินด้วยบัญชี Claude ของท่าน แล้วลองใหม่อีกครั้งใน { core-ai-settings }
+core-ai-sign-in-with-github-in-preferences = เข้าสู่ระบบกับ GitHub ใน { core-ai-settings } หรือ ประมวลผล `copilot login` ด้วยโฟลเดอร์ CLI ของ Copilot เดียวกัน แล้วลองใหม่
+core-ai-choose-an-absolute-config-folder-in = เลือกโฟลเดอร์การตั้งค่าโดยใช้พาธแบบเต็มใน { core-ai-settings }
+core-ai-choose-an-absolute-executable-path-in = เลือกพาธแบบเต็มของไฟล์ปฏิบัติการใน { core-ai-settings }
+core-ai-node-js-is-needed-to-run = ต้องการใช้ Node.js เพื่อทำงานการติดตั้ง npm นี้ โปรดติดตั้งมัน หรือเลือกตัวประมวลผล CLI แบบแยกต่างหาก
+core-ai-choose-the-exe-file-in-preferences = เลือกไฟล์ { $name } .exe ใน { core-ai-settings }
+core-ai-gitcraft-could-not-write-the-response = GitCraft ไม่สามารถเขียนรูปแบบการตอบสนองได้
+core-ai-update-github-copilot-cli-to-use = ปรับปรุง GitHub Copilot CLI เพื่อใช้กับ GitCraft
+core-ai-could-not-prepare-a-temporary-folder = ไม่สามารถจัดเตรียมโฟลเดอร์ชั่วคราวสำหรับเข้าใช้งาน Copilot ได้
+core-ai-github-copilot-sign-in-did-not = การลงชื่อเข้าใช้ GitHub Copilot ไม่เสร็จสมบูรณ์ ลองอีกครั้งหรือรัน `copilot login` ในเทอร์มินัล
+core-ai-could-not-prepare-a-temporary-folder-2 = ไม่สามารถเตรียมโฟลเดอร์ชั่วคราวไว้สำหรับการค้นหาได้
+core-ai-found-a-program-but-it-did = ค้นพบโปรแกรม แต่มันไม่ได้ระบุตัวมันเองว่าเป็น { $name } โปรดเลือกไฟล์ประมวลผลด้วยมือ
+core-ai-could-not-prepare-a-temporary-folder-3 = ไม่สามารถจัดเตรียมโฟลเดอร์ชั่วคราวเพื่อแสดงรายการโมเดลได้
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI ไม่ได้คืนผลลัพธ์เป็นรายการโมเดล
+core-ai-claude-code-did-not-return-a = Claude Code ไม่ได้คืนรายการโมเดล โปรดปรับปรุง Claude Code หรือป้อนหมายเลขโมเดลโดยใช้มือ
+core-ai-codex-did-not-return-a-model = Codex ไม่ได้ส่งรายการโมเดลกลับมา
+core-ai-could-not-separate-local-codex-aliases = ไม่สามารถแยกชื่อแทน Codex ท้องถิ่นออกจากโมเดล ChatGPT ได้ อัปเดต Codex CLI หรือป้อน model ID ด้วยตนเอง
+core-ai-the-codex-model-list-did-not = รายการโมเดล Codex ไม่เสร็จสิ้น ลองดึงข้อมูลอีกครั้ง
+core-ai-could-not-start = ไม่สามารถเริ่มการทำงาน { $name } ได้
+core-ai-could-not-send-a-request-to = ไม่สามารถส่งคำขอไปยัง { $name } ได้
+core-ai-did-not-answer-check-your-sign = { $name } ไม่ได้ตอบรับ ตรวจสอบการล็อกอินและรุ่น CLI ของท่าน
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot ขอเครื่องมือระหว่างคำขอที่เป็นข้อความเท่านั้น
+core-ai-rejected-the-request-check-the-sign = { $name } ปฏิเสธคำขอ ตรวจสอบการล็อกอิน, รุ่น CLI และรุ่นที่เลือก
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI ไม่สามารถเริ่มเซสชันได้
+core-ai-github-copilot-cli-could-not-configure = ไม่สามารถปรับแต่งวาระงานแบบใช้ข้อความเท่านั้นของ GitHub Copilot CLI ได้
+core-ai-github-copilot-did-not-return-a = GitHub Copilot ไม่ได้ส่งคำตอบที่มีโครงสร้างสมบูรณ์ ลองใช้การเปลี่ยนแปลงที่น้อยลงหรือโมเดลอื่น
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft ไม่สามารถสร้างโฟลเดอร์ชั่วคราวสำหรับคำขอ AI ได้
+core-ai-codex-returned-an-unreadable-response = Codex ส่งคืนการตอบกลับที่อ่านไม่ได้
+core-ai-claude-did-not-return-a-complete = Claude ไม่ได้ส่งคำตอบที่สมบูรณ์แบบ ลองเปลี่ยนแปลงจำนวนน้อยลง หรือใช้โมเดลอื่น
+core-ai-your-usage-limit-was-reached-try = กำลังจะถึงจำนวนที่จำกัดของ { $name } โปรดลองใหม่อีกที หรือเลือกผู้ให้บริการอื่นใน { core-ai-settings }
+core-ai-update-to-use-it-with-gitcraft = ปรับปรุง { $name } เพื่อใช้กับ GitCraft แล้วลองใหม่ใน { core-ai-settings }
+core-ai-could-not-finish-the-request-check = { $name } ไม่สามารถทำการร้องขอได้ ตรวจสอบการล็อกอินและโมเดลใน { core-ai-settings }
+core-ai-gitcraft-could-not-start = ไม่สามารถเริ่มการทำงาน GitCraft { $name } ได้
+core-ai-timed-out-try-again-or-send = { $name } หมดเวลา ลองอีกครั้งหรือส่งการเปลี่ยนแปลงที่น้อยลง
+core-ai-gitcraft-could-not-wait-for = GitCraft ไม่สามารถรอ { $name } ได้
+core-ai-could-not-send-the-ai-prompt = ไม่สามารถส่งคำสั่ง AI ได้
+core-ai-the-ai-process-did-not-receive = กระบวนการ AI ยังไม่ได้รับคำสั่งที่สมบูรณ์
+core-ai-could-not-read-the-ai-response = ไม่สามารถอ่านการตอบกลับของ AI ได้
+core-ai-the-ai-process-returned-too-much = กระบวนการ AI ส่งออกข้อมูลมากเกินไป
+core-ai-could-not-read-the-selected-changes = ไม่สามารถอ่านการเปลี่ยนแปลงที่เลือกไว้สำหรับบริบท AI ได้
+core-ai-the-ai-file-preview-expired-review = ตัวอย่างแฟ้ม AI หมดอายุ โปรดตรวจสอบแฟ้มอีกครั้งก่อนที่จะส่ง
+core-ai-invalid-ai-endpoint-url = ที่อยู่ URL ของจุดจบของ AI ไม่ถูกต้อง
+core-ai-could-not-locate-the-model-list = ไม่สามารถค้นหารายการโมเดลสำหรับจุดจบนี้ได้
+core-ai-save-your-api-key-first-then = บันทึก API key ของ { $name } ก่อน แล้วจึงดึงข้อมูลโมเดล
+core-ai-redirected-the-model-request-set-the = { $name } เปลี่ยนแปลงคำขอโมเดล ตั้งจุดจบเป็นที่อยู่สุดท้าย
+core-ai-rejected-access-to-the-model-list = { $name } ปฏิเสธการเข้าถึงรายการโมเดล ตรวจสอบกุญแจ API ที่บันทึกไว้
+core-ai-does-not-expose-a-model-list = { $name } ไม่แสดงรายการโมเดลที่ endpoint นี้ คุณยังสามารถป้อน ID โมเดลด้วยตนเองได้
+core-ai-returned-http-while-listing-models = { $name } กลับมาเป็น HTTP { $code } ขณะที่กำลังแสดงรายการโมเดล
+core-ai-returned-a-model-list-larger-than = { $name } ส่งคืนรายการโมเดลที่ใหญ่กว่า 4 MB
+core-ai-did-not-return-a-readable-model = { $name } ไม่ได้คืนรายการโมเดลที่อ่านได้
+core-ai-did-not-return-a-model-list = { $name } ไม่ได้คืนรายการโมเดล คุณสามารถป้อนหมายเลขโมเดลได้เอง
+core-ai-the-model-list-did-not-include = รายการโมเดลไม่ได้รวมหน้าถัดไป
+core-ai-the-model-server-returned-the-same = เซิร์ฟเวอร์โมเดลส่งหน้าเดียวกันมาสองครั้ง
+core-ai-the-model-list-exceeded-the-page = รายการโมเดลเกินขอบเขตหน้า โปรดป้อนหมายเลขโมเดลด้วยตนเอง
+core-ai-could-not-read-codex-config = ไม่สามารถอ่านการปรับแต่ง Codex ที่ { $file } ได้: { $error }
+core-ai-invalid-codex-config = การตั้งค่า Codex ที่ { $file } ไม่ถูกต้องตามรูปแบบ TOML ดังนั้น GitCraft จึงปล่อยไว้ตามเดิม: { $error }

@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = Το { $file } δεν είναι έγκυρο JSON, οπότε το GitCraft το άφησε όπως ήταν.
+core-ai-claude-codes-settings-are-not-an = Οι ρυθμίσεις του Claude Code δεν είναι αντικείμενο.
+core-ai-claude-codes-hooks-are-not-an = Τα άγκιστρα του Claude Code δεν είναι αντικείμενα.
+core-ai-codex-already-runs-another-notify-program = Ο Codex τρέχει ήδη άλλο πρόγραμμα ειδοποίησης, οπότε το GitCraft τον άφησε στη θέση του.
+core-ai-untitled-session = (αuntitled συνεδρία)
+core-ai-your-compatible-ai-server = Ο συμβατός διακομιστής σας
+core-ai-settings = Προτιμήσεις > AI
+core-ai-choose-a-supported-provider-in-preferences = Επιλέξτε έναν υποστηριζόμενο πάροχο στο { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = Ρυθμίστε την URL του API endpoint σε { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = Στην ενότητα «{ core-ai-settings }» εισαγάγετε την πλήρη διεύθυνση του τελικού σημείου με http:// ή https://.
+core-ai-use-an-http-or-https-endpoint = Χρησιμοποιήστε ένα endpoint HTTP ή HTTPS χωρίς λεπτομέρειες σύνδεσης ή #fragment. Αποθηκεύστε την κλειδί API ξεχωριστά.
+core-ai-set-a-default-model-in-preferences = Ορίστε ένα προεπιλεγμένο μοντέλο στο { core-ai-settings } ή μια παράκαμψη μοντέλου για αυτήν τη δυνατότητα.
+core-ai-expected-a-json-object = Αναμενόταν αντικείμενο JSON
+core-ai-missing-field = Λείπει το πεδίο '{ $name }'
+core-ai-unexpected-field = Απροσδόκητο πεδίο '{ $name }'
+core-ai-expected-an-array = Αναμενόταν πίνακας
+core-ai-expected-text = Αναμενόμενο κείμενο
+core-ai-expected-true-or-false = Αναμενόμενο αληθές ή ψευδές
+core-ai-returned-an-invalid-json-answer-try = Το { $name } επέστρεψε μη έγκυρη απάντηση JSON. Δοκιμάστε άλλο μοντέλο ή τρόπο απόκρισης στην ενότητα «{ core-ai-settings }».
+core-ai-returned-an-incomplete-answer-try-another = Το { $name } επέστρεψε μια ελλιπή απάντηση ({ $error }). Δοκιμάστε ένα άλλο μοντέλο.
+core-ai-ai-features-are-turned-off-preferences = Οι λειτουργίες AI είναι απενεργοποιημένες ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Προσθέστε την κλειδί API του { $name } στο { core-ai-settings }.
+core-ai-the-model-declined-this-request = Το μοντέλο αρνήθηκε το αίτημα αυτό.
+core-ai-the-answer-was-cut-off-try = Η απάντηση αποκόπηκε. Δοκιμάστε με λιγότερες αλλαγές.
+core-ai-request-failed = Το αίτημα απέτυχε
+core-ai-redirected-the-request-update-the-endpoint = { $name } ανακατεύθυνε την αίτηση. Ενημερώστε το τελικό σημείο στο { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = Η απόκριση της τεχνητής νοημοσύνης ξεπέρασε τον προϋπολογισμό των 10 MB.
+core-ai-returned-an-invalid-api-response = Το { $name } επέστρεψε μη έγκυρο απάντημα API.
+core-ai-rejected-the-size-of-the-request = { $name } απέρριψε το μέγεθος της αίτησης.
+core-ai-rejected-access-check-the-api-key = Το { $name } απέκλεισε την πρόσβαση. Ελέγξτε την κλειδί API και το endpoint στο { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = Το { $name } είναι απασχολημένο ή έχει συμπληρωθεί το όριο ταχύτητας. Δοκιμάστε ξανά σύντομα.
+core-ai-provider-error = Σφάλμα { $provider } { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Επιλέξτε μια λειτουργία απόκρισης στο { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = Δοκιμάστε με λιγότερες αλλαγές ή αυξήστε το όριο εξόδου του διακομιστή σας. Δοκιμάσετε με λιγότερους κωδικούς πρόσβασης.
+core-ai-the-server-could-not-produce-a = Ο διακομιστής δεν μπόρεσε να παράγει μια υποστηριζόμενη απόκριση. Επιλέξτε μια λειτουργία απόκρισης στο { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = Ο διακομιστής απάντησε, αλλά δεν πέρασε τον έλεγχο σύνδεσης.
+core-ai-connected-to-the-selected-model-answered = Συνδεθήκατε με το { $name } — το επιλεγμένο μοντέλο απάντησε επιτυχώς
+core-ai-there-are-no-changes-to-describe = Δεν υπάρχουν αλλαγές για να περιγράψουμε.
+core-ai-provider-default = Προεπιλογή παρόχου
+
+core-ai-provider-model-instructions-first-request =
+    Πάροχος: { $name }
+    Μοντέλο · { $model }
+
+    Οδηγίες
+    { $instructions }
+
+    Πρώτη αίτηση
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = Η AI επέστρεψε μια κενή περίληψη commit. Δοκιμάστε ξανά ή επιλέξτε ένα διαφορετικό μοντέλο σε { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = Δεν υπάρχουν αλλαγές στο stash.
+core-ai-there-are-no-changes-to-tracked = Δεν υπάρχουν αλλαγές στα αρχεία που παρακολουθούνται για να εξηγηθούν.
+core-ai-has-no-changes-compared-with = Το { $branch } δεν έχει αλλαγές σε σύγκριση με το { $base }.
+core-ai-there-are-no-changes-to-compose = Δεν υπάρχουν αλλαγές για να συνθέσουμε σε υποβολές.
+core-ai-there-are-no-tree-changes-to = Δεν υπάρχουν αλλαγές δέντρου για να ανασυνθέσουμε σε υποβολές.
+core-ai-has-no-changes-compared-with-2 = Το { $source } δεν έχει αλλαγές σε σύγκριση με το { $target }.
+core-ai-was-not-found-install-it-or = Το { $name } δεν βρέθηκε. Εγκαταστήστε το ή επιλέξτε το εκτελέσιμο αρχείο του στο { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = Εκτελέστε `codex login` σε ένα terminal και επιλέξτε το ChatGPT, μετά δοκιμάστε ξανά σε { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = Εκτελέστε `claude auth login` σε ένα terminal χρησιμοποιώντας τον ίδιο φάκελο Claude Code, συνδεθείτε με τον λογαριασμό σας Claude, μετά δοκιμάστε ξανά σε { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = Συνδεθείτε με το GitHub σε { core-ai-settings }, ή εκτελέστε `copilot login` με τον ίδιο φάκελο Copilot CLI, μετά δοκιμάστε ξανά.
+core-ai-choose-an-absolute-config-folder-in = Επιλέξτε ένα απόλυτο φάκελο διαμόρφωσης στο { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = Επιλέξτε μια απόλυτη διαδρομή εκτελέσιμου αρχείου στο { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Για αυτή την εγκατάσταση npm απαιτείται το Node.js. Εγκαταστήστε το ή επιλέξτε το αυτόνομο εκτελέσιμο αρχείο του CLI.
+core-ai-choose-the-exe-file-in-preferences = Επιλέξτε το αρχείο .exe του { $name } στην ενότητα «{ core-ai-settings }».
+core-ai-gitcraft-could-not-write-the-response = Το GitCraft δεν κατάφερε να γράψει το σχήμα της απάντησης.
+core-ai-update-github-copilot-cli-to-use = Ενημερώστε το GitHub Copilot CLI για χρήση του με το GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = Δεν έγινε προετοιμασία προσωρινών φακέλων για σύνδεση Copilot.
+core-ai-github-copilot-sign-in-did-not = Η σύνδεση GitHub Copilot δεν ολοκληρώθηκε. Δοκιμάστε ξανά ή εκτελέστε `copilot login` σε ένα terminal.
+core-ai-could-not-prepare-a-temporary-folder-2 = Δεν ήταν δυνατή η προετοιμασία ενός προσωρινού φακέλου για εντοπισμό.
+core-ai-found-a-program-but-it-did = Βρέθηκε ένα πρόγραμμα, αλλά δεν αναγνωρίστηκε ως { $name }. Επιλέξτε το εκτελέσιμο αρχείο του με μη αυτόματο τρόπο.
+core-ai-could-not-prepare-a-temporary-folder-3 = Δεν ήταν δυνατή η προετοιμασία ενός προσωρινού φακέλου για τη λίστα μοντέλων.
+core-ai-github-copilot-cli-did-not-return = Το GitHub Copilot CLI δεν επέστρεψε λίστα μοντέλων.
+core-ai-claude-code-did-not-return-a = Το Claude Code δεν επέστρεψε λίστα μοντέλων. Ενημερώστε το Claude Code ή εισάγετε ID μοντέλου χειροκίνητα.
+core-ai-codex-did-not-return-a-model = Ο Codex δεν επέστρεψε μια λίστα μοντέλων.
+core-ai-could-not-separate-local-codex-aliases = Δεν έγινε διαχωρισμός των τοπικών συυναπτικών Codex από τα μοντέλα του ChatGPT. Ενημερώστε το Codex CLI ή εισάγετε ID μοντέλου χειροκίνητα.
+core-ai-the-codex-model-list-did-not = Η λίστα μοντέλων του Codex δεν ολοκληρώθηκε. Δοκιμάστε να το κάνετε fetch ξανά.
+core-ai-could-not-start = Αδυναμία εκκίνησης του { $name }.
+core-ai-could-not-send-a-request-to = Δεν ήταν δυνατή η αποστολή αιτήματος στο { $name }.
+core-ai-did-not-answer-check-your-sign = Το { $name } δεν απάντησε. Ελέγξτε την σύνδεσή σας και την έκδοση του CLI.
+core-ai-github-copilot-requested-a-tool-during = Το GitHub Copilot ζήτησε εργαλείο κατά μια αίτηση μόνο κειμένου.
+core-ai-rejected-the-request-check-the-sign = { $name } Το αίτημα απορρίφθηκε. Ελέγξτε τη σύνδεση, την έκδοση και το επιλεγμένο μοντέλο.
+core-ai-github-copilot-cli-did-not-start = Το GitHub Copilot CLI δεν ξεκίνησε συνεδρία.
+core-ai-github-copilot-cli-could-not-configure = Το GitHub Copilot CLI δεν κατάφερε να διαμορφώσει μια συνεδρία μόνο κειμένου.
+core-ai-github-copilot-did-not-return-a = Το GitHub Copilot δεν επέστρεψε πλήρη δομημένη απάντηση. Δοκιμάστε ένα μικρότερο σύνολο αλλαγών ή ένα διαφορετικό μοντέλο.
+core-ai-gitcraft-could-not-create-a-temporary = Το GitCraft δεν κατάφερε να δημιουργήσει προσωρινό φάκελο για την αίτηση AI.
+core-ai-codex-returned-an-unreadable-response = Ο Codex επέστρεψε μη διαβαστή απάντηση.
+core-ai-claude-did-not-return-a-complete = Ο Claude δεν επέστρεψε πλήρη δομημένη απάντηση. Δοκιμάστε ένα μικρότερο σύνολο αλλαγών ή διαφορετικό μοντέλο.
+core-ai-your-usage-limit-was-reached-try = Έχει συμπληρωθεί το όριο χρήσης σας { $name } Δοκιμάστε ξανά αργότερα ή επιλέξτε διαφορετικό πάροχο στο { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = Ενημερώστε το { $name } να το χρησιμοποιήσει με το GitCraft, και μετά δοκιμάστε ξανά στο { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } δεν μπόρεσε να ολοκληρώσει το αίτημα. Ελέγξτε τη σύνδεση και το μοντέλο στο { core-ai-settings }.
+core-ai-gitcraft-could-not-start = Το GitCraft δεν κατάφερε να ξεκινήσει το { $name }.
+core-ai-timed-out-try-again-or-send = { $name } Έληξε το χρονικό όριο. Δοκιμάστε ξανά ή υποβάλετε ένα μικρότερο σύνολο αλλαγών.
+core-ai-gitcraft-could-not-wait-for = Το GitCraft δεν μπορούσε να περιμένει για το { $name }.
+core-ai-could-not-send-the-ai-prompt = Δεν ήταν δυνατή η αποστολή της προτροπής τεχνητής νοημοσύνης.
+core-ai-the-ai-process-did-not-receive = Η διεργασία τεχνητής νοημοσύνης δεν έλαβε την πλήρη προτροπή.
+core-ai-could-not-read-the-ai-response = Δεν ήταν δυνατή η ανάγνωση της απόκρισης τεχνητής νοημοσύνης.
+core-ai-the-ai-process-returned-too-much = Η διαδικασία επέστρεψε πάρα πολύ έξοδο.
+core-ai-could-not-read-the-selected-changes = Δεν ήταν δυνατή η ανάγνωση των επιλεγμένων αλλαγών για το περιβάλλον τεχνητής νοημοσύνης.
+core-ai-the-ai-file-preview-expired-review = Η προεπισκόπηση αρχείων AI έληξε. Ελέγξτε ξανά τα αρχεία πριν από την αποστολή.
+core-ai-invalid-ai-endpoint-url = Παράδειγμα URL AI endpoint.
+core-ai-could-not-locate-the-model-list = Δεν ήταν δυνατός ο εντοπισμός της λίστας μοντέλων για αυτό το τελικό σημείο.
+core-ai-save-your-api-key-first-then = Αποθηκεύστε πρώτα την κλειδί API του { $name }, μετά κάντε fetch μοντέλων.
+core-ai-redirected-the-model-request-set-the = { $name } ανακατεύθυνση του αιτήματος μοντέλου. Ορίστε το τελικό σημείο στην τελική διεύθυνση.
+core-ai-rejected-access-to-the-model-list = Το { $name } απέκλεισε πρόσβαση στη λίστα μοντέλων. Ελέγξτε την αποθηκευμένη κλειδί API.
+core-ai-does-not-expose-a-model-list = { $name } δεν εκθέτει μια λίστα μοντέλων σε αυτό το τελικό σημείο. Μπορείτε ακόμα να εισαγάγετε ένα αναγνωριστικό μοντέλου με μη αυτόματο τρόπο.
+core-ai-returned-http-while-listing-models = { $name } επέστρεψε HTTP { $code } κατά την καταχώρηση μοντέλων.
+core-ai-returned-a-model-list-larger-than = Το { $name } επέστρεψε μια λίστα μοντέλων μεγαλύτερη από 4 MB.
+core-ai-did-not-return-a-readable-model = Το { $name } δεν επέστρεψε μια αναγνώσιμη λίστα μοντέλων.
+core-ai-did-not-return-a-model-list = { $name } δεν επέστρεψε μια λίστα μοντέλων. Μπορείτε να εισαγάγετε ένα αναγνωριστικό μοντέλου με μη αυτόματο τρόπο.
+core-ai-the-model-list-did-not-include = Η λίστα μοντέλων δεν περιλάμβανε την επόμενη σελίδα της.
+core-ai-the-model-server-returned-the-same = Ο διακομιστής μοντέλου επέστρεψε την ίδια σελίδα δύο φορές.
+core-ai-the-model-list-exceeded-the-page = Η λίστα μοντέλων υπερέβη το όριο σελίδων. Εισαγάγετε ένα αναγνωριστικό μοντέλου με μη αυτόματο τρόπο.
+core-ai-could-not-read-codex-config = Δεν κατάφερε να διαβάσει τη ρύθμιση του Codex στο { $file }: { $error }
+core-ai-invalid-codex-config = Η ρύθμιση του Codex στο { $file } δεν είναι έγκυρο TOML, οπότε το GitCraft την άφησε ανέπαφη.: { $error }

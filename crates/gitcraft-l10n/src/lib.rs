@@ -77,52 +77,75 @@ macro_rules! is_message {
     };
 }
 
-/// A language GitCraft's interface can be shown in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Language {
-    English,
-    Spanish,
-    French,
-    SimplifiedChinese,
-    TraditionalChinese,
-    /// English with every letter accented and each message in ⟦ ⟧, for finding text that
-    /// isn't translated (it shows plain) or gets cut off (a bracket is missing). Developers
-    /// choose it with `--language pseudo`; Preferences never lists it.
-    Pseudo,
+// Keep the enum, catalog indices and Preferences list in the same order. English is
+// the startup default (index zero). Pseudo is available only through --language.
+macro_rules! languages {
+    ($($language:ident => ($code:literal, $name:literal)),+ $(,)?) => {
+        /// A language GitCraft's interface can be shown in.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Language {
+            $($language,)+
+            /// Accented, expanded English for finding untranslated or clipped text.
+            Pseudo,
+        }
+
+        impl Language {
+            /// The languages Preferences offers, in the order it lists them.
+            pub const OFFERED: &[Language] = &[$(Self::$language,)+];
+            const ALL: &[Language] = &[$(Self::$language,)+ Self::Pseudo];
+
+            /// The code saved in the language setting and used for the catalog directory.
+            pub fn code(self) -> &'static str {
+                match self {
+                    $(Self::$language => $code,)+
+                    Self::Pseudo => "pseudo",
+                }
+            }
+
+            /// The language's name in its own language, as shown in Preferences.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$language => $name,)+
+                    Self::Pseudo => "Pseudo",
+                }
+            }
+        }
+    };
+}
+
+languages! {
+    English => ("en", "English"),
+    Indonesian => ("id", "Bahasa Indonesia"),
+    Czech => ("cs", "Čeština"),
+    German => ("de", "Deutsch"),
+    Spanish => ("es", "Español"),
+    French => ("fr", "Français"),
+    Italian => ("it", "Italiano"),
+    Hungarian => ("hu", "Magyar"),
+    Dutch => ("nl", "Nederlands"),
+    Polish => ("pl", "Polski"),
+    BrazilianPortuguese => ("pt-BR", "Português (Brasil)"),
+    Romanian => ("ro", "Română"),
+    Swedish => ("sv", "Svenska"),
+    Vietnamese => ("vi", "Tiếng Việt"),
+    Turkish => ("tr", "Türkçe"),
+    Greek => ("el", "Ελληνικά"),
+    Russian => ("ru", "Русский"),
+    Ukrainian => ("uk", "Українська"),
+    Arabic => ("ar", "العربية"),
+    Persian => ("fa", "فارسی"),
+    Hindi => ("hi", "हिन्दी"),
+    Thai => ("th", "ไทย"),
+    Japanese => ("ja", "日本語"),
+    SimplifiedChinese => ("zh-Hans", "简体中文"),
+    TraditionalChinese => ("zh-Hant", "繁體中文"),
+    Korean => ("ko", "한국어"),
 }
 
 impl Language {
-    /// The languages Preferences offers, in the order it lists them.
-    pub const OFFERED: &[Language] = &[Language::English, Language::Spanish, Language::French, Language::SimplifiedChinese, Language::TraditionalChinese];
-    const ALL: [Language; 6] = [Language::English, Language::Spanish, Language::French, Language::SimplifiedChinese, Language::TraditionalChinese, Language::Pseudo];
-
-    /// The code saved in the `language` setting and used for its catalog directory.
-    pub fn code(self) -> &'static str {
-        match self {
-            Language::English => "en",
-            Language::Spanish => "es",
-            Language::French => "fr",
-            Language::SimplifiedChinese => "zh-Hans",
-            Language::TraditionalChinese => "zh-Hant",
-            Language::Pseudo => "pseudo",
-        }
-    }
-
-    /// The language's name in that language, as the language picker shows it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Language::English => "English",
-            Language::Spanish => "Español",
-            Language::French => "Français",
-            Language::SimplifiedChinese => "简体中文",
-            Language::TraditionalChinese => "繁體中文",
-            Language::Pseudo => "Pseudo",
-        }
-    }
-
     /// The language with this setting code (`en`, `es`, …), including `pseudo`.
     pub fn from_code(code: &str) -> Option<Language> {
-        Language::ALL.into_iter().find(|language| language.code().eq_ignore_ascii_case(code))
+        Language::ALL.iter().copied().find(|language| language.code().eq_ignore_ascii_case(code))
     }
 
     /// The offered language for a system language tag, BCP 47 (`es-MX`) or POSIX
@@ -133,6 +156,13 @@ impl Language {
         let tag = tag.split(['.', '@']).next()?.replace('_', "-").to_ascii_lowercase();
         let mut subtags = tag.split('-');
         let language = subtags.next()?;
+        // Portuguese has one regional catalog. Older systems use "in" for Indonesian.
+        if language == "pt" {
+            return Some(Language::BrazilianPortuguese);
+        }
+        if language == "in" {
+            return Some(Language::Indonesian);
+        }
         if language == "zh" {
             // The script comes before the region in a tag, so the first match decides.
             // Windows also knows the old zh-CHS and zh-CHT.
@@ -157,7 +187,7 @@ impl Language {
     }
 
     fn index(self) -> usize {
-        Language::ALL.iter().position(|language| *language == self).unwrap_or(0)
+        self as usize
     }
 }
 
@@ -317,13 +347,13 @@ fn build(language: Language) -> Catalog {
     }
     .unwrap_or_default();
     let mut bundle: Bundle = FluentBundle::new_concurrent(vec![id]);
-    // Isolation marks keep right-to-left text in order; GitCraft offers no such language, and
-    // the marks would end up in copied text.
-    bundle.set_use_isolating(false);
+    // Keep embedded paths, branch names and numbers in order in right-to-left text.
+    bundle.set_use_isolating(matches!(language, Language::Arabic | Language::Persian));
     if language == Language::Pseudo {
         bundle.set_transform(Some(pseudo::transform));
     }
-    for resource in resources(language.directory()) {
+    let resources = resources(language.directory());
+    for resource in resources {
         // A message defined twice keeps its first definition; the catalog tests reject it.
         let _ = bundle.add_resource(resource);
     }
@@ -332,7 +362,7 @@ fn build(language: Language) -> Catalog {
         Language::English => HashMap::new(),
         _ => catalog(Language::English).plain.clone(),
     };
-    for resource in resources(language.directory()) {
+    for resource in resources {
         for entry in resource.entries() {
             let fluent_syntax::ast::Entry::Message(message) = entry else {
                 continue;
@@ -354,22 +384,19 @@ fn build(language: Language) -> Catalog {
     Catalog { language, bundle, plain }
 }
 
-/// The parsed catalog files of one directory, kept for the rest of the run.
+/// Parse only the selected catalog and its English fallback. Pseudo shares English's
+/// resources, but builds its own bundle with a text transform.
 fn resources(directory: &str) -> &'static [FluentResource] {
-    static PARSED: OnceLock<Vec<(&'static str, &'static [FluentResource])>> = OnceLock::new();
-    let parsed = PARSED.get_or_init(|| {
-        catalogs::LOCALES
+    static PARSED: [OnceLock<Vec<FluentResource>>; catalogs::LOCALES.len()] = [const { OnceLock::new() }; catalogs::LOCALES.len()];
+    let Some((index, (_, files))) = catalogs::LOCALES.iter().enumerate().find(|(_, (name, _))| *name == directory) else {
+        return &[];
+    };
+    PARSED[index].get_or_init(|| {
+        files
             .iter()
-            .map(|(directory, files)| {
-                let resources: Vec<FluentResource> = files
-                    .iter()
-                    .map(|(_, source)| FluentResource::try_new((*source).to_owned()).unwrap_or_else(|(partial, _)| partial))
-                    .collect();
-                (*directory, &*Vec::leak(resources))
-            })
+            .map(|(_, source)| FluentResource::try_new((*source).to_owned()).unwrap_or_else(|(partial, _)| partial))
             .collect()
-    });
-    parsed.iter().find(|(name, _)| *name == directory).map_or(&[], |(_, resources)| resources)
+    })
 }
 
 /// Pseudo text marks where each message starts and ends.

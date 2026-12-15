@@ -1,0 +1,115 @@
+core-ai-is-not-valid-json-so-gitcraft = { $file } nu este un JSON valid, așa că GitCraft l-a lăsat în pace.
+core-ai-claude-codes-settings-are-not-an = Setările lui Claude Code nu sunt un obiect.
+core-ai-claude-codes-hooks-are-not-an = Cârligele lui Claude Code nu sunt obiecte.
+core-ai-codex-already-runs-another-notify-program = Codex rulează deja un alt program de notificare, așa că GitCraft l-a lăsat în loc.
+core-ai-untitled-session = (sesiune neintitulată)
+core-ai-your-compatible-ai-server = Serverul dvs. AI compatibil
+core-ai-settings = Preferințe > AI
+core-ai-choose-a-supported-provider-in-preferences = Alegeți un furnizor acceptat în { core-ai-settings }.
+core-ai-set-the-api-endpoint-url-in = Setați URL-ul punctului final API în { core-ai-settings }.
+core-ai-enter-a-complete-http-or-https = Introduceți un punct final http:// sau https:// complet în { core-ai-settings }.
+core-ai-use-an-http-or-https-endpoint = Utilizați un endpoint HTTP sau HTTPS fără detalii de conectare sau un #fragment. Salvați separat cheia API.
+core-ai-set-a-default-model-in-preferences = Setați un model implicit în { core-ai-settings } sau o suprascriere a modelului pentru această caracteristică.
+core-ai-expected-a-json-object = Așteptați un obiect JSON
+core-ai-missing-field = Lipsește câmpul '{ $name }'
+core-ai-unexpected-field = Câmp neașteptat '{ $name }'
+core-ai-expected-an-array = Se aștepta un array
+core-ai-expected-text = Textul așteptat
+core-ai-expected-true-or-false = Așteptat adevărat sau fals
+core-ai-returned-an-invalid-json-answer-try = { $name } a returnat un răspuns JSON nevalid. Încercați un alt model sau un alt mod de răspuns în { core-ai-settings }.
+core-ai-returned-an-incomplete-answer-try-another = { $name } a returnat un răspuns incomplet ({ $error }). Încercați un alt model.
+core-ai-ai-features-are-turned-off-preferences = Funcțiile AI sunt dezactivate ({ core-ai-settings }).
+core-ai-add-your-api-key-in-preferences = Adăugați cheia API { $name } în { core-ai-settings }.
+core-ai-the-model-declined-this-request = Modelul a refuzat această cerere.
+core-ai-the-answer-was-cut-off-try = Răspunsul a fost tăiat. Încearcă cu mai puține modificări.
+core-ai-request-failed = Cererea a eșuat
+core-ai-redirected-the-request-update-the-endpoint = { $name } a redirecționat solicitarea. Actualizați punctul final în { core-ai-settings }.
+core-ai-the-ai-response-exceeded-its-10 = Răspunsul AI a depășit bugetul de 10 MB.
+core-ai-returned-an-invalid-api-response = { $name } a returnat un răspuns API nevalid.
+core-ai-rejected-the-size-of-the-request = { $name } a respins dimensiunea cererii.
+core-ai-rejected-access-check-the-api-key = { $name } acces respins. Verificați cheia API și punctul final în { core-ai-settings }.
+core-ai-is-busy-or-its-rate-limit = { $name } este ocupat sau a fost atinsă limita de viteză. Încercați din nou în curând.
+core-ai-provider-error = { $provider } eroare { $status }: { $message }
+core-ai-choose-a-response-mode-in-preferences = Alegeţi un mod de răspuns în { core-ai-settings }.
+core-ai-the-answer-was-cut-off-try-2 = Încercați cu mai puține modificări sau creșteți limita de ieșire a serverului.
+core-ai-the-server-could-not-produce-a = Serverul nu a putut produce un răspuns acceptat. Alegeți un mod de răspuns în { core-ai-settings }.
+core-ai-the-server-answered-but-did-not = Serverul a răspuns, dar nu a trecut testul de conexiune.
+core-ai-connected-to-the-selected-model-answered = Conectat la { $name } — modelul selectat a răspuns cu succes
+core-ai-there-are-no-changes-to-describe = Nu există modificări de descris.
+core-ai-provider-default = Default furnizor
+
+core-ai-provider-model-instructions-first-request =
+    Furnizor· { $name }
+    Model · { $model }
+
+    Instrucțiuni
+    { $instructions }
+
+    Cerere inițială
+    { $prompt }
+
+core-ai-the-ai-returned-an-empty-commit = AI a returnat un rezumat de commit gol. Încercați din nou sau alegeți un alt model în { core-ai-settings }.
+core-ai-there-are-no-changes-to-stash = Nu există modificări în stash.
+core-ai-there-are-no-changes-to-tracked = Nu există modificări la fișierele urmărite pentru a explica.
+core-ai-has-no-changes-compared-with = { $branch } nu are modificări în comparație cu { $base }.
+core-ai-there-are-no-changes-to-compose = Nu există modificări de compus în commit-uri.
+core-ai-there-are-no-tree-changes-to = Nu există modificări ale arborelui pentru a recompune în commit-uri.
+core-ai-has-no-changes-compared-with-2 = { $source } nu are modificări în comparație cu { $target }.
+core-ai-was-not-found-install-it-or = { $name } nu a fost găsit.Instalați-l sau alegeți executabilul său în { core-ai-settings }.
+core-ai-run-codex-login-in-a-terminal = Rulați `codex login` într-un terminal și alegeți ChatGPT, apoi încercați din nou în { core-ai-settings }.
+core-ai-run-claude-auth-login-in-a = Rulați `claude auth login` într-un terminal folosind același folder Claude Code, conectați-vă cu contul Claude, apoi încercați din nou în { core-ai-settings }.
+core-ai-sign-in-with-github-in-preferences = Conectați-vă cu GitHub în { core-ai-settings }, sau rulați `copilot login` cu același folder Copilot CLI, apoi încercați din nou.
+core-ai-choose-an-absolute-config-folder-in = Alegeți un dosar de configurare absolut în { core-ai-settings }.
+core-ai-choose-an-absolute-executable-path-in = Alegeți o cale executabilă absolută în { core-ai-settings }.
+core-ai-node-js-is-needed-to-run = Node.js este necesar pentru a rula această instalare npm.Instalați-l sau alegeți executabilul CLI independent.
+core-ai-choose-the-exe-file-in-preferences = Alegeți fișierul .exe { $name } din { core-ai-settings }.
+core-ai-gitcraft-could-not-write-the-response = GitCraft nu a putut scrie schema de răspuns.
+core-ai-update-github-copilot-cli-to-use = Actualizați GitHub Copilot CLI pentru ao utiliza cu GitCraft.
+core-ai-could-not-prepare-a-temporary-folder = Nu s-a putut pregăti un folder temporar pentru conectarea la Copilot.
+core-ai-github-copilot-sign-in-did-not = Autentificarea în GitHub Copilot nu s-a terminat. Încercați din nou sau rulați `copilot login` într-un terminal.
+core-ai-could-not-prepare-a-temporary-folder-2 = Nu s-a putut pregăti un folder temporar pentru descoperire.
+core-ai-found-a-program-but-it-did = A fost găsit un program, dar nu s-a identificat ca { $name }. Alegeţi manual executabilul.
+core-ai-could-not-prepare-a-temporary-folder-3 = Nu s-a putut pregăti un dosar temporar pentru a lista modelele.
+core-ai-github-copilot-cli-did-not-return = GitHub Copilot CLI nu a returnat o listă de modele.
+core-ai-claude-code-did-not-return-a = Claude Code nu a returnat o listă de modele. Actualizează Claude Code sau introdu manual un ID de model.
+core-ai-codex-did-not-return-a-model = Codex nu a returnat o listă de modele.
+core-ai-could-not-separate-local-codex-aliases = Nu a putut separa aliasurile Codex locale de modelele ChatGPT. Actualizați Codex CLI sau introduceți manual un ID de model.
+core-ai-the-codex-model-list-did-not = Lista modelelor Codex nu a fost completată. Încercați să o preluați din nou.
+core-ai-could-not-start = Nu s-a putut porni { $name }.
+core-ai-could-not-send-a-request-to = Nu s-a putut trimite o cerere la { $name }.
+core-ai-did-not-answer-check-your-sign = { $name } nu a răspuns. Verificați autentificarea și versiunea CLI.
+core-ai-github-copilot-requested-a-tool-during = GitHub Copilot a solicitat un instrument în timpul unei cereri doar text.
+core-ai-rejected-the-request-check-the-sign = { $name } a respins cererea. Verificaţi autentificarea, versiunea CLI şi modelul selectat.
+core-ai-github-copilot-cli-did-not-start = GitHub Copilot CLI nu a început o sesiune.
+core-ai-github-copilot-cli-could-not-configure = GitHub Copilot CLI nu a putut configura o sesiune doar text.
+core-ai-github-copilot-did-not-return-a = GitHub Copilot nu a returnat un răspuns structurat complet. Încercați un set mai mic de modificări sau un model diferit.
+core-ai-gitcraft-could-not-create-a-temporary = GitCraft nu a putut crea un folder temporar pentru cererea AI.
+core-ai-codex-returned-an-unreadable-response = Codex a returnat un răspuns ilizibil.
+core-ai-claude-did-not-return-a-complete = Claude nu a returnat un răspuns complet structurat, încercați un set mai mic de modificări sau un model diferit.
+core-ai-your-usage-limit-was-reached-try = Limita de utilizare a { $name } a fost atinsă. Încercați din nou mai târziu sau alegeți un alt furnizor în { core-ai-settings }.
+core-ai-update-to-use-it-with-gitcraft = Actualizați { $name } pentru ao utiliza cu GitCraft, apoi încercați din nou în { core-ai-settings }.
+core-ai-could-not-finish-the-request-check = { $name } nu a putut finaliza solicitarea. Verificați autentificarea și modelul în { core-ai-settings }.
+core-ai-gitcraft-could-not-start = GitCraft nu a putut porni { $name }.
+core-ai-timed-out-try-again-or-send = { $name } Timp de așteptare expirat. Încercați din nou sau trimiteți un set mai mic de modificări.
+core-ai-gitcraft-could-not-wait-for = GitCraft nu a putut aștepta pentru { $name }.
+core-ai-could-not-send-the-ai-prompt = Nu s-a putut trimite promptul AI.
+core-ai-the-ai-process-did-not-receive = Procesul AI nu a primit solicitarea completă.
+core-ai-could-not-read-the-ai-response = Nu s-a putut citi răspunsul AI.
+core-ai-the-ai-process-returned-too-much = Procesul AI a returnat prea multă ieșire.
+core-ai-could-not-read-the-selected-changes = Nu s-au putut citi modificările selectate pentru contextul AI.
+core-ai-the-ai-file-preview-expired-review = Previzualizarea fișierului AI a expirat. Revizuiți fișierele din nou înainte de a le trimite.
+core-ai-invalid-ai-endpoint-url = URL-ul de punct final AI este nevalid.
+core-ai-could-not-locate-the-model-list = Nu s-a putut localiza lista de modele pentru acest punct final.
+core-ai-save-your-api-key-first-then = Salvați cheia API { $name } mai întâi, apoi faceți fetch de modele.
+core-ai-redirected-the-model-request-set-the = { $name } a redirecționat cererea de model. Setați punctul final la adresa finală.
+core-ai-rejected-access-to-the-model-list = { $name } accesul la lista de modele a fost refuzat. Verificați cheia API salvată.
+core-ai-does-not-expose-a-model-list = { $name } nu expune o listă de modele la acest punct final. Puteți introduce în continuare un ID de model manual.
+core-ai-returned-http-while-listing-models = { $name } a returnat HTTP { $code } în timp ce listați modele.
+core-ai-returned-a-model-list-larger-than = { $name } a returnat o listă de modele mai mare de 4 MB.
+core-ai-did-not-return-a-readable-model = { $name } nu a returnat o listă de modele lizibilă.
+core-ai-did-not-return-a-model-list = { $name } nu a returnat o listă de modele. Puteţi introduce manual un ID de model.
+core-ai-the-model-list-did-not-include = Lista de modele nu a inclus pagina următoare.
+core-ai-the-model-server-returned-the-same = Serverul modelului a returnat aceeași pagină de două ori.
+core-ai-the-model-list-exceeded-the-page = Lista de modele a depășit limita de pagini. Introduceți manual un ID de model.
+core-ai-could-not-read-codex-config = Nu a putut citi configurația Codex la { $file }: { $error }
+core-ai-invalid-codex-config = Configurația Codex la { $file } nu este TOML valid, deci GitCraft a lăsat-o neschimbată: { $error }

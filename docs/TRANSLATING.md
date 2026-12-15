@@ -2,7 +2,11 @@
 
 GitCraft's interface text lives in [Fluent](https://projectfluent.org/fluent/guide/) catalogs in [crates/gitcraft-l10n/locales](../crates/gitcraft-l10n/locales), one directory per language. English in `locales/en/` is the source text. A message that a language hasn't translated yet shows in English, so a partial translation is safe to ship.
 
-The language is chosen under **Preferences > UI Customization > Language**. **System language** uses the first of the system's preferred languages that GitCraft offers; for Chinese it picks Traditional characters for Taiwan, Hong Kong and Macau and Simplified characters elsewhere, unless the system names the script. Spell checking in the commit message follows the interface language. There is no Chinese dictionary, so the Chinese interface checks English words, and Chinese, Japanese and Korean text is never marked.
+Choose a language under **Preferences > UI Customization > Language**. **System language** uses the first of the system's preferred languages that GitCraft offers. Portuguese uses Brazilian Portuguese (`pt-BR`). Chinese uses Traditional characters for Taiwan, Hong Kong and Macau and Simplified characters elsewhere, unless the system names the script. Commit messages use the Spanish or French spelling dictionary when that interface language is selected and the English dictionary otherwise. Chinese, Japanese and Korean text is never marked.
+
+The initial translations for `ar`, `cs`, `de`, `el`, `fa`, `hi`, `hu`, `id`, `it`, `ja`, `ko`, `nl`, `pl`, `pt-BR`, `ro`, `ru`, `sv`, `th`, `tr`, `uk` and `vi` are machine-assisted. Native speakers can help by checking Git terms and action labels against the English catalog in context. Run `gitcraft --help` to see all language codes, or try one without changing your preferences with `gitcraft --language pt-BR`.
+
+Arabic and Persian use bidirectional text in the existing window layout. Fluent isolates embedded values such as branch names so that punctuation and numbers stay in order. Keep variables in logical reading order. Hindi, Thai, Japanese, Korean and Chinese rely on installed system fonts. On Linux, install Noto Sans Devanagari, Noto Sans Thai or Noto Sans CJK if those characters are missing.
 
 ## Where the text is
 
@@ -127,7 +131,7 @@ Look at long text in the narrowest places: the toolbar, the tabs, the left panel
 
 ## Add a language
 
-1. Add it to `Language` in [crates/gitcraft-l10n/src/lib.rs](../crates/gitcraft-l10n/src/lib.rs). Set its code, its name in its own language, and its place in `Language::OFFERED`, which sets the order Preferences lists it in. `Language::for_tag` matches a system tag by its language subtag; a language written in more than one script, as Chinese is, also needs the script and region rules there.
+1. Add an entry to `languages!` in [crates/gitcraft-l10n/src/lib.rs](../crates/gitcraft-l10n/src/lib.rs) with its code and its name in its own language. The order of entries determines the order in Preferences. Keep English first. `Language::for_tag` matches a system tag by its language subtag. Add rules there for a catalog with a region or script subtag.
 2. Create `locales/<code>/` with at least one translated file.
 3. Check the fonts. The bundled fonts cover Latin, Greek and Cyrillic. [fonts.rs](../crates/gitcraft/src/app/fonts.rs) adds the system's CJK fonts and orders the Han forms by the interface language.
 4. Optionally add a spelling dictionary in [spelling.rs](../crates/gitcraft/src/app/right/spelling.rs). Put its licence beside it in `assets/dictionaries/`, list it in that folder's README, and add the licence files to both the packager `resources` and the RPM `assets` in [crates/gitcraft/Cargo.toml](../crates/gitcraft/Cargo.toml), so every installer ships them.
