@@ -1,0 +1,2 @@
+# Exclude localization catalogs from GitHub language statistics.
+*.ftl -linguist-detectable
