@@ -1,0 +1,1 @@
+On Linux with an NVIDIA graphics card under Wayland, GitCraft no longer freezes or crashes after its window was minimized or hidden on another workspace. It draws without waiting for the display's refresh there.

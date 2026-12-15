@@ -159,7 +159,7 @@ fn main() {
     if opts.screenshot.is_none() {
         macos::handle_links();
     }
-    let no_vsync = opts.screenshot.is_some() || app::bench::scrolling();
+    let no_vsync = opts.screenshot.is_some() || app::bench::scrolling() || nvidia_on_wayland();
     if opts.theme.clone().unwrap_or_else(|| store.theme()) == "system" {
         app::theme::prestart();
     }
@@ -197,6 +197,14 @@ fn main() {
     }
 }
 
+/// On Wayland with NVIDIA's driver, waiting for the display can block the next frame forever
+/// while the window is hidden, as when it is minimized or on another workspace.
+fn nvidia_on_wayland() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::path::Path::new("/proc/driver/nvidia").exists()
+}
+
 /// On Windows, the GPU that Windows gives apps by default, as other apps get: drawing on
 /// another GPU than the one driving the window's display copies every frame across, and on
 /// laptops with two GPUs those copies can arrive half drawn. Elsewhere, the power-saving GPU:
@@ -216,7 +224,7 @@ fn graphics(backends: egui_wgpu::wgpu::Backends, no_vsync: bool) -> egui_wgpu::W
     setup.device_descriptor = std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..device(adapter) });
     let mut options = egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() };
     if no_vsync {
-        // A picture-taking run, or the scroll benchmark, must not wait on the display.
+        // A picture-taking run, the scroll benchmark, or NVIDIA on Wayland must not wait on the display.
         options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
     options
