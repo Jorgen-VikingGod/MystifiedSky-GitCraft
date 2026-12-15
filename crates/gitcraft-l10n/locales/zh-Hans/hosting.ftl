@@ -260,3 +260,5 @@ hosting-connect-an-integration = 连接集成
 hosting-select-an-integration = 选择集成
 hosting-is-in-draft = { $repository }#{ $number } 是草稿
 hosting-no-pull-requests = 没有拉取请求
+hosting-reviewed-file = 标记为已审查
+hosting-saved-review-count = 此个人资料中已审查 { $reviewed } 个文件，共加载 { $total } 个文件

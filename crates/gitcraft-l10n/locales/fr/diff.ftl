@@ -286,6 +286,10 @@ diff-select-all = Tout sélectionner
 
 diff-diff-overview = Aperçu du diff
 diff-minimap = Minimap
+diff-minimap-status = À gauche, le vert indique les ajouts, le bleu les modifications et le rouge les suppressions. À droite, la première colonne indique les changements indexés et la seconde les changements non indexés.
+diff-gutter-staged = Modification indexée. Faites un clic droit pour désindexer le bloc.
+diff-gutter-unstaged = Modification non indexée. Faites un clic droit pour voir les actions disponibles sur le bloc.
+diff-gutter-hunk = Bloc { $number }
 
 ## unicode_highlight.rs
 
@@ -293,3 +297,80 @@ diff-more-unicode-characters-in-this-file = D’autres caractères Unicode dans 
 diff-invisible-unicode-character-u = Caractère Unicode invisible U+{ $code }
 diff-unicode-character-u-resembles = Le caractère Unicode U+{ $code } ressemble à { $other }
 diff-unicode-character-u-resembles-u = Le caractère Unicode U+{ $code } ressemble à U+{ $other }
+
+diff-outline = Plan
+diff-filter-symbols = Filtrer les déclarations et les titres
+diff-outline-empty = Aucune déclaration ni aucun titre ne correspond.
+diff-outline-limit = Résultats parmi les { $count } premières entrées.
+diff-outline-entry = { $line }  { $label }
+
+diff-search-every-line = Toutes les lignes
+diff-search-deletions = Lignes supprimées
+diff-search-additions = Lignes ajoutées
+diff-search-context = Lignes inchangées
+
+diff-inline-blame = Blame en ligne
+diff-inline-blame-paused = Le blame en ligne est suspendu tant que ce fichier contient des modifications non enregistrées.
+diff-inline-blame-stale = Les informations de blame ne correspondent plus à ce fichier. Actualisez le diff pour réessayer.
+
+diff-json-compare = Comparer les valeurs JSON
+diff-json-invalid = Les deux versions doivent contenir du JSON valide. Utilisez le diff textuel pour examiner ces modifications.
+diff-json-same = Les valeurs JSON obtenues après analyse sont identiques. Consultez le diff textuel pour repérer les clés en double et les différences de précision numérique.
+diff-json-shortened = … Ouvrez le diff textuel pour examiner les autres modifications.
+diff-json-result =
+    Chaque chemin indique l’ancienne valeur (-) et la nouvelle (+). Les éléments des tableaux sont comparés par position. Si une clé apparaît plusieurs fois, la dernière valeur est retenue.
+
+    { $changes }
+
+diff-external-update = Le fichier a été modifié en dehors de GitCraft ou n’a pas pu être vérifié. Vérifiez la version sur le disque avant d’enregistrer.
+diff-copy-unsaved = Copier le texte non enregistré
+diff-reload-working = Recharger depuis le disque
+diff-format-buffer = Formater avec un outil externe
+diff-formatter-error = Échec du formatage
+diff-formatter-unchanged = L’outil de formatage a renvoyé le même texte.
+diff-formatter-title = Aperçu du texte formaté
+diff-formatter-review = Vérifiez le texte formaté. L’appliquer modifie le brouillon. Enregistrez ensuite le fichier pour écrire les modifications sur le disque.
+diff-formatter-apply = Appliquer au brouillon
+diff-formatter-final-newline = avec saut de ligne final
+diff-formatter-no-final-newline = sans saut de ligne final
+diff-formatter-endings = LF × { $lf }, CRLF × { $crlf }, { $final_break }
+diff-formatter-endings-before = Fins de ligne actuelles : { $details }
+diff-formatter-endings-after = Fins de ligne après formatage : { $details }
+diff-ignore-blank-lines = Ignorer les modifications des lignes vides
+diff-character-marks = Surligner les caractères modifiés dans les mots
+
+diff-recovery-found = GitCraft a trouvé un brouillon non enregistré pour ce fichier. Sa restauration laisse le fichier sur le disque intact.
+diff-recovery-restore = Restaurer le brouillon
+diff-recovery-remove = Supprimer le brouillon enregistré
+diff-recovery-unavailable = La copie de sauvegarde du brouillon est indisponible. Le fichier est peut-être en cours de modification dans une autre fenêtre ou l’écriture de la copie a échoué.
+diff-recovery-conflict = Le fichier sur le disque a changé. Copiez le texte ci-dessous avant de fermer ce brouillon. GitCraft conservera la version sur le disque.
+diff-recovery-loading = Recherche d’un brouillon non enregistré…
+diff-recovery-cleanup = GitCraft n’a pas pu supprimer la copie de sauvegarde. Rouvrez le fichier pour examiner le brouillon enregistré ou réessayez de le supprimer.
+diff-recovery-retry = Réessayer de sauvegarder le brouillon
+
+diff-structure-title = Modifications de la structure de { $file }
+diff-structure-limit = La comparaison accepte jusqu’à 1 Mio par version du fichier.
+diff-compare-toml = Comparer les valeurs TOML
+diff-compare-json-lines = Comparer des fichiers JSON Lines
+diff-compare-blocks = Comparer les déclarations
+diff-json-lines-invalid = Chaque ligne des deux fichiers doit contenir une seule valeur JSON.
+diff-json-lines-result =
+    Le premier nombre du chemin est l’indice de l’enregistrement, à partir de zéro. Le signe - indique les anciennes valeurs et le signe + les nouvelles. Si une clé apparaît plusieurs fois, la dernière valeur est retenue.
+
+    { $changes }
+diff-toml-limit = Les entrées TOML sont trop nombreuses ou leurs chemins sont trop longs. Utilisez le diff textuel.
+diff-toml-invalid = Les deux versions doivent contenir du TOML valide.
+diff-toml-same = Les valeurs TOML obtenues après analyse sont identiques. Les commentaires et l’ordre des clés sont ignorés.
+diff-toml-result =
+    Chaque chemin indique l’ancienne valeur (-) et la nouvelle (+). Les indices des tableaux commencent à zéro.
+
+    { $changes }
+diff-structure-source-limit = La comparaison accepte jusqu’à 20 000 lignes par version, avec au maximum 2 000 octets par ligne.
+diff-structure-no-blocks = Aucun bloc nommé n’a été reconnu. Consultez le diff textuel.
+diff-structure-order = L’ordre des déclarations a changé.
+diff-structure-other = Le texte ou la mise en page a changé en dehors des blocs reconnus.
+diff-structure-same-blocks = Les déclarations reconnues sont identiques. Consultez le diff textuel pour plus de détails.
+diff-structure-blocks =
+    Plages de lignes avant (-) et après (+) modification des déclarations. Ce résumé reconnaît les blocs nommés dont l’accolade ouvrante se trouve sur la ligne de déclaration. Il compare leur texte, y compris la mise en forme.
+
+    { $changes }

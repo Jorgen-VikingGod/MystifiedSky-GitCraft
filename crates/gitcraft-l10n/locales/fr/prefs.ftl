@@ -289,6 +289,7 @@ prefs-show-commit-tree-in-graph = Afficher l’arborescence du commit dans le gr
 prefs-compact-graph-column = Colonne de graphe compacte
 prefs-reset-columns-to-default-layout = Réinitialiser les colonnes à la disposition par défaut
 prefs-reset-columns-to-compact-layout = Réinitialiser les colonnes à la disposition compacte
+prefs-avatar-lookup-help = Lorsque les avatars sont activés, GitHub reçoit les identifiants de commit, GitLab les adresses e-mail des auteurs et Gravatar les empreintes de ces adresses. Les images sont mises en cache localement.
 prefs-display-author-initials-and-generic-remote = Afficher les initiales des auteurs et une icône de distant générique au lieu des avatars
 prefs-show-ghost-branch-tag-when-hovering = Afficher une branche/étiquette fantôme au survol ou à la sélection d’un commit
 prefs-highlight-associated-rows-when-hovering-over = Mettre en évidence les lignes associées au survol d’une branche
@@ -684,3 +685,17 @@ prefs-selected-commit = Commit sélectionné
 prefs-fix-keyboard-navigation = Correction de la navigation au clavier
 prefs-conflicts-need-attention = Des conflits demandent votre attention
 prefs-discard-changes = Abandonner les modifications
+
+prefs-formatter = Outil de formatage externe
+prefs-formatter-help = Choisissez un programme de confiance. La commande « Formater avec un outil externe » envoie le texte actuel sur son entrée standard et affiche un aperçu de sa sortie standard.
+prefs-formatter-args = Arguments de l’outil de formatage
+prefs-formatter-args-help = Mettez entre guillemets les arguments contenant des espaces. L’outil s’exécute dans un dossier temporaire et GitCraft ne lui transmet aucun fichier en argument.
+
+prefs-vscode-theme = Couleurs de syntaxe de VS Code
+prefs-vscode-default = Suivre le thème de GitCraft
+prefs-vscode-help = Choisissez un thème de couleurs de VS Code, VS Code Insiders ou VSCodium. Pour garder le texte lisible, choisissez un thème clair ou sombre selon l’apparence de la fenêtre.
+prefs-vscode-empty = Aucun thème de couleurs de VS Code installé n’a été trouvé.
+prefs-vscode-missing = Impossible de charger ce thème. GitCraft utilise ses propres couleurs.
+prefs-vscode-window = Utiliser les couleurs de fenêtre de VS Code
+prefs-vscode-window-help = Appliquer aussi le thème sélectionné à l’arrière-plan de l’éditeur, à la sélection, à la barre latérale et aux autres couleurs de la fenêtre.
+prefs-vscode-rescan = Rechercher à nouveau les thèmes installés

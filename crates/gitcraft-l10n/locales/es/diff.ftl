@@ -262,7 +262,88 @@ diff-copy = Copiar
 diff-select-all = Seleccionar todo
 diff-diff-overview = Resumen del diff
 diff-minimap = Minimapa
+diff-minimap-status = A la izquierda, el verde indica adiciones, el azul modificaciones y el rojo eliminaciones. De las dos franjas de la derecha, la primera muestra los cambios preparados y la segunda los que están sin preparar.
+diff-gutter-staged = Cambio preparado. Haz clic con el botón derecho para retirar el fragmento.
+diff-gutter-unstaged = Cambio sin preparar. Haz clic con el botón derecho para ver las acciones del fragmento.
+diff-gutter-hunk = Fragmento { $number }
 diff-more-unicode-characters-in-this-file = Hay más caracteres Unicode en este archivo. Se muestran las primeras 1000 coincidencias.
 diff-invisible-unicode-character-u = Carácter Unicode invisible U+{ $code }
 diff-unicode-character-u-resembles = El carácter Unicode U+{ $code } se parece a { $other }
 diff-unicode-character-u-resembles-u = El carácter Unicode U+{ $code } se parece a U+{ $other }
+
+diff-outline = Esquema
+diff-filter-symbols = Filtrar declaraciones y encabezados
+diff-outline-empty = No hay declaraciones ni encabezados que coincidan.
+diff-outline-limit = Se muestran los resultados de las primeras { $count } entradas.
+diff-outline-entry = { $line }  { $label }
+
+diff-search-every-line = Todas las líneas
+diff-search-deletions = Líneas eliminadas
+diff-search-additions = Líneas añadidas
+diff-search-context = Líneas sin cambios
+
+diff-inline-blame = Autoría en línea
+diff-inline-blame-paused = La autoría en línea está en pausa mientras este archivo tenga cambios sin guardar.
+diff-inline-blame-stale = La información de autoría ya no coincide con este archivo. Actualiza el diff para volver a intentarlo.
+
+diff-json-compare = Comparar valores JSON
+diff-json-invalid = Ambas versiones deben contener JSON válido. Usa el diff de texto para revisar estos cambios.
+diff-json-same = Los valores JSON analizados coinciden. Comprueba en el diff de texto si hay claves duplicadas o diferencias en la precisión de los números.
+diff-json-shortened = … Abre el diff de texto para revisar los demás cambios.
+diff-json-result =
+    Cada ruta muestra el valor anterior (-) y el nuevo (+). Los elementos de los arrays se comparan por posición. Si una clave se repite, se usa el último valor.
+
+    { $changes }
+
+diff-external-update = El archivo cambió fuera de GitCraft o no se pudo verificar. Comprueba la versión del disco antes de guardar.
+diff-copy-unsaved = Copiar el texto sin guardar
+diff-reload-working = Volver a cargar desde el disco
+diff-format-buffer = Formatear con una herramienta externa
+diff-formatter-error = Error al formatear
+diff-formatter-unchanged = El formateador devolvió el mismo texto.
+diff-formatter-title = Vista previa del texto formateado
+diff-formatter-review = Revisa el texto formateado. Al aplicarlo se modifica el borrador. Para escribir los cambios en el archivo, guárdalo por separado.
+diff-formatter-apply = Aplicar al borrador
+diff-formatter-final-newline = con salto de línea final
+diff-formatter-no-final-newline = sin salto de línea final
+diff-formatter-endings = LF × { $lf }, CRLF × { $crlf }, { $final_break }
+diff-formatter-endings-before = Finales de línea actuales: { $details }
+diff-formatter-endings-after = Finales de línea tras el formateo: { $details }
+diff-ignore-blank-lines = Ignorar los cambios en líneas en blanco
+diff-character-marks = Resaltar los caracteres modificados dentro de las palabras
+
+diff-recovery-found = GitCraft encontró un borrador sin guardar de este archivo. Restaurarlo no modifica el archivo del disco.
+diff-recovery-restore = Restaurar el borrador
+diff-recovery-remove = Eliminar el borrador guardado
+diff-recovery-unavailable = La copia de seguridad del borrador no está disponible. Puede que otra ventana esté editando este archivo o que no se haya podido escribir la copia.
+diff-recovery-conflict = El archivo del disco ha cambiado. Copia el texto que aparece a continuación antes de cerrar este borrador. GitCraft conservará la versión del disco.
+diff-recovery-loading = Buscando un borrador sin guardar…
+diff-recovery-cleanup = GitCraft no pudo eliminar la copia de seguridad. Vuelve a abrir el archivo para revisar el borrador guardado o intenta eliminarlo de nuevo.
+diff-recovery-retry = Reintentar la copia de seguridad del borrador
+
+diff-structure-title = Cambios en la estructura de { $file }
+diff-structure-limit = Se pueden comparar archivos de hasta 1 MiB por versión.
+diff-compare-toml = Comparar valores TOML
+diff-compare-json-lines = Comparar JSON Lines
+diff-compare-blocks = Comparar declaraciones
+diff-json-lines-invalid = Cada línea de ambos archivos debe contener un único valor JSON.
+diff-json-lines-result =
+    El primer número de la ruta es el índice del registro, que empieza en cero. Los valores anteriores se marcan con - y los nuevos con +. Si una clave se repite, se usa el último valor.
+
+    { $changes }
+diff-toml-limit = Hay demasiadas entradas TOML o sus rutas son demasiado largas. Usa el diff de texto.
+diff-toml-invalid = Ambas versiones deben contener TOML válido.
+diff-toml-same = Los valores TOML analizados coinciden. Se ignoran los comentarios y el orden de las claves.
+diff-toml-result =
+    Cada ruta muestra el valor anterior (-) y el nuevo (+). Los índices de los arrays empiezan en cero.
+
+    { $changes }
+diff-structure-source-limit = Se pueden comparar hasta 20 000 líneas por versión, con un máximo de 2000 bytes por línea.
+diff-structure-no-blocks = No se reconoció ningún bloque con nombre. Consulta el diff de texto.
+diff-structure-order = Cambió el orden de las declaraciones.
+diff-structure-other = Cambió el texto o la disposición fuera de los bloques reconocidos.
+diff-structure-same-blocks = Las declaraciones reconocidas coinciden. Consulta el diff de texto para ver los detalles.
+diff-structure-blocks =
+    Intervalos de líneas anteriores (-) y nuevos (+) de las declaraciones modificadas. Este resumen reconoce los bloques con nombre cuya llave de apertura está en la línea de la declaración. Compara el texto de esos bloques, incluido el formato.
+
+    { $changes }

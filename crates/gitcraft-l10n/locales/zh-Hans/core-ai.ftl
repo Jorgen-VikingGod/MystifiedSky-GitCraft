@@ -113,3 +113,5 @@ core-ai-did-not-return-a-model-list = { $name } 没有返回模型列表。你�
 core-ai-the-model-list-did-not-include = 模型列表没有包含下一页。
 core-ai-the-model-server-returned-the-same = 模型服务器两次返回了同一页。
 core-ai-the-model-list-exceeded-the-page = 模型列表超出了页数限制。请手动输入模型 ID。
+core-ai-could-not-read-codex-config = 无法读取 { $file } 中的 Codex 配置：{ $error }
+core-ai-invalid-codex-config = { $file } 中的 Codex 配置不是有效的 TOML，GitCraft 未对其进行修改：{ $error }

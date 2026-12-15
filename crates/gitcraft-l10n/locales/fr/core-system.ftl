@@ -413,4 +413,21 @@ core-system-the-worktree-is-locked-or-its = Le worktree est verrouillé ou son l
 core-system-the-worktree-registration-is-ambiguous-or = L’enregistrement du worktree est ambigu ou redirigé.
 core-system-gits-registration-for-this-folder-could = L’enregistrement Git de ce dossier est introuvable.
 core-system-the-worktree-was-reconnected-or-locked = Le worktree a été reconnecté ou verrouillé. Actualisez et réessayez.
+core-system-runtime-directory-not-private = Le répertoire d’exécution { $path } doit appartenir à l’utilisateur actuel et avoir les permissions 0700.
+core-system-storage-directory-changed = Le répertoire de stockage { $path } a changé. Redémarrez GitCraft avant d’y enregistrer des données.
+core-system-storage-entry-not-file = L’entrée de stockage { $path } n’est pas un fichier ordinaire.
+core-system-storage-entry-not-owned = L’entrée de stockage { $path } doit appartenir à l’utilisateur actuel. Les autres utilisateurs ne doivent pas pouvoir y écrire.
+core-system-storage-record-invalid = Les métadonnées de stockage dans { $path } sont invalides ou incompatibles. Restaurez-les avant de continuer.
+core-system-storage-lock-not-owned = Le verrou de stockage { $path } doit appartenir à l’utilisateur actuel.
+core-system-storage-directory-not-owned = Le répertoire de stockage { $path } doit appartenir à l’utilisateur actuel.
+
+core-system-migration-conflict = La migration consignée dans { $path } entre en conflit avec ce profil. Rétablissez les emplacements d’origine ou récupérez manuellement le profil incomplet.
+core-system-migration-no-readable-preferences = Impossible de lire les préférences ou la sauvegarde de l’ancien profil sélectionné. Récupérez ses paramètres avant de démarrer GitCraft.
+core-system-sample-path-not-utf8 = Le chemin du dossier de données { $path } contient des caractères que GitCraft ne peut pas transmettre à Git. Impossible d’y créer le projet d’exemple.
+
+core-system-formatter-executable = Sélectionnez l’exécutable de l’outil de formatage en indiquant son chemin absolu.
+core-system-formatter-input-limit = L’outil de formatage externe accepte les fichiers jusqu’à 1 Mio.
+core-system-formatter-failed = L’outil de formatage externe a échoué. { $error }
+core-system-formatter-invalid = L’outil de formatage a renvoyé un texte vide ou un encodage UTF-8 invalide.
+core-system-formatter-output-limit = L’outil de formatage a dépassé la limite de sortie.
 core-system-duplicate-job = Cette opération Git est déjà en cours.

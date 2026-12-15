@@ -6,6 +6,7 @@ core-hosting-already-exists = { $file } 已存在
 core-hosting-could-not-generate-the-ssh-key = 无法生成 SSH 密钥。{ $message }
 core-hosting-the-ssh-key-was-created-start = SSH 密钥已创建。请启动 SSH 代理以添加它。{ $error }
 core-hosting-choose-an-ssh-public-key-file = 请选择 SSH 公钥文件（.pub）。
+core-hosting-avatar-response = 头像服务返回了 { $status }。
 core-hosting-the-picture-is-too-large = 图片太大。
 # Where hosting accounts are connected. Use the translated Preferences window title and Integrations section name.
 core-hosting-settings = 偏好设置 > 集成
@@ -110,6 +111,7 @@ core-hosting-the-merge-request-must-be-open = 合并请求必须处于打开状�
 core-hosting-the-review-decision-was-saved-the = 审阅结论已保存，但无法发布摘要评论：{ $error }
 core-hosting-gitlab-did-not-return-an-available = GitLab 没有返回可用的差异版本。
 core-hosting-the-file-is-no-longer-in = 该文件已不在差异中。
+core-hosting-review-comparison-changed = 仓库或拉取请求的比较内容已更改。请在提交审查前先刷新审查内容。
 core-hosting-the-pull-request-source-changed-after = 审阅后拉取请求的来源发生了变化。合并前请刷新。
 core-hosting-the-hosting-service-has-not-confirmed = 托管服务尚未确认此拉取请求已合并。
 core-hosting-the-merged-source-is-different-from = 合并的来源与审阅过的提交不同。删除前请检查该分支。

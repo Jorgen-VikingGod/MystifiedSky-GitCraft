@@ -273,6 +273,7 @@ prefs-show-commit-tree-in-graph = 在图表中显示提交树
 prefs-compact-graph-column = 紧凑图表列
 prefs-reset-columns-to-default-layout = 将列重置为默认布局
 prefs-reset-columns-to-compact-layout = 将列重置为紧凑布局
+prefs-avatar-lookup-help = 启用头像后，GitHub 会收到提交 ID，GitLab 会收到作者的电子邮件地址，Gravatar 会收到这些地址的哈希值。图片会缓存在本地。
 prefs-display-author-initials-and-generic-remote = 显示作者姓名首字母和通用远程图标，而不是头像
 prefs-show-ghost-branch-tag-when-hovering = 悬停或选择提交时显示虚影分支/标签
 prefs-highlight-associated-rows-when-hovering-over = 悬停在分支上时高亮相关的行
@@ -660,3 +661,17 @@ prefs-selected-commit = 所选提交
 prefs-fix-keyboard-navigation = 修复键盘导航
 prefs-conflicts-need-attention = 冲突需要处理
 prefs-discard-changes = 丢弃更改
+
+prefs-formatter = 外部格式化工具
+prefs-formatter-help = 请选择可信的程序。“使用外部工具格式化”会将当前文本发送到该程序的标准输入，并预览其标准输出。
+prefs-formatter-args = 格式化工具参数
+prefs-formatter-args-help = 含空格的参数请用引号括起来。格式化工具在临时文件夹中运行，GitCraft 不会向其传递文件参数。
+
+prefs-vscode-theme = VS Code 语法高亮颜色
+prefs-vscode-default = 跟随 GitCraft 主题
+prefs-vscode-help = 从 VS Code、VS Code Insiders 或 VSCodium 中选择颜色主题。为便于阅读，请选择与窗口的浅色或深色外观相匹配的主题。
+prefs-vscode-empty = 未找到已安装的 VS Code 颜色主题。
+prefs-vscode-missing = 无法加载此主题。GitCraft 正在使用自己的配色。
+prefs-vscode-window = 使用 VS Code 的窗口颜色
+prefs-vscode-window-help = 将所选主题同时应用于编辑器背景、选区、侧边栏和窗口的其他颜色。
+prefs-vscode-rescan = 重新扫描已安装的主题

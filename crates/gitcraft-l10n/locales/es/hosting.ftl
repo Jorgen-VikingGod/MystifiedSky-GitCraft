@@ -251,3 +251,9 @@ hosting-connect-an-integration = Conectar una integración
 hosting-select-an-integration = Selecciona una integración
 hosting-is-in-draft = { $repository }#{ $number } está en borrador
 hosting-no-pull-requests = No hay pull requests
+hosting-reviewed-file = Marcar como revisado
+hosting-saved-review-count =
+    { $total ->
+        [one] Archivos revisados en este perfil: { $reviewed } de { $total } archivo cargado
+       *[other] Archivos revisados en este perfil: { $reviewed } de { $total } archivos cargados
+    }

@@ -738,7 +738,22 @@ commands-home-end-keys = Home / End
 commands-select-the-first-or-last-graph-row = Sélectionner la première ou la dernière ligne chargée du graphe
 commands-clear-the-graph-selection-or-close = Effacer la sélection du graphe ou fermer la vue active
 commands-commit-from-the-summary-or-description = Valider depuis le résumé ou la description
+commands-discard-review-details =
+    { $prompt }
+
+    { $items }
+commands-discard-inverse-preview =
+    Modifications qui seront appliquées à { $file } (+ rétablit une ligne, - la supprime)
+
+    { $changes }
+commands-discard-preview-limited = L’aperçu a été abrégé. L’action porte sur toute la sélection.
 commands-select-the-line-in-the-file-editor = Sélectionner la ligne dans l’éditeur de fichiers, puis la suivante
 commands-insert-a-line-below-or-above-in-the = Insérer une ligne en dessous ou au-dessus dans l’éditeur de fichiers
 commands-indent-or-outdent-lines-in-the-file = Augmenter ou réduire le retrait des lignes dans l’éditeur de fichiers
 commands-expand-or-shrink-the-selection-in-the = Étendre ou réduire la sélection dans l’éditeur de fichiers
+commands-discard-inverse-with-mode =
+    L’abandon de ces lignes dans { $file } annule aussi la modification suivante du mode du fichier.
+    { $mode }
+
+    Lignes à rétablir (+) ou à supprimer (-)
+    { $changes }

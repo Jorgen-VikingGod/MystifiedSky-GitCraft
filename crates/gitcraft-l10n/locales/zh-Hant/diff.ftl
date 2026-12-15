@@ -218,8 +218,89 @@ diff-select-all = 全選
 
 diff-diff-overview = 差異概覽
 diff-minimap = 縮圖
+diff-minimap-status = 左側以綠色標示新增內容，藍色標示修改內容，紅色標示刪除內容。右側兩欄依序顯示已暫存及未暫存的變更。
+diff-gutter-staged = 已暫存的變更。按一下滑鼠右鍵可取消暫存此程式碼區塊。
+diff-gutter-unstaged = 未暫存的變更。按一下滑鼠右鍵可查看程式碼區塊的操作。
+diff-gutter-hunk = 程式碼區塊 { $number }
 
 diff-more-unicode-characters-in-this-file = 此檔案中還有更多 Unicode 字元。僅顯示前 1,000 個符合項。
 diff-invisible-unicode-character-u = 不可見的 Unicode 字元 U+{ $code }
 diff-unicode-character-u-resembles = Unicode 字元 U+{ $code } 與 { $other } 相似
 diff-unicode-character-u-resembles-u = Unicode 字元 U+{ $code } 與 U+{ $other } 相似
+
+diff-outline = 大綱
+diff-filter-symbols = 篩選宣告和標題
+diff-outline-empty = 沒有符合的宣告或標題。
+diff-outline-limit = 僅顯示前 { $count } 個項目中的結果。
+diff-outline-entry = { $line }  { $label }
+
+diff-search-every-line = 所有行
+diff-search-deletions = 已刪除的行
+diff-search-additions = 新增的行
+diff-search-context = 未變更的行
+
+diff-inline-blame = 行內追溯
+diff-inline-blame-paused = 此檔案有未儲存的變更，行內追溯已暫停。
+diff-inline-blame-stale = 追溯資訊已與此檔案不符。請重新整理差異後再試一次。
+
+diff-json-compare = 比較 JSON 值
+diff-json-invalid = 兩個版本都必須包含有效的 JSON。請使用文字差異檢視這些變更。
+diff-json-same = 剖析後的 JSON 值相同。請在文字差異中檢查是否有重複的索引鍵或數值精確度差異。
+diff-json-shortened = … 開啟文字差異以檢視其餘變更。
+diff-json-result =
+    每個路徑都會顯示原值 (-) 和新值 (+)。陣列元素依位置比較。索引鍵重複時會使用最後一個值。
+
+    { $changes }
+
+diff-external-update = 檔案已在 GitCraft 外部遭到修改，或無法驗證。儲存前請檢查磁碟上的版本。
+diff-copy-unsaved = 複製未儲存的文字
+diff-reload-working = 從磁碟重新載入
+diff-format-buffer = 使用外部工具格式化
+diff-formatter-error = 格式化失敗
+diff-formatter-unchanged = 格式化工具傳回的文字與原文相同。
+diff-formatter-title = 預覽格式化後的文字
+diff-formatter-review = 請檢查格式化後的文字。套用後會修改草稿。若要將變更寫入檔案，請另行儲存。
+diff-formatter-apply = 套用至草稿
+diff-formatter-final-newline = 結尾有換行字元
+diff-formatter-no-final-newline = 結尾沒有換行字元
+diff-formatter-endings = LF × { $lf }, CRLF × { $crlf }, { $final_break }
+diff-formatter-endings-before = 目前的換行字元：{ $details }
+diff-formatter-endings-after = 格式化後的換行字元：{ $details }
+diff-ignore-blank-lines = 忽略空白行變更
+diff-character-marks = 醒目提示單字中變更的字元
+
+diff-recovery-found = GitCraft 找到了此檔案尚未儲存的草稿。還原草稿不會變更磁碟上的檔案。
+diff-recovery-restore = 還原草稿
+diff-recovery-remove = 刪除已儲存的草稿
+diff-recovery-unavailable = 草稿備份無法使用。其他視窗可能正在編輯此檔案，或備份寫入失敗。
+diff-recovery-conflict = 磁碟上的檔案已變更。關閉此草稿前，請複製下方文字。GitCraft 會保留磁碟上的版本。
+diff-recovery-loading = 正在檢查是否有未儲存的草稿…
+diff-recovery-cleanup = GitCraft 無法刪除備份。請重新開啟檔案以檢視已儲存的草稿，或再次嘗試刪除草稿。
+diff-recovery-retry = 重試備份草稿
+
+diff-structure-title = { $file } 的結構變更
+diff-structure-limit = 可比較每個版本不超過 1 MiB 的檔案。
+diff-compare-toml = 比較 TOML 值
+diff-compare-json-lines = 比較 JSON Lines
+diff-compare-blocks = 比較宣告
+diff-json-lines-invalid = 兩個檔案的每一行都必須包含且僅包含一個 JSON 值。
+diff-json-lines-result =
+    路徑中的第一個數字是記錄索引，從零開始。- 表示原值，+ 表示新值。索引鍵重複時會使用最後一個值。
+
+    { $changes }
+diff-toml-limit = TOML 項目過多或路徑過長。請改用文字差異。
+diff-toml-invalid = 兩個版本都必須包含有效的 TOML。
+diff-toml-same = 剖析後的 TOML 值相同。已忽略註解和索引鍵的順序。
+diff-toml-result =
+    每個路徑都會顯示原值 (-) 和新值 (+)。陣列索引從零開始。
+
+    { $changes }
+diff-structure-source-limit = 每個版本最多可比較 20,000 行，每行最多 2,000 位元組。
+diff-structure-no-blocks = 未辨識出任何具名區塊。請檢視文字差異。
+diff-structure-order = 宣告順序已變更。
+diff-structure-other = 已辨識區塊以外的文字或版面配置已有變更。
+diff-structure-same-blocks = 辨識出的宣告相同。請檢視文字差異以瞭解詳情。
+diff-structure-blocks =
+    已修改宣告的原始行號範圍 (-) 和新行號範圍 (+)。此摘要可辨識左大括號位於宣告行的具名區塊，並比較其文字，包括格式。
+
+    { $changes }

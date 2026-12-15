@@ -12,6 +12,7 @@ core-hosting-already-exists = { $file } existe déjà
 core-hosting-could-not-generate-the-ssh-key = Impossible de générer la clé SSH. { $message }
 core-hosting-the-ssh-key-was-created-start = La clé SSH a été créée. Démarrez votre agent SSH pour l’ajouter. { $error }
 core-hosting-choose-an-ssh-public-key-file = Choisissez un fichier de clé publique SSH (.pub).
+core-hosting-avatar-response = Le service d’avatars a renvoyé { $status }.
 
 ## avatars.rs
 
@@ -125,6 +126,7 @@ core-hosting-the-merge-request-must-be-open = La merge request doit être ouvert
 core-hosting-the-review-decision-was-saved-the = La décision de revue a été enregistrée. Le commentaire de synthèse n’a pas pu être publié : { $error }
 core-hosting-gitlab-did-not-return-an-available = GitLab n’a renvoyé aucune version de diff disponible.
 core-hosting-the-file-is-no-longer-in = Le fichier n’est plus dans le diff.
+core-hosting-review-comparison-changed = Le dépôt ou la comparaison de la pull request a changé. Actualisez la revue avant de l’envoyer.
 core-hosting-the-pull-request-source-changed-after = La source de la pull request a changé après la revue. Actualisez-la avant de fusionner.
 core-hosting-the-hosting-service-has-not-confirmed = Le service d’hébergement n’a pas confirmé la fusion de cette pull request.
 core-hosting-the-merged-source-is-different-from = La source fusionnée diffère du commit relu. Vérifiez la branche avant de la supprimer.

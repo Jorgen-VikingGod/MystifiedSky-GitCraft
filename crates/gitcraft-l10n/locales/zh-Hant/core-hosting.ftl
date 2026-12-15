@@ -6,6 +6,7 @@ core-hosting-already-exists = { $file } 已存在
 core-hosting-could-not-generate-the-ssh-key = 無法產生 SSH 金鑰。{ $message }
 core-hosting-the-ssh-key-was-created-start = SSH 金鑰已建立。請啟動 SSH 代理以新增它。{ $error }
 core-hosting-choose-an-ssh-public-key-file = 請選擇 SSH 公鑰檔案（.pub）。
+core-hosting-avatar-response = 頭像服務傳回了 { $status }。
 core-hosting-the-picture-is-too-large = 圖片太大。
 # Where hosting accounts are connected. Use the translated Preferences window title and Integrations section name.
 core-hosting-settings = 偏好設定 > 整合
@@ -110,6 +111,7 @@ core-hosting-the-merge-request-must-be-open = 合併請求必須處於開啟狀�
 core-hosting-the-review-decision-was-saved-the = 審閱結論已儲存，但無法發布摘要評論：{ $error }
 core-hosting-gitlab-did-not-return-an-available = GitLab 沒有傳回可用的差異版本。
 core-hosting-the-file-is-no-longer-in = 該檔案已不在差異中。
+core-hosting-review-comparison-changed = 儲存庫或拉取請求的比較內容已變更。請在送出審查前先重新整理審查內容。
 core-hosting-the-pull-request-source-changed-after = 審閱後拉取請求的來源發生了變化。合併前請重新整理。
 core-hosting-the-hosting-service-has-not-confirmed = 託管服務尚未確認此拉取請求已合併。
 core-hosting-the-merged-source-is-different-from = 合併的來源與審閱過的提交不同。刪除前請檢查該分支。

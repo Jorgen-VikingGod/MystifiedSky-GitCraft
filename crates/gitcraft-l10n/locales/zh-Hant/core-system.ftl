@@ -341,4 +341,21 @@ core-system-the-worktree-is-locked-or-its = 工作樹已鎖定，或其 Git 連�
 core-system-the-worktree-registration-is-ambiguous-or = 工作樹註冊資訊不明確或已被重新導向。
 core-system-gits-registration-for-this-folder-could = 找不到 Git 對此資料夾的註冊資訊。
 core-system-the-worktree-was-reconnected-or-locked = 工作樹已重新連線或已鎖定。請重新整理後重試。
+core-system-runtime-directory-not-private = 執行階段目錄 { $path } 必須由目前的使用者擁有，且權限必須為 0700。
+core-system-storage-directory-changed = 儲存目錄 { $path } 已變更。請先重新啟動 GitCraft，再將資料儲存至該目錄。
+core-system-storage-entry-not-file = 儲存項目 { $path } 不是一般檔案。
+core-system-storage-entry-not-owned = 儲存項目 { $path } 必須由目前的使用者擁有，且其他使用者不得有寫入權限。
+core-system-storage-record-invalid = { $path } 中的儲存中繼資料無效或不相容。請先還原中繼資料再繼續。
+core-system-storage-lock-not-owned = 儲存鎖 { $path } 必須由目前的使用者擁有。
+core-system-storage-directory-not-owned = 儲存目錄 { $path } 必須由目前的使用者擁有。
+
+core-system-migration-conflict = 記錄於 { $path } 的移轉作業與此個人資料衝突。請還原原始位置，或手動復原不完整的個人資料。
+core-system-migration-no-readable-preferences = 所選的舊版個人資料沒有可讀取的偏好設定或備份。請先還原其設定，再啟動 GitCraft。
+core-system-sample-path-not-utf8 = 資料夾路徑 { $path } 包含 GitCraft 無法傳遞給 Git 的字元，因此無法在此建立範例專案。
+
+core-system-formatter-executable = 請使用絕對路徑選擇格式化工具的執行檔。
+core-system-formatter-input-limit = 外部格式化工具接受的檔案大小上限為 1 MiB。
+core-system-formatter-failed = 外部格式化工具執行失敗。{ $error }
+core-system-formatter-invalid = 格式化工具傳回的文字為空白或不是有效的 UTF-8 文字。
+core-system-formatter-output-limit = 格式化工具的輸出超過限制。
 core-system-duplicate-job = 此 Git 操作已在執行中。

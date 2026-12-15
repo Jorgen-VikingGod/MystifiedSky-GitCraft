@@ -268,3 +268,9 @@ hosting-connect-an-integration = Connecter une intégration
 hosting-select-an-integration = Sélectionner une intégration
 hosting-is-in-draft = { $repository }#{ $number } est en brouillon
 hosting-no-pull-requests = Aucune pull request
+hosting-reviewed-file = Marquer comme vérifié
+hosting-saved-review-count =
+    { $total ->
+        [one] Fichiers vérifiés dans ce profil : { $reviewed } sur { $total } fichier chargé
+       *[other] Fichiers vérifiés dans ce profil : { $reviewed } sur { $total } fichiers chargés
+    }

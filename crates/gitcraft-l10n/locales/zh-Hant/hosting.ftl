@@ -260,3 +260,5 @@ hosting-connect-an-integration = 連線整合
 hosting-select-an-integration = 選擇整合
 hosting-is-in-draft = { $repository }#{ $number } 是草稿
 hosting-no-pull-requests = 沒有拉取請求
+hosting-reviewed-file = 標記為已審查
+hosting-saved-review-count = 此個人資料中已審查 { $reviewed } 個檔案，共載入 { $total } 個檔案

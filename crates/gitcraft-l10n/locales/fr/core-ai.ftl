@@ -134,3 +134,5 @@ core-ai-did-not-return-a-model-list = { $name } n’a pas renvoyé de liste de m
 core-ai-the-model-list-did-not-include = La liste des modèles n’incluait pas sa page suivante.
 core-ai-the-model-server-returned-the-same = Le serveur de modèles a renvoyé deux fois la même page.
 core-ai-the-model-list-exceeded-the-page = La liste des modèles a dépassé la limite de pages. Saisissez un identifiant de modèle manuellement.
+core-ai-could-not-read-codex-config = Impossible de lire la configuration de Codex dans { $file } : { $error }
+core-ai-invalid-codex-config = La configuration de Codex dans { $file } n’est pas au format TOML valide. GitCraft l’a laissée intacte : { $error }
