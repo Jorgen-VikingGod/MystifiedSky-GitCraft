@@ -17,6 +17,20 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Serialize the final comparison and credential operation with other windows'
+/// settings writes. Never invoke the callback if a newer AI snapshot won.
+pub fn with_current_ai(path: &Path, expected: &Value, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let deadline = Some(Instant::now() + Duration::from_secs(3));
+    let _guard = access_within(deadline)?;
+    let lock = open_lock(path).map_err(|error| error.to_string())?;
+    file_lock_within(&lock, deadline)?;
+    let saved = read_optional(path).map_err(|e| e.to_string())?.as_deref().and_then(parse);
+    if saved.as_ref().and_then(|doc| doc.get("settings")).and_then(|s| s.get("ai")) != Some(expected) {
+        return Err(tr!("prefs-ai-concurrent-edit").into());
+    }
+    apply()
+}
+
 pub fn load(path: &Path) -> Result<Value, String> {
     load_within(path, None)
 }
@@ -185,6 +199,9 @@ fn merge_review_marks(root: &mut serde_json::Map<String, Value>, changes: &Chang
 /// `settings` when a profile is switched). `None` removes the key or entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changes {
+    /// Compare the original AI snapshot under the file lock. Its connection
+    /// settings must move together, even when other preferences can merge.
+    pub ai_base: Option<Value>,
     pub review_marks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<u64>>>,
     pub settings: std::collections::BTreeMap<String, Option<Value>>,
     pub entries: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<Value>>>,
@@ -218,6 +235,9 @@ impl Changes {
         }
         let settings = settings.as_object_mut().expect("just made an object");
         for (key, value) in &self.settings {
+            if key == "ai" && self.ai_base.as_ref().is_some_and(|base| settings.get(key).unwrap_or(&Value::Null) != base) {
+                continue;
+            }
             match value {
                 Some(value) => settings.insert(key.clone(), value.clone()),
                 None => settings.remove(key),

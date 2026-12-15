@@ -32,7 +32,7 @@ pub fn list(config: &ai::AiConfig) -> Result<Vec<Model>, String> {
     let mut models = if let Some(agent) = ai_cli::Agent::from_provider(&config.provider) {
         ai_cli::list_models(agent, &config.cli_path, &config.cli_config_dir)?
     } else {
-        let key = secret_get(ai::key_name(&config.provider)).filter(|k| !k.trim().is_empty());
+        let key = secret_get(&config.credential_name()).filter(|k| !k.trim().is_empty());
         list_api(config, key.as_deref())?
     };
     let mut seen = HashSet::new();
@@ -61,7 +61,7 @@ fn list_api(config: &ai::AiConfig, key: Option<&str>) -> Result<Vec<Model>, Stri
     let mut url = catalog_url(config)?;
     let provider = config.provider.as_str();
     let name = ai::provider_label(provider);
-    if key.is_none() && !matches!(provider, "ollama" | "custom") {
+    if key.is_none() && ai::endpoint_preset(provider).is_none() {
         return Err(tr!("core-ai-save-your-api-key-first-then", name = name));
     }
     let client = crate::hosting::http_client();
@@ -148,6 +148,9 @@ mod tests {
     fn catalogs_use_the_configured_api_base_and_keep_proxy_queries() {
         for (provider, endpoint, expected) in [
             ("openai", "", "https://api.openai.com/v1/models"),
+            ("lm_studio", "", "http://localhost:1234/v1/models"),
+            ("llama_cpp", "", "http://localhost:8080/v1/models"),
+            ("ollama", "", "http://localhost:11434/v1/models"),
             (
                 "google",
                 "",

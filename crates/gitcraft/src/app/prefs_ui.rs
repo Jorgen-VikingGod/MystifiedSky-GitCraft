@@ -10,6 +10,7 @@ use super::theme::{ACCENT, GOOD, WARN, p};
 use super::widgets::{self, Kind, REMOVED};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
+use gitcraft_core::ai::{ENDPOINT_PRESETS, endpoint_preset};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -45,6 +46,7 @@ pub struct PrefsUi {
     pub service: String,
     pub models: Option<(String, Loaded<Vec<gitcraft_core::ai_models::Model>>)>,
     pub test: Option<(String, bool, String)>,
+    ai_connection: Option<(String, String)>,
     pub program: Option<(String, String, Result<String, String>)>,
     editor_launcher: Option<(String, String, Loaded<String>)>,
     pub gitflow: Option<gitcraft_core::manage::GitflowConfig>,
@@ -317,6 +319,9 @@ impl App {
 
     /// Save fields edited but not saved yet (their focus is gone with the section or the screen).
     fn save_pending(&mut self, pui: &mut PrefsUi) {
+        if pui.ai_connection.is_some() {
+            self.bind_ai_edits(pui, &self.ai_config());
+        }
         for (id, (t, kind)) in std::mem::take(&mut pui.pending) {
             let Some(v) = pui.buffers.remove(&id) else { continue };
             let current = self.pref(&t);
@@ -328,7 +333,7 @@ impl App {
                         v => v.to_string(),
                     };
                     if v != now {
-                        self.set_pref(&t, Value::String(v));
+                        self.commit_text(pui, &t, v);
                     }
                 }
                 Pending::Number(min, max) => {
@@ -390,7 +395,9 @@ impl App {
             Target::Setting(k) if k.contains('.') => {
                 let parts: Vec<&str> = k.split('.').collect();
                 let root = parts[0];
-                let mut v = self.settings.get::<Value>(root).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                let mut v = if root == "ai" { self.ai_settings() } else {
+                    self.settings.get::<Value>(root).filter(Value::is_object).unwrap_or_else(|| json!({}))
+                };
                 {
                     let mut at = &mut v;
                     for part in &parts[1..parts.len() - 1] {
@@ -401,7 +408,7 @@ impl App {
                     }
                     at[parts[parts.len() - 1]] = value;
                 }
-                self.settings.set(root, v);
+                if root == "ai" { self.set_ai_settings(v); } else { self.settings.set(root, v); }
             }
             Target::Setting(k) => {
                 if k == "theme" {
@@ -447,9 +454,12 @@ impl App {
                 });
             }
             Target::Ai(k) => {
-                let mut ai = self.settings.get::<Value>("ai").filter(Value::is_object).unwrap_or_else(|| json!({}));
+                let mut ai = self.ai_settings();
+                if k == "endpoint" && ai["originalEndpointHash"].is_null() {
+                    ai["originalEndpointHash"] = json!(self.ai_config().endpoint_hash());
+                }
                 ai[k] = value;
-                self.settings.set("ai", ai);
+                self.set_ai_settings(ai);
             }
             Target::Integration(k) => {
                 let mut i: Value = self.settings.get("integrations").unwrap_or_else(|| json!({}));
@@ -851,6 +861,14 @@ fn row(ui: &mut Ui, label: &str, help: &str, warning: Option<&str>, error: Optio
     ui.add_space(8.0);
 }
 
+// Reserve the actual translated button width. On narrow rows let the action
+// wrap below the field instead of shrinking the field to a few characters.
+fn field_before_button(ui: &Ui, icon: Option<Icon>, text: &str) -> f32 {
+    let available = ui.available_width();
+    let remaining = available - widgets::button_width(ui, icon, text, 28.0).ceil() - ui.spacing().item_spacing.x - 1.0;
+    if remaining >= 140.0 { remaining } else { available }
+}
+
 fn pbutton(ui: &mut Ui, text: &str, kind: Kind, enabled: bool) -> bool {
     widgets::button(ui, kind, None, text, 28.0, enabled).clicked()
 }
@@ -896,9 +914,17 @@ impl App {
             pui.buffers.remove(&id);
             pui.pending.remove(&id);
             if v != current {
-                self.set_pref(&t, Value::String(v));
+                self.commit_text(pui, &t, v);
             }
         }
+    }
+
+    fn commit_text(&mut self, pui: &mut PrefsUi, target: &Target, value: String) {
+        if matches!(target, Target::Ai(k) if k == "endpoint")
+            && let Some((_, endpoint)) = &mut pui.ai_connection {
+            endpoint.clone_from(&value);
+        }
+        self.set_pref(target, Value::String(value));
     }
 
     fn area(&mut self, ui: &mut Ui, pui: &mut PrefsUi, t: Target, placeholder: &str, rows: usize, mono: bool) {
@@ -984,8 +1010,7 @@ impl App {
 
     /// A path with a Browse button (file or folder).
     fn path(&mut self, ui: &mut Ui, pui: &mut PrefsUi, t: Target, placeholder: &str, folder: bool, title: &str) {
-        let browse_w = 84.0;
-        let w = ui.available_width() - browse_w - 8.0;
+        let w = field_before_button(ui, Some(Icon::FolderOpen), tr!("prefs-browse"));
         ui.allocate_ui(vec2(w, 28.0), |ui| self.text(ui, pui, t.clone(), placeholder, true));
         if widgets::button(ui, Kind::Default, Some(Icon::FolderOpen), tr!("prefs-browse"), 28.0, true).clicked() {
             let dialog = if folder { craft_dialogs::FileDialog::folder() } else { craft_dialogs::FileDialog::open() }.title(title);
@@ -1829,8 +1854,9 @@ impl App {
     fn ai_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {
         let c = p();
         h(ui, tr!("prefs-ai"));
-        note(ui, tr!("prefs-use-your-chatgpt-claude-or-github"));
+        note(ui, tr!("prefs-commit-and-stash-messages-commit-composition"));
         let ai = self.ai_config();
+        self.bind_ai_edits(pui, &ai);
         let a = |k: &str| Target::Ai(k.into());
         let provider = ai.provider.clone();
         let cli = gitcraft_core::ai_cli::Agent::from_provider(&provider).is_some();
@@ -1846,41 +1872,58 @@ impl App {
             "claude_code" => "Claude",
             "copilot" => "GitHub Copilot",
             "google" => "Google",
-            "ollama" => "Ollama",
-            _ => tr!("prefs-compatible-server"),
+            _ => tr!("prefs-ai-endpoint"),
         };
-        row(ui, tr!("prefs-enable-ai"), tr!("prefs-commit-and-stash-messages-commit-composition"), None, None, false, |ui| self.toggle(ui, a("enabled"), true));
-        row(ui, tr!("prefs-provider"), tr!("prefs-requests-go-directly-to-this-connection"), None, None, false, |ui| {
-            let options = [("anthropic", tr!("prefs-anthropic-api-claude")), ("openai", "OpenAI API"), ("codex", tr!("prefs-chatgpt-subscription-codex-cli")), ("claude_code", tr!("prefs-claude-subscription-claude-code")), ("copilot", tr!("prefs-github-copilot-subscription-copilot-cli")), ("google", tr!("prefs-google-gemini")), ("ollama", tr!("prefs-ollama-local-ai")), ("custom", tr!("prefs-local-openai-compatible-api"))];
-            let shown = options.iter().find(|(v, _)| *v == provider).map(|(_, l)| *l).unwrap_or("");
-            let mut chosen = None;
+        row(ui, tr!("prefs-enable-ai"), "", None, None, false, |ui| self.toggle(ui, a("enabled"), true));
+        let preset = endpoint_preset(&provider);
+        let selected = if preset.is_some() { "custom" } else { provider.as_str() };
+        let mut chosen = None;
+        row(ui, tr!("prefs-provider"), tr!("prefs-ai-provider-requests"), None, None, true, |ui| {
+            let options = [
+                ("anthropic", tr!("prefs-anthropic-api-claude")),
+                ("openai", "OpenAI API"),
+                ("codex", tr!("prefs-chatgpt-subscription-codex-cli")),
+                ("claude_code", tr!("prefs-claude-subscription-claude-code")),
+                ("copilot", tr!("prefs-github-copilot-subscription-copilot-cli")),
+                ("google", tr!("prefs-google-gemini")),
+                ("custom", tr!("prefs-ai-endpoint")),
+            ];
+            let shown = options.iter().find(|(v, _)| *v == selected).map(|(_, l)| *l).unwrap_or("");
             let w = ui.available_width();
-            egui::ComboBox::from_id_salt("ai_provider").selected_text(shown).width(w - 8.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("ai_provider").selected_text(shown).width(w.min(460.0) - 8.0).show_ui(ui, |ui| {
                 for (v, l) in options {
-                    if ui.selectable_label(v == provider, l).clicked() {
-                        chosen = Some(v);
+                    if ui.selectable_label(v == selected, l).clicked() && v != selected {
+                        chosen = Some(if v == "custom" { self.last_endpoint() } else { v });
                     }
                 }
             });
-            if let Some(v) = chosen {
-                self.choose_provider(v, None);
-                pui.test = None;
-            }
         });
-        row(ui, tr!("prefs-local-ai-presets"), tr!("prefs-start-your-local-server-select-its"), None, None, false, |ui| {
-            for (name, prov, url) in [("Ollama", "ollama", "http://localhost:11434/v1"), ("LM Studio", "custom", "http://localhost:1234/v1"), ("llama.cpp", "custom", "http://localhost:8080/v1")] {
-                if pbutton(ui, name, Kind::Default, true) {
-                    self.choose_provider(prov, Some(url));
+        if let Some(current) = preset {
+            sub(ui, tr!("prefs-ai-endpoint-setup"));
+            row(ui, tr!("prefs-ai-server"), tr!("prefs-ai-server-help"), None, None, true, |ui| {
+                for server in ENDPOINT_PRESETS {
+                    let name = server.product.unwrap_or_else(|| tr!("prefs-ai-custom-url"));
+                    let active = current.id == server.id;
+                    if ui.selectable_label(active, name).clicked() && !active {
+                        chosen = Some(server.id);
+                    }
                 }
-            }
-        });
+            });
+        } else {
+            sub(ui, &tr!("prefs-ai-provider-setup", service = label));
+        }
+        if let Some(next) = chosen {
+            self.choose_provider(pui, next);
+            ui.ctx().request_repaint();
+            return;
+        }
         if cli {
             let sign_in_help = if provider == "copilot" {
                 tr!("prefs-install-github-copilot-cli-then-sign").into()
             } else {
                 tr!("prefs-install-then-run-in-a-terminal", program = cli_name, command = cli_login, service = label)
             };
-            row(ui, &format!("{label} sign-in"), &sign_in_help, None, None, false, |ui| {
+            row(ui, tr!("prefs-ai-sign-in"), &sign_in_help, None, None, true, |ui| {
                 if provider == "copilot" {
                     let waiting = self.prefs_data.busy.iter().any(|b| b == "copilot_sign_in");
                     if pbutton(ui, if waiting { tr!("prefs-waiting-for-github") } else { tr!("prefs-sign-in-with-github") }, Kind::Primary, !waiting) {
@@ -1903,10 +1946,11 @@ impl App {
                 _ => (tr!("prefs-find-on-this-computer-or-browse", program = cli_name), None),
             };
             row(ui, tr!("prefs-program"), &help, None, err.as_deref(), true, |ui| {
-                let w = ui.available_width() - 150.0;
-                ui.allocate_ui(vec2(w, 28.0), |ui| self.path(ui, pui, a("cliPath"), tr!("prefs-program-path"), false, &tr!("prefs-choose-the-executable", program = cli_name)));
                 let finding = self.prefs_data.busy.iter().any(|b| b == "find");
-                if pbutton(ui, if finding { tr!("prefs-finding") } else { tr!("prefs-find-automatically") }, Kind::Default, !finding) {
+                let find = if finding { tr!("prefs-finding") } else { tr!("prefs-find-automatically") };
+                let w = field_before_button(ui, None, find);
+                ui.allocate_ui(vec2(w, 28.0), |ui| self.path(ui, pui, a("cliPath"), tr!("prefs-program-path"), false, &tr!("prefs-choose-the-executable", program = cli_name)));
+                if pbutton(ui, find, Kind::Default, !finding) {
                     let prov = provider.clone();
                     self.prefs_task("find", move || {
                         let agent = gitcraft_core::ai_cli::Agent::from_provider(&prov).ok_or(tr!("prefs-this-provider-does-not-use-a"))?;
@@ -1922,9 +1966,21 @@ impl App {
                     });
                 }
             });
-            row(ui, &tr!("prefs-cli-folder", program = cli_name), &tr!("prefs-optional-choose-the-folder-you-used", variable = cli_var), None, None, false, |ui| self.path(ui, pui, a("cliConfigDir"), cli_folder, true, &tr!("prefs-choose-the-config-folder", program = cli_name)));
+            row(ui, &tr!("prefs-cli-folder", program = cli_name), &tr!("prefs-optional-choose-the-folder-you-used", variable = cli_var), None, None, true, |ui| self.path(ui, pui, a("cliConfigDir"), cli_folder, true, &tr!("prefs-choose-the-config-folder", program = cli_name)));
         } else {
-            let optional = matches!(provider.as_str(), "ollama" | "custom");
+            let optional = preset.is_some();
+            if let Some(server) = preset {
+                let placeholder = if server.base.is_empty() { "https://example.com/v1" } else { server.base };
+                let help = if server.base.is_empty() {
+                    tr!("prefs-ai-custom-url-help").to_owned()
+                } else {
+                    tr!("prefs-ai-preset-url-help", url = server.base)
+                };
+                row(ui, tr!("prefs-api-endpoint-url"), &help, None, None, true, |ui| self.text(ui, pui, a("endpoint"), placeholder, true));
+            } else {
+                let help = if provider == "anthropic" { tr!("prefs-optional-api-base-or-full-messages") } else { tr!("prefs-enter-a-server-address-a-v1") };
+                row(ui, tr!("prefs-api-endpoint-url"), help, None, None, false, |ui| self.text(ui, pui, a("endpoint"), tr!("prefs-provider-default"), true));
+            }
             let key_page = match provider.as_str() {
                 "anthropic" => Some("https://console.anthropic.com/settings/keys"),
                 "openai" => Some("https://platform.openai.com/api-keys"),
@@ -1932,20 +1988,25 @@ impl App {
                 _ => None,
             };
             let help = if optional { tr!("prefs-leave-empty-for-a-local-server") } else { tr!("prefs-your-api-key-stays-in-the") };
+            let mut key_edit = None;
             row(ui, if optional { tr!("prefs-api-key-optional") } else { tr!("prefs-provider-api-key") }, help, None, None, false, |ui| {
                 let buf = pui.buffers.entry("ai_key".into()).or_default();
                 let w = ui.available_width() - 190.0;
-                field(ui, buf, if optional { tr!("prefs-optional-key") } else { tr!("prefs-paste-key") }, w, TextVisibility::Masked, FontId::proportional(13.0), "ai_key");
-                let key = buf.trim().to_owned();
                 let saving = self.prefs_data.busy.iter().any(|b| b == "key");
-                if pbutton(ui, tr!("prefs-save"), Kind::Default, !key.is_empty() && !saving) {
-                    pui.buffers.remove("ai_key");
-                    self.save_ai_key(&provider, key);
+                field(ui, buf, if optional { tr!("prefs-optional-key") } else { tr!("prefs-paste-key") }, w, TextVisibility::Masked, FontId::proportional(13.0), "ai_key");
+                let ready = provider != "custom" || !self.ai_config().endpoint.trim().is_empty();
+                if pbutton(ui, tr!("prefs-save"), Kind::Default, ready && !buf.trim().is_empty() && !saving) {
+                    key_edit = Some(buf.trim().to_owned());
                 }
                 if pbutton(ui, tr!("prefs-remove-key"), Kind::Default, !saving) {
-                    self.save_ai_key(&provider, String::new());
+                    key_edit = Some(String::new());
                 }
             });
+            if let Some(value) = key_edit {
+                // Commit the URL before resolving the key for either operation.
+                self.save_pending(pui);
+                self.save_ai_key(value);
+            }
             if let Some(page) = key_page {
                 ui.horizontal(|ui| {
                     ui.add_space(controls_indent(ui.available_width()));
@@ -1955,13 +2016,6 @@ impl App {
                 });
                 ui.add_space(8.0);
             }
-            let help = if provider == "anthropic" { tr!("prefs-optional-api-base-or-full-messages") } else { tr!("prefs-enter-a-server-address-a-v1") };
-            let placeholder = match provider.as_str() {
-                "ollama" => "http://localhost:11434/v1",
-                "custom" => "http://localhost:1234/v1",
-                _ => tr!("prefs-provider-default"),
-            };
-            row(ui, tr!("prefs-api-endpoint-url"), help, None, None, false, |ui| self.text(ui, pui, a("endpoint"), placeholder, true));
         }
         // Models.
         let source = format!("{}|{}|{}|{}", ai.provider, ai.endpoint, ai.cli_path, ai.cli_config_dir);
@@ -1977,9 +2031,10 @@ impl App {
             model_help += &if models.is_empty() { format!("\n{}", tr!("prefs-no-models-were-listed")) } else { format!("\n{}", tr!("prefs-models-found", count = models.len())) };
         }
         row(ui, if cli { tr!("prefs-default-model-optional") } else { tr!("prefs-default-model") }, &model_help, None, models_err.as_deref(), true, |ui| {
-            let w = ui.available_width() - 140.0;
+            let fetch = if models_loading { tr!("prefs-fetching") } else if models.is_empty() { tr!("prefs-fetch-models") } else { tr!("prefs-refresh-models") };
+            let w = field_before_button(ui, None, fetch);
             ui.allocate_ui(vec2(w, 28.0), |ui| self.model_field(ui, pui, a("defaultModel"), &models, &fallback));
-            if pbutton(ui, if models_loading { tr!("prefs-fetching") } else if models.is_empty() { tr!("prefs-fetch-models") } else { tr!("prefs-refresh-models") }, Kind::Default, !models_loading) {
+            if pbutton(ui, fetch, Kind::Default, !models_loading) {
                 let config = self.ai_config();
                 pui.models = Some((source.clone(), Loaded::Loading));
                 let s2 = source.clone();
@@ -2005,9 +2060,9 @@ impl App {
             Some((sig, ok, text)) if *sig == signature => (text.clone(), (!ok).then_some(tr!("prefs-connection-test-failed-check-the-settings"))),
             _ => (if cli { tr!("prefs-checks-your-subscription-sign-in-and").into() } else { tr!("prefs-tests-the-default-model-with-the").into() }, None),
         };
-        row(ui, tr!("prefs-test-connection"), &help, None, err, false, |ui| {
+        row(ui, tr!("prefs-connection"), &help, None, err, true, |ui| {
             let testing = self.prefs_data.busy.iter().any(|b| b == "test");
-            if pbutton(ui, if testing { tr!("prefs-testing") } else { tr!("prefs-test-connection") }, Kind::Default, !testing && ai.enabled) {
+            if pbutton(ui, if testing { tr!("prefs-testing") } else { tr!("prefs-test-connection") }, Kind::Primary, !testing && ai.enabled) {
                 let config = self.ai_config();
                 let sig = signature.clone();
                 self.prefs_task("test", move || Ok(gitcraft_core::ai::with_config(config, gitcraft_core::ai::test_connection)), move |app, r: Result<String, String>| {
@@ -2105,11 +2160,47 @@ impl App {
         t
     }
 
-    fn choose_provider(&mut self, provider: &str, preset: Option<&str>) {
+    // Another window can change the connection while a field still has focus.
+    // Clear even unedited buffers, since a later lost-focus event commits them.
+    fn bind_ai_edits(&mut self, pui: &mut PrefsUi, ai: &gitcraft_core::ai::AiConfig) {
+        if pui.ai_connection.as_ref().is_some_and(|(provider, endpoint)| *provider == ai.provider && *endpoint == ai.endpoint) {
+            return;
+        }
+        if pui.ai_connection.replace((ai.provider.clone(), ai.endpoint.clone())).is_none() {
+            return;
+        }
+        let mut discarded = pui.buffers.remove("ai_key").is_some_and(|key| !key.is_empty());
+        for target in super::ai::CONNECTION_FIELDS.into_iter().map(|k| Target::Ai(k.into()))
+            .chain(AI_FEATURES.iter().map(|(id, ..)| Target::Setting(format!("ai.models.{id}"))))
+        {
+            let id = format!("{target:?}");
+            pui.buffers.remove(&id);
+            pui.buffers.remove(&format!("manual:{id}"));
+            discarded |= pui.pending.remove(&id).is_some();
+        }
+        pui.test = None;
+        if discarded {
+            self.toast(false, tr!("prefs-ai-concurrent-edit"));
+        }
+    }
+
+    fn last_endpoint(&self) -> &'static str {
+        self.settings.get::<Value>("ai")
+            .and_then(|ai| endpoint_preset(ai.get("lastEndpoint")?.as_str()?))
+            .map_or("custom", |server| server.id)
+    }
+
+    fn choose_provider(&mut self, pui: &mut PrefsUi, provider: &str) {
+        // Commit edits to the outgoing connection before switching field targets.
+        self.bind_ai_edits(pui, &self.ai_config());
+        self.save_pending(pui);
+        pui.buffers.remove("ai_key");
+        pui.test = None;
+        let previous_endpoint = self.last_endpoint();
         let mut ai: Value = serde_json::to_value(self.ai_config()).unwrap_or_else(|_| json!({}));
         let old = ai["provider"].as_str().unwrap_or("anthropic").to_owned();
-        let keys = ["endpoint", "cliPath", "cliConfigDir", "defaultModel", "responseFormat", "models"];
-        let mut connections = self.settings.get::<Value>("ai").and_then(|v| v.get("connections").cloned()).unwrap_or_else(|| json!({}));
+        let keys = super::ai::CONNECTION_FIELDS;
+        let mut connections = self.ai_settings().get("connections").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
         let mut current = json!({});
         for k in keys {
             current[k] = ai[k].clone();
@@ -2120,23 +2211,37 @@ impl App {
         for k in keys {
             ai[k] = saved.get(k).cloned().unwrap_or_else(|| defaults[k].clone());
         }
-        if let Some(url) = preset {
-            ai["endpoint"] = json!(url);
-            ai["defaultModel"] = json!("");
-            ai["models"] = json!({});
-            ai["responseFormat"] = json!("auto");
-        }
+        let last = endpoint_preset(provider).or_else(|| endpoint_preset(&old));
+        ai["lastEndpoint"] = json!(last.map_or(previous_endpoint, |server| server.id));
+        // The binding for the incoming provider is read from connections.
+        ai.as_object_mut().unwrap().remove("originalEndpointHash");
         ai["provider"] = json!(provider);
         ai["connections"] = connections;
-        self.settings.set("ai", ai);
+        self.set_ai_settings(ai);
+        self.bind_ai_edits(pui, &self.ai_config());
     }
 
-    fn save_ai_key(&mut self, provider: &str, value: String) {
-        let name = gitcraft_core::ai::key_name(provider).to_owned();
+    fn save_ai_key(&mut self, value: String) {
+        let (path, expected) = match self.settings.prepare_ai_key_change() {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.toast(false, e);
+                return;
+            }
+        };
+        let name = self.ai_config().credential_name();
         let removed = value.is_empty();
-        self.prefs_task("key", move || gitcraft_core::hosting::save_secret_manually(&name, value.trim()), move |app, ()| {
+        self.prefs_task("key", move || {
+            gitcraft_core::settings_file::with_current_ai(&path, &expected, || {
+                gitcraft_core::hosting::save_secret_manually(&name, value.trim())
+            })?;
+            Ok((name, value))
+        }, move |app, (name, submitted)| {
             app.toast(true, if removed { tr!("prefs-saved-api-key-removed") } else { tr!("prefs-saved-to-the-system-credential-store") });
-            if let Some(p) = app.prefs.as_mut() {
+            if app.ai_config().credential_name() == name && let Some(p) = app.prefs.as_mut() {
+                if !removed && p.buffers.get("ai_key").is_some_and(|draft| draft.trim() == submitted) {
+                    p.buffers.remove("ai_key");
+                }
                 p.models = None;
             }
         });
@@ -2577,8 +2682,8 @@ mod tests {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
-        app.choose_provider("copilot", None);
         let mut prefs = PrefsUi::default();
+        app.choose_provider(&mut prefs, "copilot");
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.ai_section(ui, &mut prefs));
         output.textures_delta.clear();
         let painted: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -2588,6 +2693,173 @@ mod tests {
         assert!(painted.contains(&"Sign in with GitHub"));
         assert!(painted.contains(&"Fetch Models"));
         assert!(!painted.contains(&"Provider API Key"));
+    }
+
+    #[test]
+    fn headless_ai_presets_follow_provider_changes() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let mut prefs = PrefsUi::default();
+        for provider in ["codex", "ollama", "openai", "custom", "claude_code", "lm_studio", "google", "llama_cpp", "anthropic", "copilot"] {
+            app.choose_provider(&mut prefs, provider);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.ai_section(ui, &mut prefs));
+            output.textures_delta.clear();
+            let painted: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect();
+            for item in [tr!("prefs-ai-endpoint"), tr!("prefs-ai-custom-url"), "Ollama", "LM Studio", "llama.cpp", tr!("prefs-ai-server-help")] {
+                assert_eq!(painted.contains(&item), matches!(provider, "ollama" | "custom" | "lm_studio" | "llama_cpp"), "{provider} / {item}");
+            }
+        }
+    }
+
+    #[test]
+    fn switching_endpoints_keeps_codex_and_saved_connections_independent() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let mut prefs = PrefsUi::default();
+        app.settings.set("ai", json!({
+            "provider": "codex", "cliPath": "codex.exe", "cliConfigDir": "home",
+            "defaultModel": "codex-model", "models": {"commit": "override"},
+            "connections": {"ollama": {"endpoint": "http://example.test:11434/api", "defaultModel": "saved"}}
+        }));
+        let codex = serde_json::to_value(app.ai_config()).unwrap();
+        assert_eq!(app.last_endpoint(), "custom");
+        app.choose_provider(&mut prefs, "custom");
+        let target = Target::Ai("endpoint".into());
+        let id = format!("{target:?}");
+        prefs.pending.insert(id.clone(), (target, Pending::Text));
+        prefs.buffers.insert(id, "https://example.test/v1".into());
+        prefs.buffers.insert("ai_key".into(), "unsaved".into());
+        app.choose_provider(&mut prefs, "ollama");
+        assert!(!prefs.buffers.contains_key("ai_key"));
+        assert_eq!(app.ai_config().endpoint, "http://example.test:11434/api");
+        assert_eq!(app.ai_config().default_model, "saved");
+        app.choose_provider(&mut prefs, "lm_studio");
+        assert!(app.ai_config().default_model.is_empty());
+        app.set_pref(&Target::Ai("defaultModel".into()), json!("studio"));
+        let disk = app.settings.value("ai").unwrap();
+        assert_eq!(disk["provider"], "custom");
+        assert_eq!(disk["endpoint"], "");
+        assert_eq!(disk["connections"]["custom"]["endpoint"], "https://example.test/v1");
+        assert_eq!(disk["connections"]["lm_studio"]["defaultModel"], "studio");
+        let field = format!("{:?}", Target::Ai("endpoint".into()));
+        prefs.buffers.insert(field.clone(), "old-url".into());
+        app.choose_provider(&mut prefs, "llama_cpp");
+        assert!(!prefs.buffers.contains_key(&field));
+        assert!(app.ai_config().default_model.is_empty());
+        app.choose_provider(&mut prefs, "codex");
+        assert_eq!(serde_json::to_value(app.ai_config()).unwrap(), codex);
+        assert_eq!(app.last_endpoint(), "llama_cpp");
+        app.choose_provider(&mut prefs, "custom");
+        assert_eq!(app.ai_config().endpoint, "https://example.test/v1");
+        app.choose_provider(&mut prefs, "lm_studio");
+        assert_eq!(app.ai_config().default_model, "studio");
+    }
+
+    #[test]
+    fn legacy_provider_switch_cannot_erase_the_custom_connection() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let mut prefs = PrefsUi::default();
+        app.choose_provider(&mut prefs, "custom");
+        app.set_pref(&Target::Ai("endpoint".into()), json!("https://custom.test/v1"));
+        app.set_pref(&Target::Ai("defaultModel".into()), json!("custom-model"));
+        let key = app.ai_config().credential_name();
+        app.choose_provider(&mut prefs, "lm_studio");
+        let mut raw = app.settings.get::<Value>("ai").unwrap();
+        raw["connections"]["custom"] = json!({"endpoint":"","defaultModel":""});
+        raw["provider"] = json!("codex");
+        raw.as_object_mut().unwrap().remove("activePreset");
+        app.settings.set("ai", raw);
+        app.choose_provider(&mut prefs, "custom");
+        assert_eq!(app.ai_config().endpoint, "https://custom.test/v1");
+        assert_eq!(app.ai_config().default_model, "custom-model");
+        assert_eq!(app.ai_config().credential_name(), key);
+    }
+
+    #[test]
+    fn legacy_round_trip_keeps_the_active_preset_and_edited_url_binding() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let mut prefs = PrefsUi::default();
+        app.settings.set("ai", json!({"provider":"custom","endpoint":"https://first.test"}));
+        app.set_pref(&Target::Ai("endpoint".into()), json!("https://second.test"));
+        let key = app.ai_config().credential_name();
+        assert_ne!(key, "custom-ai-key");
+        let mut legacy = app.settings.get::<Value>("ai").unwrap();
+        legacy["connections"]["custom"] = json!({"endpoint":"https://second.test"});
+        legacy.as_object_mut().unwrap().remove("originalEndpointHash");
+        app.settings.set("ai", legacy);
+        assert_eq!(app.ai_config().credential_name(), key);
+        app.choose_provider(&mut prefs, "lm_studio");
+        let mut legacy = app.settings.get::<Value>("ai").unwrap();
+        legacy["connections"]["custom"] = json!({"endpoint":"","defaultModel":""});
+        legacy.as_object_mut().unwrap().remove("activePreset");
+        app.settings.set("ai", legacy);
+        assert_eq!(app.ai_config().provider, "lm_studio");
+        app.choose_provider(&mut prefs, "codex");
+        app.choose_provider(&mut prefs, "custom");
+        assert_eq!(app.ai_config().endpoint, "https://second.test");
+        assert_eq!(app.ai_config().credential_name(), key);
+    }
+
+    #[test]
+    fn older_versions_can_edit_custom_without_overwriting_newer_presets() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let mut prefs = PrefsUi::default();
+        app.choose_provider(&mut prefs, "llama_cpp");
+        app.set_pref(&Target::Ai("endpoint".into()), json!("http://localhost:8181"));
+        let mut raw = app.settings.get::<Value>("ai").unwrap();
+        assert_eq!(raw["provider"], "custom");
+        assert_eq!(raw["endpoint"], "");
+        raw["endpoint"] = json!("https://custom.example.test/v1");
+        app.settings.set("ai", raw);
+        assert_eq!(app.ai_config().provider, "custom");
+        assert_eq!(app.ai_config().endpoint, "https://custom.example.test/v1");
+        app.choose_provider(&mut prefs, "llama_cpp");
+        assert_eq!(app.ai_config().endpoint, "http://localhost:8181");
+    }
+
+    #[test]
+    fn saving_a_local_endpoint_on_navigation_keeps_the_key_draft() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let mut prefs = PrefsUi::default();
+        app.choose_provider(&mut prefs, "custom");
+        let target = Target::Ai("endpoint".into());
+        let id = format!("{target:?}");
+        prefs.pending.insert(id.clone(), (target, Pending::Text));
+        prefs.buffers.insert(id, "https://example.test/v1".into());
+        prefs.buffers.insert("ai_key".into(), "unsaved".into());
+        app.save_pending(&mut prefs);
+        app.bind_ai_edits(&mut prefs, &app.ai_config());
+        assert_eq!(prefs.buffers["ai_key"], "unsaved");
+        assert_eq!(app.ai_config().endpoint, "https://example.test/v1");
+        assert_ne!(app.ai_config().credential_name(), "custom-ai-key");
+    }
+
+    #[test]
+    fn external_ai_switch_invalidates_pending_and_unedited_fields_before_save() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, Default::default(), crate::settings::Store::in_memory());
+        let mut prefs = PrefsUi::default();
+        app.choose_provider(&mut prefs, "lm_studio");
+        let target = Target::Ai("endpoint".into());
+        let id = format!("{target:?}");
+        prefs.pending.insert(id.clone(), (target, Pending::Text));
+        prefs.buffers.insert(id, "old-url".into());
+        prefs.buffers.insert("ai_key".into(), "unsaved".into());
+        prefs.buffers.insert(format!("{:?}", Target::Ai("defaultModel".into())), "old-model".into());
+        app.choose_provider(&mut PrefsUi::default(), "llama_cpp");
+        app.save_pending(&mut prefs);
+        assert!(prefs.buffers.is_empty());
+        assert!(prefs.pending.is_empty());
+        assert!(app.ai_config().endpoint.is_empty());
+        assert_eq!(app.ai_config().provider, "llama_cpp");
     }
 
     #[test]

@@ -38,6 +38,7 @@ gitcraft-core/src/agent_status.rs: \"{}\" {MARKER} {agent}
 # Product names, and AI prompts and commit messages: the model works in English and commits are repository data.
 gitcraft-core/src/ai.rs: ChatGPT via Codex
 gitcraft-core/src/ai.rs: Claude Code
+gitcraft-core/src/ai.rs: LM Studio
 gitcraft-core/src/ai.rs: GitHub Copilot
 gitcraft-core/src/ai.rs: \n\nFollow these instructions from the user as wel
 gitcraft-core/src/ai.rs: Answer with {\"ok\": true}.
@@ -345,7 +346,6 @@ gitcraft/src/app/prefs_ui.rs: Codex CLI
 gitcraft/src/app/prefs_ui.rs: GitHub Copilot CLI
 gitcraft/src/app/prefs_ui.rs: GitHub Copilot
 gitcraft/src/app/prefs_ui.rs: OpenAI API
-gitcraft/src/app/prefs_ui.rs: LM Studio
 gitcraft/src/app/prefs_ui.rs: OPENPGP
 gitcraft/src/app/prefs_ui.rs: SSH
 gitcraft/src/app/prefs_ui.rs: GitCraft ({})
