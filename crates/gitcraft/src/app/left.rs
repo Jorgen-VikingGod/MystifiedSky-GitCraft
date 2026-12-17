@@ -26,6 +26,8 @@ pub struct SideData {
     pub submodules: Option<Vec<gitcraft_core::manage::Submodule>>,
     conflicts: Option<(gitcraft_core::extras::ConflictCheck, i64)>,
     pub issue_base: Option<String>,
+    /// Each configured remote's fetch and push URLs, for its row icon.
+    pub remotes: Vec<gitcraft_core::manage::Remote>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -190,7 +192,6 @@ impl App {
         }
         let generation = r.generation;
         let path = r.path.clone();
-        let has_remotes = r.view.as_ref().is_some_and(|view| !view.data.remotes.is_empty());
         let detect = detect && self.repo_pref(&path, "conflictDetection").and_then(|v| v.as_bool()).unwrap_or(true);
         // Conflict Prevention's base branches and excluded branches for this repository, one pattern per line.
         let lines = |key: &str| -> Vec<String> { self.repo_pref(&path, key).and_then(|v| v.as_str().map(|s| s.lines().map(str::to_owned).collect())).unwrap_or_default() };
@@ -207,14 +208,13 @@ impl App {
                 let check = gitcraft_core::extras::conflict_check_with(dir, &request.base, &request.excluded);
                 (check, chrono::Local::now().timestamp())
             });
-            let issue_base = if has_remotes {
-                let remotes = gitcraft_core::manage::remotes(dir);
-                remotes.iter().find(|r| r.name == "origin").or_else(|| (remotes.len() == 1).then(|| &remotes[0]))
-                    .and_then(|remote| super::weblinks::issue_base(if remote.fetch_url.is_empty() { &remote.push_url } else { &remote.fetch_url }))
-            } else { None };
+            let remotes = gitcraft_core::manage::remotes(dir);
+            let issue_base = remotes.iter().find(|r| r.name == "origin").or_else(|| (remotes.len() == 1).then(|| &remotes[0]))
+                .and_then(|remote| super::weblinks::issue_base(if remote.fetch_url.is_empty() { &remote.push_url } else { &remote.fetch_url }));
             let side = SideData {
                 request: Some(request),
                 issue_base,
+                remotes,
                 gitflow: Some(gitcraft_core::manage::gitflow_config(dir)),
                 lfs: Some(gitcraft_core::manage::lfs_info(dir)),
                 locks: None,
@@ -291,6 +291,12 @@ impl App {
             return;
         };
         let path = v.path.clone();
+        let remote_urls: std::collections::HashMap<String, String> = r.side.remotes.iter().map(|rem| {
+            let url = if rem.fetch_url.is_empty() { rem.push_url.clone() } else { rem.fetch_url.clone() };
+            (rem.name.clone(), url)
+        }).collect();
+        let avatars_on = !self.settings.flag("authorInitials", false);
+        let gitlab_host = gitcraft_core::hosting::config().gitlab_host;
         let hidden = self.hidden_refs(&path);
         let solo = self.solo_refs(&path);
         let viewing = if solo.is_empty() { v.data.refs.iter().filter(|r| r.kind != RefKind::Tag && !hidden.contains(&r.full)).count() } else { solo.len() };
@@ -423,7 +429,15 @@ impl App {
                                 let id = remote_open_id.with(rem);
                                 let expanded = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
                                 let open = expanded || !f.is_empty();
-                                let rr = remote_row(ui, 1, open, rem);
+                                let remote_url = remote_urls.get(rem).map(String::as_str).unwrap_or("");
+                                let parsed = gitcraft_core::hosting::parse_remote(remote_url, &gitlab_host);
+                                let icon = match parsed.as_ref().map(|r| &r.provider) {
+                                    Some(gitcraft_core::hosting::Provider::Github) => Icon::Github,
+                                    Some(gitcraft_core::hosting::Provider::Gitlab) => Icon::Gitlab,
+                                    _ => Icon::Cloud,
+                                };
+                                let picture = if avatars_on { parsed.as_ref().and_then(|remote| super::avatars::repository_texture(ui.ctx(), remote)) } else { None };
+                                let rr = remote_row(ui, 1, open, rem, icon, picture.as_ref());
                                 if rr.clicked() && f.is_empty() {
                                     ui.data_mut(|d| d.insert_temp(id, !expanded));
                                 }
@@ -1161,8 +1175,8 @@ fn row(ui: &mut Ui, indent: usize, icon: Icon, label: &str, note: Option<&str>, 
     selectable_row(ui, indent, icon, label, note, bold, icon_color, false)
 }
 
-/// A remote's group row: a chevron that folds its branches, its icon, then its name.
-fn remote_row(ui: &mut Ui, indent: usize, open: bool, label: &str) -> egui::Response {
+/// A remote's group row: a chevron that folds its branches, its owner picture or service icon, then its name.
+fn remote_row(ui: &mut Ui, indent: usize, open: bool, label: &str, icon: Icon, avatar: Option<&egui::TextureHandle>) -> egui::Response {
     let c = p();
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
@@ -1178,7 +1192,11 @@ fn remote_row(ui: &mut Ui, indent: usize, open: bool, label: &str) -> egui::Resp
     let mut x = rect.left() + 12.0 + indent as f32 * 16.0;
     widgets::chevron(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), open, 13.0, ink);
     x += 16.0;
-    icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), Icon::Cloud, 13.0, ink);
+    if let Some(picture) = avatar {
+        super::avatars::paint(ui.painter(), picture, pos2(x + 6.5, rect.center().y), 14.0, 1.0);
+    } else {
+        icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), icon, 13.0, ink);
+    }
     x += 20.0;
     let right = rect.right() - 12.0 - ctxmenu::ROW_ACTIONS_W;
     let g = widgets::fit(ui, label, super::fonts::semibold(13.0), c.white(1.0), right - x);

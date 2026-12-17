@@ -1736,7 +1736,7 @@ impl App {
                 ui.set_width(w - 32.0);
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 ui.horizontal_wrapped(|ui| {
-                    widgets::avatar(ui, 20.0, &s(&pr, "author"), &s(&pr, "author"));
+                    widgets::avatar_url(ui, 20.0, &s(&pr, "author"), &s(&pr, "avatar"), &service);
                     ui.label(egui::RichText::new(s(&pr, "author")).size(12.5).color(c.white(1.0)));
                     ui.label(egui::RichText::new(tr!("hosting-wants-to-merge")).size(12.5).color(c.fg2));
                     let pill = |ui: &mut Ui, t: &str| {
@@ -1821,7 +1821,7 @@ impl App {
                 }
                 ui.add_space(12.0);
                 ui.label(egui::RichText::new(tr!("hosting-comments-heading")).font(super::fonts::semibold(12.0)).color(c.fg2));
-                self.comments_ui(ui, tab, number, false, &url, later);
+                self.comments_ui(ui, tab, number, false, &url, &service, later);
                 egui::Frame::new().fill(c.field).stroke(Stroke::new(1.0, c.white(0.1))).corner_radius(CornerRadius::same(3)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
                     ui.add(egui::TextEdit::multiline(&mut pu.comment).frame(egui::Frame::NONE).hint_text(tr!("hosting-leave-a-comment")).desired_rows(4).desired_width(f32::INFINITY));
                 });
@@ -1834,7 +1834,7 @@ impl App {
         });
     }
 
-    fn comments_ui(&self, ui: &mut Ui, tab: u64, number: u64, issue: bool, url: &str, later: &mut Vec<Later>) {
+    fn comments_ui(&self, ui: &mut Ui, tab: u64, number: u64, issue: bool, url: &str, service: &str, later: &mut Vec<Later>) {
         let c = p();
         let key = format!("{}{number}", if issue { "i" } else { "p" });
         let list = self.hosted.get(&tab).and_then(|h| h.comments.get(&key));
@@ -1850,7 +1850,7 @@ impl App {
         }
         for cm in &list.items {
             ui.horizontal_top(|ui| {
-                widgets::avatar(ui, 24.0, &s(cm, "author"), &s(cm, "author"));
+                widgets::avatar_url(ui, 24.0, &s(cm, "author"), &s(cm, "avatar"), service);
                 ui.vertical(|ui| {
                     let (age, color) = iso_age(&s(cm, "created"));
                     ui.horizontal(|ui| {
@@ -2276,6 +2276,10 @@ impl App {
     pub(crate) fn issue_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, id: &str, later: &mut Vec<Later>) {
         let c = p();
         let h = self.hosted.get(&tab);
+        let service = h.and_then(|h| match &h.remote {
+            Some(Loaded::Ready(Some(r))) => Some(s(r, "service")),
+            _ => None,
+        }).unwrap_or_default();
         if !h.is_some_and(|h| h.issues.started) {
             later.push(Box::new(move |app| app.want_issues(tab, false)));
         }
@@ -2318,12 +2322,15 @@ impl App {
             return;
         };
         let url = s(&issue, "url");
+        let tracker = s(&issue, "tracker");
+        let avatar_service = if matches!(tracker.as_str(), "jira" | "jira-server" | "trello" | "azure" | "azure-server") { tracker } else { service.clone() };
         egui::ScrollArea::vertical().id_salt(("issue", tab, id)).auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
                 ui.set_width(w - 32.0);
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(tr!("hosting-opened-by")).size(12.5).color(c.fg2));
+                    widgets::avatar_url(ui, 18.0, &s(&issue, "author"), &s(&issue, "avatar"), &avatar_service);
                     ui.label(egui::RichText::new(s(&issue, "author")).size(12.5).color(c.white(1.0)));
                     for l in issue["labels"].as_array().cloned().unwrap_or_default() {
                         egui::Frame::new().fill(super::theme::ACCENT.gamma_multiply(0.2)).corner_radius(CornerRadius::same(3)).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
@@ -2353,7 +2360,7 @@ impl App {
                 if ["github", "gitlab", "bitbucket", "gitea", "forgejo", "codeberg"].contains(&s(&issue, "tracker").as_str()) {
                     ui.add_space(12.0);
                     ui.label(egui::RichText::new(tr!("hosting-comments-heading")).font(super::fonts::semibold(12.0)).color(c.fg2));
-                    self.comments_ui(ui, tab, issue["number"].as_u64().unwrap_or(0), true, &url, later);
+                    self.comments_ui(ui, tab, issue["number"].as_u64().unwrap_or(0), true, &url, &avatar_service, later);
                 }
             });
         });

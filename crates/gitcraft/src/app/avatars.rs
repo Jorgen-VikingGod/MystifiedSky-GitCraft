@@ -36,18 +36,14 @@ pub fn enable(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-/// The author's picture when it has arrived; starts fetching it otherwise.
-pub fn texture(ctx: &egui::Context, email: &str) -> Option<TextureHandle> {
-    author_texture(ctx, email, None, "")
-}
-
-pub fn author_texture(ctx: &egui::Context, email: &str, source: Option<&gitcraft_core::avatars::Source>, sha: &str) -> Option<TextureHandle> {
+pub fn author_texture(ctx: &egui::Context, email: &str, source: Option<&gitcraft_core::avatars::Source>, sha: &str, name: &str) -> Option<TextureHandle> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
     let email = email.trim().to_lowercase();
     if !email.contains('@') || email.len() > 320 || email.chars().any(char::is_control) { return None; }
-    let key = source.map_or_else(|| email.clone(), |source| source.key(&email, sha));
+    let identity = gitcraft_core::avatars::resolve_lookup(&email, PX, source, sha, name);
+    let key = identity.key.clone();
     let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
     match map.get_mut(&key) {
         Some(State::Ready(t, used)) => {
@@ -75,10 +71,73 @@ pub fn author_texture(ctx: &egui::Context, email: &str, source: Option<&gitcraft
     let ctx = ctx.clone();
     let source = source.cloned();
     let sha = sha.to_owned();
+    let name = name.to_owned();
     std::thread::spawn(move || {
-        let picture = gitcraft_core::avatars::fetch_author(&email, PX, source.as_ref(), &sha, decode).ok().flatten();
+        let picture = gitcraft_core::avatars::fetch_author(&email, PX, source.as_ref(), &sha, &name, &identity, decode).ok().flatten();
         let state = match picture {
             Some(image) => State::Ready(ctx.load_texture("avatar", image, TextureOptions::LINEAR), Instant::now()),
+            None => State::Missing(Instant::now()),
+        };
+        cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, state);
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        ctx.request_repaint();
+    });
+    None
+}
+
+/// A picture already named by a hosting service, at its own address.
+pub fn texture_url(ctx: &egui::Context, service: &str, url: &str) -> Option<TextureHandle> {
+    if !gitcraft_core::hosting::hosted_avatar_allowed(service, url) {
+        return None;
+    }
+    let service = service.to_owned();
+    let url = url.to_owned();
+    cached_picture(ctx, format!("url:{service}\0{url}"), move || {
+        // Re-check that the producing integration still authorizes this destination before dispatching.
+        if !gitcraft_core::hosting::hosted_avatar_allowed(&service, &url) { return Err(String::new()); }
+        gitcraft_core::avatars::fetch_url(&url)
+    })
+}
+
+/// The repository owner's picture for a hosted remote.
+pub fn repository_texture(ctx: &egui::Context, remote: &gitcraft_core::hosting::RemoteRepo) -> Option<TextureHandle> {
+    let key = format!("repo:{}\0{}\0{}", remote.service, remote.host, remote.path);
+    let remote = remote.clone();
+    cached_picture(ctx, key, move || gitcraft_core::avatars::repository_picture(&remote))
+}
+
+fn cached_picture(ctx: &egui::Context, key: String, fetch: impl FnOnce() -> Result<Option<Vec<u8>>, String> + Send + 'static) -> Option<TextureHandle> {
+    if !ON.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    match map.get_mut(&key) {
+        Some(State::Ready(t, used)) => {
+            *used = Instant::now();
+            return Some(t.clone());
+        }
+        Some(State::Loading) => return None,
+        Some(State::Missing(at)) if at.elapsed() < RETRY_AFTER => {
+            ctx.request_repaint_after(RETRY_AFTER.saturating_sub(at.elapsed()));
+            return None;
+        }
+        _ => {}
+    }
+    if RUNNING.load(Ordering::Relaxed) >= IN_FLIGHT {
+        ctx.request_repaint_after(Duration::from_millis(200));
+        return None;
+    }
+    if map.len() >= KEEP {
+        prune(&mut map);
+    }
+    map.insert(key.clone(), State::Loading);
+    RUNNING.fetch_add(1, Ordering::Relaxed);
+    let ctx = ctx.clone();
+    let name = key.clone();
+    std::thread::spawn(move || {
+        let picture = fetch().ok().flatten().and_then(|bytes| decode(&bytes));
+        let state = match picture {
+            Some(image) => State::Ready(ctx.load_texture(format!("avatar:{name}"), image, TextureOptions::LINEAR), Instant::now()),
             None => State::Missing(Instant::now()),
         };
         cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, state);

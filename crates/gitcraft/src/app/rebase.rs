@@ -443,6 +443,7 @@ impl App {
         use super::widgets;
         use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
         let c = p();
+        let avatar_source = r.view.as_ref().and_then(|v| v.data.avatar_source.as_ref());
         let Some(plan) = r.ui.rebase.as_mut() else { return };
         let cherry = plan.mode == PlanMode::Cherry;
         let steps: Vec<(Step, &str, &str, egui::Color32)> = STEPS.iter().filter(|s| !(cherry && s.0 == Step::Edit)).cloned().collect();
@@ -559,7 +560,7 @@ impl App {
                 let (_, slabel, _, scolor) = STEPS.iter().find(|s| s.0 == it.action).cloned().unwrap_or(STEPS[0].clone());
                 ui.painter().text(pos2(x, top.center().y), Align2::LEFT_CENTER, gitcraft_l10n::text(slabel), super::fonts::semibold(11.0), scolor);
                 x += 58.0;
-                widgets::paint_avatar(ui, pos2(x + 10.0, top.center().y), 20.0, &it.author, &it.email);
+                widgets::paint_avatar_source(ui, pos2(x + 10.0, top.center().y), 20.0, &it.author, &it.email, avatar_source, &it.sha);
                 x += 28.0;
                 let arrows_w = 40.0;
                 let sha: String = it.sha.chars().take(6).collect();

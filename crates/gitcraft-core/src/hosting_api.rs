@@ -21,6 +21,8 @@ pub struct PullRequest {
     pub body: String,
     /// "owner/repo" - set on Launchpad results that span repositories.
     pub repo: String,
+    /// The author's picture on the hosting service, when it returned one GitCraft may load.
+    pub avatar: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -38,6 +40,8 @@ pub struct Issue {
     pub key: String,
     /// Which tracker it came from (github, gitlab, jira, trello, azure, bitbucket).
     pub tracker: String,
+    /// The author's picture on the tracking service, when it returned one GitCraft may load.
+    pub avatar: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -46,6 +50,14 @@ pub struct Comment {
     pub author: String,
     pub body: String,
     pub created: String,
+    /// The author's picture on the hosting service, when it returned one GitCraft may load.
+    pub avatar: String,
+}
+
+/// A picture address the service returned, kept only when it belongs to that service.
+fn avatar(service: &str, value: &Value) -> String {
+    let url = s(value);
+    if crate::hosting::hosted_avatar_allowed(service, &url) { url } else { String::new() }
 }
 
 fn collect(id: &str, url: &str) -> Result<Value, String> {
@@ -53,7 +65,11 @@ fn collect(id: &str, url: &str) -> Result<Value, String> {
         if id == "forgejo" && !crate::hosting::forgejo_api_url(&config().forgejo_host, next) {
             return Err(tr!("core-hosting-the-repository-service-returned-a-url").into());
         }
-        crate::hosting::http_page("GET", next, &auth(id)?, None)
+        if id == "github" {
+            crate::hosting::http_page_following_same_origin("GET", next, &auth(id)?, None)
+        } else {
+            crate::hosting::http_page("GET", next, &auth(id)?, None)
+        }
     })
 }
 
@@ -180,7 +196,7 @@ pub fn upload_private_github_patch(reviewed: &PrivatePatchDestination, bytes: &[
     upload_private_patch(reviewed, bytes, &mut |method, path, body| http(method, &format!("{base}{path}"), &credential, body))
 }
 
-pub(crate) fn github_pr(v: &Value) -> PullRequest {
+pub(crate) fn github_pr(service: &str, v: &Value) -> PullRequest {
     PullRequest {
         number: v["number"].as_u64().unwrap_or(0),
         title: s(&v["title"]),
@@ -194,10 +210,11 @@ pub(crate) fn github_pr(v: &Value) -> PullRequest {
         updated: s(&v["updated_at"]),
         body: s(&v["body"]),
         repo: s(&v["base"]["repo"]["full_name"]),
+        avatar: avatar(service, &v["user"]["avatar_url"]),
     }
 }
 
-pub(crate) fn gitlab_mr(v: &Value) -> PullRequest {
+pub(crate) fn gitlab_mr(service: &str, v: &Value) -> PullRequest {
     PullRequest {
         number: v["iid"].as_u64().unwrap_or(0),
         title: s(&v["title"]),
@@ -211,6 +228,7 @@ pub(crate) fn gitlab_mr(v: &Value) -> PullRequest {
         updated: s(&v["updated_at"]),
         body: s(&v["description"]),
         repo: s(&v["references"]["full"]).split('!').next().unwrap_or_default().to_string(),
+        avatar: avatar(service, &v["author"]["avatar_url"]),
     }
 }
 
@@ -238,6 +256,7 @@ pub(crate) fn bitbucket_pr(v: &Value) -> PullRequest {
         updated: s(&v["updated_on"]),
         body: s(&v["description"]),
         repo: s(&v["destination"]["repository"]["full_name"]),
+        avatar: avatar("bitbucket", &v["author"]["links"]["avatar"]["href"]),
     }
 }
 
@@ -255,10 +274,11 @@ fn bitbucket_server_pr(v: &Value) -> PullRequest {
         updated: ms_to_iso(&v["updatedDate"]),
         body: s(&v["description"]),
         repo: format!("{}/{}", s(&v["toRef"]["repository"]["project"]["key"]), s(&v["toRef"]["repository"]["slug"])),
+        avatar: String::new(),
     }
 }
 
-pub(crate) fn azure_pr(v: &Value, web: &str) -> PullRequest {
+pub(crate) fn azure_pr(service: &str, v: &Value, web: &str) -> PullRequest {
     let id = v["pullRequestId"].as_u64().unwrap_or(0);
     PullRequest {
         number: id,
@@ -273,10 +293,11 @@ pub(crate) fn azure_pr(v: &Value, web: &str) -> PullRequest {
         updated: s(&v["creationDate"]),
         body: s(&v["description"]),
         repo: s(&v["repository"]["name"]),
+        avatar: avatar(service, &v["createdBy"]["imageUrl"]),
     }
 }
 
-pub(crate) fn github_issue(v: &Value) -> Issue {
+pub(crate) fn github_issue(service: &str, v: &Value) -> Issue {
     Issue {
         number: v["number"].as_u64().unwrap_or(0),
         title: s(&v["title"]),
@@ -288,11 +309,12 @@ pub(crate) fn github_issue(v: &Value) -> Issue {
         body: s(&v["body"]),
         repo: s(&v["repository_url"]).rsplitn(3, '/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/"),
         tracker: "github".into(),
+        avatar: avatar(service, &v["user"]["avatar_url"]),
         ..Default::default()
     }
 }
 
-fn gitlab_issue(v: &Value) -> Issue {
+fn gitlab_issue(service: &str, v: &Value) -> Issue {
     Issue {
         number: v["iid"].as_u64().unwrap_or(0),
         title: s(&v["title"]),
@@ -304,6 +326,7 @@ fn gitlab_issue(v: &Value) -> Issue {
         body: s(&v["description"]),
         repo: s(&v["references"]["full"]).split('#').next().unwrap_or_default().to_string(),
         tracker: "gitlab".into(),
+        avatar: avatar(service, &v["author"]["avatar_url"]),
         ..Default::default()
     }
 }
@@ -342,6 +365,7 @@ pub(crate) fn jira_issue(v: &Value, id: &str) -> Issue {
         repo: s(&f["project"]["key"]),
         key,
         tracker: id.into(),
+        avatar: String::new(),
     }
 }
 
@@ -382,16 +406,16 @@ fn azure_url(r: &RemoteRepo, rest: &str) -> String {
     format!("{project}/_apis/git/repositories/{repo}{rest}")
 }
 
-fn forge_pr(value: &Value) -> PullRequest {
-    let mut pr = github_pr(value);
+fn forge_pr(service: &str, value: &Value) -> PullRequest {
+    let mut pr = github_pr(service, value);
     pr.source_sha = value["head"]["sha"].as_str().or(value["head"]["commit_id"].as_str()).unwrap_or_default().to_owned();
     pr.draft |= pr.title.starts_with("WIP:") || pr.title.starts_with("Draft:");
     if value["merged"] == true { pr.state = "merged".into(); }
     pr
 }
 
-fn forge_issue(value: &Value, service: &str) -> Issue {
-    let mut issue = github_issue(value);
+fn forge_issue(service: &str, value: &Value) -> Issue {
+    let mut issue = github_issue(service, value);
     issue.tracker = service.to_owned();
     issue
 }
@@ -460,32 +484,32 @@ fn pull_requests_filtered(r: &RemoteRepo, filter: PullFilter) -> Result<Vec<Pull
         Some(pull_identity(r, &base)?)
     } else { None };
     let gh_closed = matches!(filter, PullFilter::Closed | PullFilter::Merged);
-    let (url, key, decode): (_, _, fn(&Value, &RemoteRepo) -> PullRequest) = match r.service.as_str() {
-        "github" | "github-enterprise" => (format!("{base}/repos/{}/pulls?state={}&per_page=50", r.path, if gh_closed { "closed" } else { "open" }), None, |v, _| github_pr(v)),
-        "gitea" | "forgejo" | "codeberg" => (format!("{base}/repos/{}/pulls?state={}&limit=50", r.path, if gh_closed { "closed" } else { "open" }), None, |v, _| forge_pr(v)),
+    let (url, key, decode): (_, _, fn(&str, &Value, &RemoteRepo) -> PullRequest) = match r.service.as_str() {
+        "github" | "github-enterprise" => (format!("{base}/repos/{}/pulls?state={}&per_page=50", r.path, if gh_closed { "closed" } else { "open" }), None, |service, v, _| github_pr(service, v)),
+        "gitea" | "forgejo" | "codeberg" => (format!("{base}/repos/{}/pulls?state={}&limit=50", r.path, if gh_closed { "closed" } else { "open" }), None, |service, v, _| forge_pr(service, v)),
         "gitlab" | "gitlab-self" => {
             let state = match filter { PullFilter::Closed => "closed", PullFilter::Merged => "merged", _ => "opened" };
-            (format!("{base}/projects/{}/merge_requests?state={state}&per_page=50", enc(&r.path)), None, |v, _| gitlab_mr(v))
+            (format!("{base}/projects/{}/merge_requests?state={state}&per_page=50", enc(&r.path)), None, |service, v, _| gitlab_mr(service, v))
         }
         "bitbucket" => {
             let state = match filter { PullFilter::Closed => "DECLINED&state=SUPERSEDED", PullFilter::Merged => "MERGED", _ => "OPEN" };
             let fields = if filter == PullFilter::ReviewRequested { "&fields=%2Bvalues.reviewers" } else { "" };
-            (format!("{base}/repositories/{}/pullrequests?state={state}&pagelen=50{fields}", r.path), Some("values"), |v, _| bitbucket_pr(v))
+            (format!("{base}/repositories/{}/pullrequests?state={state}&pagelen=50{fields}", r.path), Some("values"), |_, v, _| bitbucket_pr(v))
         }
         "bitbucket-server" => {
             let state = match filter { PullFilter::Closed => "DECLINED", PullFilter::Merged => "MERGED", _ => "OPEN" };
-            (format!("{base}{}/pull-requests?state={state}&limit=50", bbs_path(r)), Some("values"), |v, _| bitbucket_server_pr(v))
+            (format!("{base}{}/pull-requests?state={state}&limit=50", bbs_path(r)), Some("values"), |_, v, _| bitbucket_server_pr(v))
         }
         "azure" | "azure-server" => {
             let state = match filter { PullFilter::Closed => "abandoned", PullFilter::Merged => "completed", _ => "active" };
-            (azure_url(r, &format!("/pullrequests?searchCriteria.status={state}&api-version=7.1&$top=50")), Some("value"), |v, r| azure_pr(v, &r.web))
+            (azure_url(r, &format!("/pullrequests?searchCriteria.status={state}&api-version=7.1&$top=50")), Some("value"), |service, v, r| azure_pr(service, v, &r.web))
         }
         _ => return Ok(vec![]),
     };
     let data = rget(r, &url)?;
     let mut items = list(if let Some(key) = key { &data[key] } else { &data }).iter()
         .filter(|row| identity.as_ref().is_none_or(|id| pull_person_matches(&r.service, row, filter, id)))
-        .map(|row| decode(row, r)).collect::<Vec<_>>();
+        .map(|row| decode(&r.service, row, r)).collect::<Vec<_>>();
     if gh_closed && matches!(r.service.as_str(), "github" | "github-enterprise" | "gitea" | "forgejo" | "codeberg") {
         items.retain(|row| (row.state == "merged") == (filter == PullFilter::Merged));
     }
@@ -617,12 +641,12 @@ pub fn commit_checks(r: &RemoteRepo, sha: &str, number: Option<u64>) -> Result<V
 pub fn pull_request(r: &RemoteRepo, number: u64) -> Result<PullRequest, String> {
     let base = api_base(&r.service);
     Ok(match r.service.as_str() {
-        "github" | "github-enterprise" => github_pr(&rget(r, &format!("{base}/repos/{}/pulls/{number}", r.path))?),
-        "gitea" | "forgejo" | "codeberg" => forge_pr(&rget(r, &format!("{base}/repos/{}/pulls/{number}", r.path))?),
-        "gitlab" | "gitlab-self" => gitlab_mr(&rget(r, &format!("{base}/projects/{}/merge_requests/{number}", enc(&r.path)))?),
+        "github" | "github-enterprise" => github_pr(&r.service, &rget(r, &format!("{base}/repos/{}/pulls/{number}", r.path))?),
+        "gitea" | "forgejo" | "codeberg" => forge_pr(&r.service, &rget(r, &format!("{base}/repos/{}/pulls/{number}", r.path))?),
+        "gitlab" | "gitlab-self" => gitlab_mr(&r.service, &rget(r, &format!("{base}/projects/{}/merge_requests/{number}", enc(&r.path)))?),
         "bitbucket" => bitbucket_pr(&rget(r, &format!("{base}/repositories/{}/pullrequests/{number}", r.path))?),
         "bitbucket-server" => bitbucket_server_pr(&rget(r, &format!("{base}{}/pull-requests/{number}", bbs_path(r)))?),
-        "azure" | "azure-server" => azure_pr(&rget(r, &azure_url(r, &format!("/pullrequests/{number}?api-version=7.1")))?, &r.web),
+        "azure" | "azure-server" => azure_pr(&r.service, &rget(r, &azure_url(r, &format!("/pullrequests/{number}?api-version=7.1")))?, &r.web),
         _ => return Err(tr!("core-hosting-this-hosting-service-does-not-support").into()),
     })
 }
@@ -650,7 +674,7 @@ pub fn pull_request_details(r: &RemoteRepo, number: u64) -> Result<PullRequestDe
                 (_, Some("blocked")) => Some(tr!("core-hosting-the-hosting-service-is-waiting-for")),
                 _ => None,
             };
-            (github_pr(&detail), methods, status)
+            (github_pr(&r.service, &detail), methods, status)
         }
         "gitea" | "forgejo" | "codeberg" => {
             let repo = format!("{base}/repos/{}", r.path);
@@ -660,7 +684,7 @@ pub fn pull_request_details(r: &RemoteRepo, number: u64) -> Result<PullRequestDe
                 ("rebase_merge", "allow_rebase_explicit"), ("fast_forward", "allow_fast_forward_only_merge")]
                 .into_iter().filter_map(|(method, flag)| (policy[flag] == true).then_some(method)).collect();
             let status = (detail["mergeable"] == false).then_some(tr!("core-hosting-the-hosting-service-reports-that-this"));
-            (forge_pr(&detail), methods, status)
+            (forge_pr(&r.service, &detail), methods, status)
         }
         "gitlab" | "gitlab-self" => {
             let project = format!("{base}/projects/{}", enc(&r.path));
@@ -681,7 +705,7 @@ pub fn pull_request_details(r: &RemoteRepo, number: u64) -> Result<PullRequestDe
                 Some("mergeable" | "draft_status") | None => None,
                 Some(_) => Some(tr!("core-hosting-the-hosting-service-reports-an-unmet")),
             };
-            (gitlab_mr(&detail), methods, status)
+            (gitlab_mr(&r.service, &detail), methods, status)
         }
         "bitbucket" => {
             let url = format!("{base}/repositories/{}/pullrequests/{number}", r.path);
@@ -741,7 +765,7 @@ pub fn pull_request_details(r: &RemoteRepo, number: u64) -> Result<PullRequestDe
                         && matches!(check["status"].as_str(), Some("queued" | "running" | "rejected" | "broken"))
                 }).then_some(tr!("core-hosting-the-hosting-service-is-waiting-for"))
             });
-            (azure_pr(&detail, &r.web), methods, status)
+            (azure_pr(&r.service, &detail, &r.web), methods, status)
         }
         _ => return Err(tr!("core-hosting-this-hosting-service-does-not-support-2").into()),
     };
@@ -782,9 +806,9 @@ pub fn issues(r: &RemoteRepo) -> Result<Vec<Issue>, String> {
     let b = api_base(&r.service);
     Ok(match r.service.as_str() {
         "gitea" | "forgejo" | "codeberg" => list(&rget(r, &format!("{b}/repos/{}/issues?state=open&type=issues&limit=50", r.path))?).iter()
-            .filter(|issue| issue["pull_request"].is_null()).map(|issue| forge_issue(issue, &r.service)).collect(),
-        "github" | "github-enterprise" => list(&rget(r, &format!("{b}/repos/{}/issues?state=open&per_page=50", r.path))?).iter().filter(|i| i.get("pull_request").is_none()).map(github_issue).collect(),
-        "gitlab" | "gitlab-self" => list(&rget(r, &format!("{b}/projects/{}/issues?state=opened&per_page=50", enc(&r.path)))?).iter().map(gitlab_issue).collect(),
+            .filter(|issue| issue["pull_request"].is_null()).map(|issue| forge_issue(&r.service, issue)).collect(),
+        "github" | "github-enterprise" => list(&rget(r, &format!("{b}/repos/{}/issues?state=open&per_page=50", r.path))?).iter().filter(|i| i.get("pull_request").is_none()).map(|issue| github_issue(&r.service, issue)).collect(),
+        "gitlab" | "gitlab-self" => list(&rget(r, &format!("{b}/projects/{}/issues?state=opened&per_page=50", enc(&r.path)))?).iter().map(|issue| gitlab_issue(&r.service, issue)).collect(),
         "bitbucket" => match rget(r, &format!("{b}/repositories/{}/issues?pagelen=50&q={}", r.path, q("state=\"new\" OR state=\"open\""))) {
             Ok(v) => list(&v["values"])
                 .iter()
@@ -797,6 +821,7 @@ pub fn issues(r: &RemoteRepo) -> Result<Vec<Issue>, String> {
                     updated: s(&i["updated_on"]),
                     body: s(&i["content"]["raw"]),
                     tracker: "bitbucket".into(),
+                    avatar: avatar("bitbucket", &i["reporter"]["links"]["avatar"]["href"]),
                     ..Default::default()
                 })
                 .collect(),
@@ -881,6 +906,7 @@ pub fn tracker_issues(t: &Tracker, mine: bool) -> Result<Vec<Issue>, String> {
                         updated: s(&f["System.ChangedDate"]),
                         repo: s(&f["System.TeamProject"]),
                         tracker: id.into(),
+                        avatar: avatar(id, &f["System.CreatedBy"]["imageUrl"]),
                         ..Default::default()
                     }
                 })
@@ -908,9 +934,9 @@ pub fn create_issue(r: Option<&RemoteRepo>, t: &Tracker, title: &str, body: &str
             let r = r.ok_or(tr!("core-hosting-this-repositorys-remote-isnt-on-a"))?;
             let b = api_base(&r.service);
             match r.service.as_str() {
-                "gitea" | "forgejo" | "codeberg" => Ok(forge_issue(&rsend(r, "POST", &format!("{b}/repos/{}/issues", r.path), json!({ "title": title, "body": body }))?, &r.service)),
-                "github" | "github-enterprise" => Ok(github_issue(&rsend(r, "POST", &format!("{b}/repos/{}/issues", r.path), json!({ "title": title, "body": body }))?)),
-                "gitlab" | "gitlab-self" => Ok(gitlab_issue(&rsend(r, "POST", &format!("{b}/projects/{}/issues", enc(&r.path)), json!({ "title": title, "description": body }))?)),
+                "gitea" | "forgejo" | "codeberg" => Ok(forge_issue(&r.service, &rsend(r, "POST", &format!("{b}/repos/{}/issues", r.path), json!({ "title": title, "body": body }))?)),
+                "github" | "github-enterprise" => Ok(github_issue(&r.service, &rsend(r, "POST", &format!("{b}/repos/{}/issues", r.path), json!({ "title": title, "body": body }))?)),
+                "gitlab" | "gitlab-self" => Ok(gitlab_issue(&r.service, &rsend(r, "POST", &format!("{b}/projects/{}/issues", enc(&r.path)), json!({ "title": title, "description": body }))?)),
                 "bitbucket" => {
                     let v = rsend(r, "POST", &format!("{b}/repositories/{}/issues", r.path), json!({ "title": title, "content": { "raw": body } }))?;
                     Ok(Issue { number: v["id"].as_u64().unwrap_or(0), title: title.into(), url: s(&v["links"]["html"]["href"]), tracker: "bitbucket".into(), ..Default::default() })
@@ -923,33 +949,33 @@ pub fn create_issue(r: Option<&RemoteRepo>, t: &Tracker, title: &str, body: &str
 
 pub fn comments(r: &RemoteRepo, number: u64) -> Result<Vec<Comment>, String> {
     let b = api_base(&r.service);
-    let c = |id: String, author: String, body: String, created: String| Comment { id, author, body, created };
+    let c = |id: String, author: String, body: String, created: String, avatar: String| Comment { id, author, body, created, avatar };
     Ok(match r.service.as_str() {
         "github" | "github-enterprise" | "gitea" | "forgejo" | "codeberg" => list(&rget(r, &format!("{b}/repos/{}/issues/{number}/comments?per_page=100&limit=100", r.path))?)
             .iter()
-            .map(|x| c(s(&x["id"]), s(&x["user"]["login"]), s(&x["body"]), s(&x["created_at"])))
+            .map(|x| c(s(&x["id"]), s(&x["user"]["login"]), s(&x["body"]), s(&x["created_at"]), avatar(&r.service, &x["user"]["avatar_url"])))
             .collect(),
         "gitlab" | "gitlab-self" => list(&rget(r, &format!("{b}/projects/{}/merge_requests/{number}/notes?sort=asc&per_page=100", enc(&r.path)))?)
             .iter()
             .filter(|x| !x["system"].as_bool().unwrap_or(false))
-            .map(|x| c(s(&x["id"]), s(&x["author"]["username"]), s(&x["body"]), s(&x["created_at"])))
+            .map(|x| c(s(&x["id"]), s(&x["author"]["username"]), s(&x["body"]), s(&x["created_at"]), avatar(&r.service, &x["author"]["avatar_url"])))
             .collect(),
         "bitbucket" => list(&rget(r, &format!("{b}/repositories/{}/pullrequests/{number}/comments?pagelen=100", r.path))?["values"])
             .iter()
             .filter(|x| !x["deleted"].as_bool().unwrap_or(false))
-            .map(|x| c(s(&x["id"]), s(&x["user"]["display_name"]), s(&x["content"]["raw"]), s(&x["created_on"])))
+            .map(|x| c(s(&x["id"]), s(&x["user"]["display_name"]), s(&x["content"]["raw"]), s(&x["created_on"]), avatar(&r.service, &x["user"]["links"]["avatar"]["href"])))
             .collect(),
         "bitbucket-server" => list(&rget(r, &format!("{b}{}/pull-requests/{number}/activities?limit=100", bbs_path(r)))?["values"])
             .iter()
             .filter(|x| x["action"] == "COMMENTED")
-            .map(|x| c(s(&x["comment"]["id"]), s(&x["comment"]["author"]["displayName"]), s(&x["comment"]["text"]), ms_to_iso(&x["comment"]["createdDate"])))
+            .map(|x| c(s(&x["comment"]["id"]), s(&x["comment"]["author"]["displayName"]), s(&x["comment"]["text"]), ms_to_iso(&x["comment"]["createdDate"]), String::new()))
             .rev()
             .collect(),
         "azure" | "azure-server" => list(&rget(r, &azure_url(r, &format!("/pullRequests/{number}/threads?api-version=7.1")))?["value"])
             .iter()
             .flat_map(|t| list(&t["comments"]).into_iter().map(move |x| (t, x)))
             .filter(|(_, x)| x["commentType"] == "text")
-            .map(|(t, x)| c(format!("{}:{}", s(&t["id"]), s(&x["id"])), s(&x["author"]["displayName"]), s(&x["content"]), s(&x["publishedDate"])))
+            .map(|(t, x)| c(format!("{}:{}", s(&t["id"]), s(&x["id"])), s(&x["author"]["displayName"]), s(&x["content"]), s(&x["publishedDate"]), avatar(&r.service, &x["author"]["imageUrl"])))
             .collect(),
         _ => vec![],
     })
@@ -968,12 +994,12 @@ pub fn issue_comments(r: &RemoteRepo, number: u64) -> Result<Vec<Comment>, Strin
     let mut comments = Vec::new();
     for row in list(result.as_array().map(|_| &result).unwrap_or(&result["values"])) {
         if row["system"] == true || row["deleted"] == true { continue; }
-        let (author, body, created) = match r.service.as_str() {
-            "gitlab" | "gitlab-self" => (s(&row["author"]["username"]), s(&row["body"]), s(&row["created_at"])),
-            "bitbucket" => (s(&row["user"]["display_name"]), s(&row["content"]["raw"]), s(&row["created_on"])),
-            _ => (s(&row["user"]["login"]), s(&row["body"]), s(&row["created_at"])),
+        let (author, body, created, avatar) = match r.service.as_str() {
+            "gitlab" | "gitlab-self" => (s(&row["author"]["username"]), s(&row["body"]), s(&row["created_at"]), avatar(&r.service, &row["author"]["avatar_url"])),
+            "bitbucket" => (s(&row["user"]["display_name"]), s(&row["content"]["raw"]), s(&row["created_on"]), avatar(&r.service, &row["user"]["links"]["avatar"]["href"])),
+            _ => (s(&row["user"]["login"]), s(&row["body"]), s(&row["created_at"]), avatar(&r.service, &row["user"]["avatar_url"])),
         };
-        comments.push(Comment { id: s(&row["id"]), author, body, created });
+        comments.push(Comment { id: s(&row["id"]), author, body, created, avatar });
     }
     Ok(comments)
 }
@@ -996,12 +1022,12 @@ pub fn create_pr(r: &RemoteRepo, source: &str, target: &str, title: &str, body: 
     match r.service.as_str() {
         "gitea" | "forgejo" | "codeberg" => {
             let title = if draft && !title.starts_with("WIP:") { format!("WIP: {title}") } else { title.into() };
-            Ok(forge_pr(&rsend(r, "POST", &format!("{b}/repos/{}/pulls", r.path), json!({ "title": title, "head": source, "base": target, "body": body }))?))
+            Ok(forge_pr(&r.service, &rsend(r, "POST", &format!("{b}/repos/{}/pulls", r.path), json!({ "title": title, "head": source, "base": target, "body": body }))?))
         }
-        "github" | "github-enterprise" => Ok(github_pr(&rsend(r, "POST", &format!("{b}/repos/{}/pulls", r.path), json!({ "title": title, "head": source, "base": target, "body": body, "draft": draft }))?)),
+        "github" | "github-enterprise" => Ok(github_pr(&r.service, &rsend(r, "POST", &format!("{b}/repos/{}/pulls", r.path), json!({ "title": title, "head": source, "base": target, "body": body, "draft": draft }))?)),
         "gitlab" | "gitlab-self" => {
             let title = if draft { format!("Draft: {title}") } else { title.to_string() };
-            Ok(gitlab_mr(&rsend(r, "POST", &format!("{b}/projects/{}/merge_requests", enc(&r.path)), json!({ "source_branch": source, "target_branch": target, "title": title, "description": body }))?))
+            Ok(gitlab_mr(&r.service, &rsend(r, "POST", &format!("{b}/projects/{}/merge_requests", enc(&r.path)), json!({ "source_branch": source, "target_branch": target, "title": title, "description": body }))?))
         }
         "bitbucket" => Ok(bitbucket_pr(&rsend(
             r,
@@ -1016,6 +1042,7 @@ pub fn create_pr(r: &RemoteRepo, source: &str, target: &str, title: &str, body: 
             json!({ "title": title, "description": body, "draft": draft, "fromRef": { "id": format!("refs/heads/{source}") }, "toRef": { "id": format!("refs/heads/{target}") } }),
         )?)),
         "azure" | "azure-server" => Ok(azure_pr(
+            &r.service,
             &rsend(
                 r,
                 "POST",
@@ -1445,7 +1472,7 @@ pub fn merged_source(r: &RemoteRepo, number: u64, expected: &str) -> Result<Pull
         let base = api_base(&r.service);
         let id = enc(&r.path);
         let detail = rget(r, &format!("{base}/projects/{id}/merge_requests/{number}"))?;
-        let mut pr = gitlab_mr(&detail);
+        let mut pr = gitlab_mr(&r.service, &detail);
         if detail["source_project_id"].is_number() && detail["source_project_id"] == detail["target_project_id"] {
             pr.source_url = r.web.clone();
         } else if let Some(project) = detail["source_project_id"].as_u64() {
@@ -1517,7 +1544,7 @@ fn github_launchpad_check_url(rollup: &Value, checks: &str) -> Option<String> {
     })
 }
 
-fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
+fn github_dashboard_pr(service: &str, node: &Value, viewer: &str) -> LaunchpadPullRequest {
     let author = s(&node["author"]["login"]);
     let requested = node["reviewRequests"]["nodes"].as_array().is_some_and(|requests| {
         !viewer.is_empty() && requests.iter().any(|request| {
@@ -1572,6 +1599,7 @@ fn github_dashboard_pr(node: &Value, viewer: &str) -> LaunchpadPullRequest {
             url: s(&node["url"]),
             updated: s(&node["updatedAt"]),
             repo,
+            avatar: avatar(service, &node["author"]["avatarUrl"]),
             ..Default::default()
         },
         attention,
@@ -1595,25 +1623,25 @@ fn launchpad_check_links_match_status_and_require_https() {
         {"state":"ERROR","targetUrl":"https://name:secret@example.com/failure"},
         {"conclusion":"TIMED_OUT","detailsUrl":"https://example.com/timed-out"}
     ]}}});
-    assert_eq!(github_dashboard_pr(&node, "").checks_url.as_deref(), Some("https://example.com/timed-out"));
+    assert_eq!(github_dashboard_pr("github", &node, "").checks_url.as_deref(), Some("https://example.com/timed-out"));
     let item = json!({"head_pipeline":{"status":"running","web_url":"https://example.com/pipeline/4"}});
-    assert_eq!(gitlab_dashboard_pr(&item, "").checks_url.as_deref(), Some("https://example.com/pipeline/4"));
+    assert_eq!(gitlab_dashboard_pr("gitlab", &item, "").checks_url.as_deref(), Some("https://example.com/pipeline/4"));
 }
 
 #[cfg(test)]
 #[test]
 fn github_launchpad_distinguishes_checks_from_readiness() {
     let mut node = json!({"number": 5, "mergeStateStatus": "CLEAN", "author": {"login":"owner"}});
-    assert_eq!(github_dashboard_pr(&node, "owner").attention, "unknown");
+    assert_eq!(github_dashboard_pr("github", &node, "owner").attention, "unknown");
     node["statusCheckRollup"] = json!({"state":"PENDING"});
-    assert_eq!(github_dashboard_pr(&node, "owner").attention, "checks_blocked");
+    assert_eq!(github_dashboard_pr("github", &node, "owner").attention, "checks_blocked");
     node["statusCheckRollup"] = json!({"state":"SUCCESS"});
-    assert_eq!(github_dashboard_pr(&node, "owner").attention, "ready");
+    assert_eq!(github_dashboard_pr("github", &node, "owner").attention, "ready");
     node["reviewDecision"] = json!("CHANGES_REQUESTED");
-    assert_eq!(github_dashboard_pr(&node, "owner").attention, "changes_requested");
+    assert_eq!(github_dashboard_pr("github", &node, "owner").attention, "changes_requested");
     node["reviewDecision"] = json!(null);
     node["reviewRequests"] = json!({"nodes":[{"requestedReviewer":{"login":"viewer"}}]});
-    let requested = github_dashboard_pr(&node, "viewer");
+    let requested = github_dashboard_pr("github", &node, "viewer");
     assert_eq!(requested.attention, "review_needed");
     assert_eq!(requested.role, "requested reviewer");
 }
@@ -1630,7 +1658,7 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
                 number title url state isDraft updatedAt headRefName headRefOid baseRefName viewerCanUpdate
                 repository { nameWithOwner }
                 headRepository { nameWithOwner }
-                author { login }
+                author { login avatarUrl }
                 reviewDecision mergeStateStatus
                 statusCheckRollup {
                   state
@@ -1657,22 +1685,22 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
             let data = &response["data"];
             let viewer = data["viewer"]["login"].as_str().unwrap_or("");
             for node in data["nodes"].as_array().into_iter().flatten() {
-                if let Some(id) = node["id"].as_str() {
-                    details.insert(id.to_owned(), match node["state"].as_str() {
+                if let Some(node_id) = node["id"].as_str() {
+                    details.insert(node_id.to_owned(), match node["state"].as_str() {
                         Some("CLOSED" | "MERGED") => None,
-                        _ => Some(github_dashboard_pr(node, viewer)),
+                        _ => Some(github_dashboard_pr(id, node, viewer)),
                     });
                 }
             }
         }
     }
     rows.iter().filter_map(|row| {
-        let issue = github_issue(row);
+        let issue = github_issue(id, row);
         let mut pr = match details.remove(row["node_id"].as_str().unwrap_or_default()) {
             Some(enriched) => enriched?,
             None => LaunchpadPullRequest::from(PullRequest {
                 number: issue.number, title: issue.title, author: issue.author, repo: issue.repo, state: "open".into(),
-                url: issue.url, updated: issue.updated, draft: row["draft"].as_bool().unwrap_or(false),
+                url: issue.url, updated: issue.updated, avatar: issue.avatar, draft: row["draft"].as_bool().unwrap_or(false),
                 ..Default::default()
             }),
         };
@@ -1681,8 +1709,8 @@ fn github_dashboard_prs(id: &str, rows: &[Value]) -> Vec<LaunchpadPullRequest> {
     }).collect()
 }
 
-fn gitlab_dashboard_pr(item: &Value, scope: &str) -> LaunchpadPullRequest {
-    let mut pr = LaunchpadPullRequest::from(gitlab_mr(item));
+fn gitlab_dashboard_pr(service: &str, item: &Value, scope: &str) -> LaunchpadPullRequest {
+    let mut pr = LaunchpadPullRequest::from(gitlab_mr(service, item));
     pr.role = if scope == "created_by_me" { "author" } else { "assignee" };
     pr.roles.push(pr.role);
     pr.labels = list(&item["labels"]).into_iter().filter_map(|label| label.as_str().map(str::to_owned)).collect();
@@ -1856,7 +1884,7 @@ fn launchpad_service(only: &str) -> Launchpad {
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
         }
         match get(id, &format!("/search/issues?per_page=50&sort=updated&q={}", q("is:open is:issue assignee:@me archived:false"))) {
-            Ok(v) => out.issues.extend(list(&v["items"]).iter().map(github_issue)),
+            Ok(v) => out.issues.extend(list(&v["items"]).iter().map(|issue| github_issue(id, issue))),
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
         }
     }
@@ -1891,10 +1919,10 @@ fn launchpad_service(only: &str) -> Launchpad {
                     item["head_pipeline"] = pipeline.clone();
                 }
             }
-            gitlab_dashboard_pr(&item, scope)
+            gitlab_dashboard_pr(id, &item, scope)
         }));
         match get(id, "/issues?state=opened&scope=assigned_to_me&per_page=50") {
-            Ok(v) => out.issues.extend(list(&v).iter().map(gitlab_issue)),
+            Ok(v) => out.issues.extend(list(&v).iter().map(|issue| gitlab_issue(id, issue))),
             Err(e) => out.errors.push(format!("{}: {e}", label(id))),
         }
     }
@@ -1918,7 +1946,7 @@ fn launchpad_service(only: &str) -> Launchpad {
         if let Ok(a) = auth("azure") {
             match crate::pagination::collect(&format!("https://dev.azure.com/{org}/_apis/git/pullrequests?searchCriteria.status=active&$top=50&api-version=7.1"), |url| crate::hosting::http_page("GET", url, &a, None)) {
                 Ok(v) => out.pull_requests.extend(list(&v["value"]).iter().map(|p| {
-                    let mut pr = azure_pr(p, "");
+                    let mut pr = azure_pr("azure", p, "");
                     pr.url = format!("https://dev.azure.com/{org}/{}/_git/{}/pullrequest/{}", s(&p["repository"]["project"]["name"]), s(&p["repository"]["name"]), pr.number);
                     let mut row = LaunchpadPullRequest::from(pr);
                     row.update_snooze = false;
@@ -2134,7 +2162,7 @@ mod tests {
         assert_eq!(check_state("canceled"), "cancelled");
         assert_eq!(check_state("timed_out"), "failed");
         assert_eq!(check_state("SKIPPED"), "neutral");
-        let pr = forge_pr(&json!({"number":17,"title":"WIP: Fixture","merged":true,"state":"closed","head":{"ref":"topic","sha":"abc"}}));
+        let pr = forge_pr("gitea", &json!({"number":17,"title":"WIP: Fixture","merged":true,"state":"closed","head":{"ref":"topic","sha":"abc"}}));
         assert!(pr.draft);
         assert_eq!(pr.source_sha, "abc");
         assert_eq!(pr.state, "merged");
@@ -2150,11 +2178,11 @@ mod tests {
 
     #[test]
     fn maps_api_answers() {
-        let pr = github_pr(&json!({ "number": 7, "title": "Add x", "user": { "login": "sam" }, "head": { "ref": "feat" }, "base": { "ref": "main", "repo": { "full_name": "o/r" } }, "draft": true, "state": "open", "html_url": "u" }));
+        let pr = github_pr("github", &json!({ "number": 7, "title": "Add x", "user": { "login": "sam" }, "head": { "ref": "feat" }, "base": { "ref": "main", "repo": { "full_name": "o/r" } }, "draft": true, "state": "open", "html_url": "u" }));
         assert_eq!((pr.number, pr.source.as_str(), pr.target.as_str(), pr.draft, pr.repo.as_str()), (7, "feat", "main", true, "o/r"));
-        let mr = gitlab_mr(&json!({ "iid": 3, "title": "Fix", "author": { "username": "jo" }, "source_branch": "a", "target_branch": "b", "state": "opened", "references": { "full": "g/p!3" } }));
+        let mr = gitlab_mr("gitlab", &json!({ "iid": 3, "title": "Fix", "author": { "username": "jo" }, "source_branch": "a", "target_branch": "b", "state": "opened", "references": { "full": "g/p!3" } }));
         assert_eq!((mr.number, mr.repo.as_str()), (3, "g/p"));
-        let issue = github_issue(&json!({ "number": 9, "title": "Bug", "user": { "login": "x" }, "repository_url": "https://api.github.com/repos/o/r", "labels": [{ "name": "bug" }] }));
+        let issue = github_issue("github", &json!({ "number": 9, "title": "Bug", "user": { "login": "x" }, "repository_url": "https://api.github.com/repos/o/r", "labels": [{ "name": "bug" }] }));
         assert_eq!((issue.repo.as_str(), issue.labels.clone()), ("o/r", vec!["bug".to_string()]));
         let bb = bitbucket_pr(&json!({ "id": 5, "title": "T", "author": { "display_name": "Ann" }, "source": { "branch": { "name": "f" } }, "destination": { "branch": { "name": "main" }, "repository": { "full_name": "t/a" } }, "state": "OPEN", "links": { "html": { "href": "h" } } }));
         assert_eq!((bb.number, bb.source.as_str(), bb.state.as_str(), bb.repo.as_str()), (5, "f", "open", "t/a"));
@@ -2163,7 +2191,7 @@ mod tests {
         assert_eq!((listed.source_url.as_str(), listed.source_sha.as_str()), ("https://bitbucket.org/t/a.git", "ab277b5ffa2c"));
         let cloned = bitbucket_pr(&json!({ "source": { "repository": { "full_name": "t/a", "links": { "clone": [{ "name": "https", "href": "https://bitbucket.org/t/fork.git" }] } } } }));
         assert_eq!(cloned.source_url, "https://bitbucket.org/t/fork.git");
-        let az = azure_pr(&json!({ "pullRequestId": 12, "title": "T", "sourceRefName": "refs/heads/feat", "targetRefName": "refs/heads/main", "isDraft": false, "status": "active" }), "https://dev.azure.com/o/p/_git/r");
+        let az = azure_pr("azure", &json!({ "pullRequestId": 12, "title": "T", "sourceRefName": "refs/heads/feat", "targetRefName": "refs/heads/main", "isDraft": false, "status": "active" }), "https://dev.azure.com/o/p/_git/r");
         assert_eq!((az.source.as_str(), az.target.as_str(), az.url.as_str()), ("feat", "main", "https://dev.azure.com/o/p/_git/r/pullrequest/12"));
         let j = jira_issue(&json!({ "key": "ABC-42", "fields": { "summary": "Do it", "status": { "name": "To Do" }, "description": { "type": "doc", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Hello" }] }] } } }), "jira");
         assert_eq!((j.number, j.key.as_str(), j.state.as_str(), j.body.as_str()), (42, "ABC-42", "To Do", "Hello"));

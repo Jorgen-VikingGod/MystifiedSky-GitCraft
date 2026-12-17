@@ -207,7 +207,11 @@ pub fn azure_server_base() -> Option<String> {
 
 /// The web host of a service ("" when it isn't set up).
 pub fn host_of(id: &str) -> String {
-    let c = config();
+    host_of_config(id, &config())
+}
+
+/// The web host of a service from a configuration snapshot.
+pub fn host_of_config(id: &str, c: &Config) -> String {
     match id {
         "github" => "github.com".into(),
         "github-enterprise" => clean_host(&c.github_enterprise_host),
@@ -225,6 +229,11 @@ pub fn host_of(id: &str) -> String {
         "trello" => "trello.com".into(),
         _ => String::new(),
     }
+}
+
+/// Whether a service's configured host matches an HTTPS origin.
+pub fn configured_origin_matches(id: &str, origin: &str) -> bool {
+    configured_https(&host_of(id)).is_some_and(|url| url.origin().ascii_serialization() == origin)
 }
 
 pub fn api_base(id: &str) -> String {
@@ -287,11 +296,26 @@ pub fn http(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result
     http_page(method, url, auth, body).map(|page| page.value)
 }
 
+/// Like [`http_page`], but follows a redirect that stays on the same origin for a read.
+pub fn http_page_following_same_origin(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result<HttpPage, String> {
+    http_page_with(method, url, auth, body, true)
+}
+
+/// Like [`http`], but follows a redirect that stays on the same origin for a read. GitHub answers a renamed
+/// repository this way; the token stays on the host it belongs to.
+pub fn http_following_same_origin(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result<Value, String> {
+    http_page_following_same_origin(method, url, auth, body).map(|page| page.value)
+}
+
 pub fn http_page(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result<HttpPage, String> {
+    http_page_with(method, url, auth, body, false)
+}
+
+fn http_page_with(method: &str, url: &str, auth: &Auth, body: Option<Value>, follow_same_origin: bool) -> Result<HttpPage, String> {
     if let Auth::Managed(id, token) = auth {
         let can_retry = matches!(method, "GET" | "HEAD");
         let replay = if can_retry { body.clone() } else { None };
-        let result = http_page_request(method, url, auth, body);
+        let result = http_page_request(method, url, auth, body, follow_same_origin);
         if result.as_ref().is_err_and(|error| error.starts_with("401:")) {
             match refresh_managed_sign_in(id, token) {
                 Ok(Some(refreshed)) => {
@@ -299,13 +323,13 @@ pub fn http_page(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> R
                         return Err(tr!("core-hosting-the-integration-sign-in-was-refreshed").into());
                     }
                     let updated = Auth::Managed(id.clone(), refreshed);
-                    return http_page_request(method, url, &updated, replay);
+                    return http_page_request(method, url, &updated, replay, follow_same_origin);
                 }
                 Ok(None) => result,
                 Err(error) => return Err(error),
             }
         } else { result }
-    } else { http_page_request(method, url, auth, body) }
+    } else { http_page_request(method, url, auth, body, follow_same_origin) }
 }
 
 fn redact_http_error(mut error: String, auth: &Auth) -> String {
@@ -322,7 +346,7 @@ fn redact_http_error(mut error: String, auth: &Auth) -> String {
     error
 }
 
-fn http_page_request(method: &str, url: &str, auth: &Auth, body: Option<Value>) -> Result<HttpPage, String> {
+fn http_page_request(method: &str, url: &str, auth: &Auth, body: Option<Value>, follow_same_origin: bool) -> Result<HttpPage, String> {
     crate::read_jobs::check()?;
     let context = crate::read_jobs::context();
     let origin = reqwest::Url::parse(url).map_err(|_| tr!("core-hosting-invalid-service-url"))?.origin().ascii_serialization();
@@ -330,23 +354,26 @@ fn http_page_request(method: &str, url: &str, auth: &Auth, body: Option<Value>) 
     static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
     let backoff = BACKOFF.get_or_init(Default::default);
     let agent = http_client();
-    let mut request = agent.request(method.parse().map_err(|_| tr!("core-hosting-invalid-http-method"))?, url)
-        .header("User-Agent", "GitCraft").timeout(std::time::Duration::from_secs(30));
-    request = match auth {
-        Auth::Managed(id, token) if id == "azure" && !token.starts_with("eyJ") => request.basic_auth("", Some(token)),
-        Auth::Bearer(token) | Auth::Managed(_, token) => request.bearer_auth(token),
-        Auth::Header(name, token) => request.header(*name, token),
-        Auth::Basic(user, password) => request.basic_auth(user, Some(password)),
-        Auth::Trello(key, token) => {
-            let key = crate::hosting_api::q(key);
-            let token = crate::hosting_api::q(token);
-            request.header("Authorization", format!("OAuth oauth_consumer_key=\"{key}\", oauth_token=\"{token}\""))
-        },
+    let method: reqwest::Method = method.parse().map_err(|_| tr!("core-hosting-invalid-http-method"))?;
+    let request = |target: &str| {
+        let mut request = agent.request(method.clone(), target).header("User-Agent", "GitCraft").timeout(std::time::Duration::from_secs(30));
+        request = match auth {
+            Auth::Managed(id, token) if id == "azure" && !token.starts_with("eyJ") => request.basic_auth("", Some(token)),
+            Auth::Bearer(token) | Auth::Managed(_, token) => request.bearer_auth(token),
+            Auth::Header(name, token) => request.header(*name, token),
+            Auth::Basic(user, password) => request.basic_auth(user, Some(password)),
+            Auth::Trello(key, token) => {
+                let key = crate::hosting_api::q(key);
+                let token = crate::hosting_api::q(token);
+                request.header("Authorization", format!("OAuth oauth_consumer_key=\"{key}\", oauth_token=\"{token}\""))
+            },
+        };
+        request = if target.contains("api.github.com") || target.contains("/api/v3/") {
+            request.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28")
+        } else { request.header("Accept", "application/json") };
+        if let Some(body) = &body { request = request.json(body); }
+        request
     };
-    request = if url.contains("api.github.com") || url.contains("/api/v3/") {
-        request.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28")
-    } else { request.header("Accept", "application/json") };
-    if let Some(body) = body { request = request.json(&body); }
     // Dropping the request interrupts connect, header, body and DNS waits.
     crate::runtime().block_on(async {
         let operation = async {
@@ -357,43 +384,63 @@ fn http_page_request(method: &str, url: &str, auth: &Auth, body: Option<Value>) 
                 limits.retain(|_, until| *until > now);
                 if let Some(until) = limits.get(&origin) { return Err(rate_limit_message(*until)); }
             }
-            let mut response = request.send().await.map_err(transport_error)?;
-            let status = response.status().as_u16();
-            if (300..400).contains(&status) { return Err(tr!("core-hosting-the-hosting-service-redirected-this-authenticate").into()); }
-            // Authentication responses can echo the token or just part of it.
-            if status == 401 {
-                return Err(format!("401: {}", tr!("core-hosting-the-service-did-not-accept-the")));
-            }
-            let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
-            let link = header("Link"); let next_page = header("X-Next-Page"); let continuation = header("X-MS-ContinuationToken");
-            let retry_after = header("Retry-After");
-            let quota_exhausted = header("X-RateLimit-Remaining").as_deref() == Some("0");
-            let quota_reset = header("X-RateLimit-Reset").and_then(|value| value.parse::<i64>().ok());
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|_| tr!("core-hosting-could-not-read-the-hosting-response").to_string())? {
-                if bytes.len() + chunk.len() > 10 * 1024 * 1024 { return Err(tr!("core-hosting-the-hosting-response-exceeded-its-10").into()); }
-                bytes.extend_from_slice(&chunk);
-            }
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            let value = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text.clone())) };
-            if status >= 400 {
-                let message = value["message"].as_str().or(value["error"]["message"].as_str()).or(value["errorMessages"][0].as_str()).or(value["errors"][0]["message"].as_str()).unwrap_or(&text);
-                if status == 429 || status == 403 && (retry_after.is_some() || quota_exhausted || message.to_ascii_lowercase().contains("rate limit")) {
-                    let now = chrono::Utc::now().timestamp();
-                    let retry = retry_after.as_deref().and_then(|value| {
-                        value.parse::<i64>().ok().map(|seconds| now.saturating_add(seconds))
-                            .or_else(|| chrono::DateTime::parse_from_rfc2822(value).ok().map(|date| date.timestamp()))
-                    });
-                    let until = retry.or(quota_reset.filter(|_| quota_exhausted)).unwrap_or(now + 60).clamp(now + 1, now + 86_400);
-                    backoff.lock().unwrap_or_else(|error| error.into_inner()).insert(origin, until);
-                    return Err(rate_limit_message(until));
+            let mut current = url.to_owned();
+            let mut followed = 0;
+            loop {
+                let mut response = request(&current).send().await.map_err(transport_error)?;
+                let status = response.status().as_u16();
+                if (300..400).contains(&status) {
+                    let next = response.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_owned);
+                    if follow_same_origin && followed < 4 && (method == reqwest::Method::GET || method == reqwest::Method::HEAD) {
+                        if let Some(next) = next {
+                            if let Ok(base) = reqwest::Url::parse(&current) {
+                                if let Ok(target) = base.join(&next) {
+                                    if target.origin() == base.origin() && target.username().is_empty() && target.password().is_none() {
+                                        current = target.to_string();
+                                        followed += 1;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Err(tr!("core-hosting-the-hosting-service-redirected-this-authenticate").into());
                 }
-                let hint = if status == 403 { format!(" - {}", tr!("core-hosting-the-token-may-be-missing-a")) } else { String::new() };
-                // Redact before truncating, which could leave a partial token in the message.
-                let message = redact_http_error(message.to_owned(), auth);
-                return Err(format!("{status}: {}{hint}", message.chars().take(300).collect::<String>()));
+                // Authentication responses can echo the token or just part of it.
+                if status == 401 {
+                    return Err(format!("401: {}", tr!("core-hosting-the-service-did-not-accept-the")));
+                }
+                let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+                let link = header("Link"); let next_page = header("X-Next-Page"); let continuation = header("X-MS-ContinuationToken");
+                let retry_after = header("Retry-After");
+                let quota_exhausted = header("X-RateLimit-Remaining").as_deref() == Some("0");
+                let quota_reset = header("X-RateLimit-Reset").and_then(|value| value.parse::<i64>().ok());
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|_| tr!("core-hosting-could-not-read-the-hosting-response").to_string())? {
+                    if bytes.len() + chunk.len() > 10 * 1024 * 1024 { return Err(tr!("core-hosting-the-hosting-response-exceeded-its-10").into()); }
+                    bytes.extend_from_slice(&chunk);
+                }
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let value = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text.clone())) };
+                if status >= 400 {
+                    let message = value["message"].as_str().or(value["error"]["message"].as_str()).or(value["errorMessages"][0].as_str()).or(value["errors"][0]["message"].as_str()).unwrap_or(&text);
+                    if status == 429 || status == 403 && (retry_after.is_some() || quota_exhausted || message.to_ascii_lowercase().contains("rate limit")) {
+                        let now = chrono::Utc::now().timestamp();
+                        let retry = retry_after.as_deref().and_then(|value| {
+                            value.parse::<i64>().ok().map(|seconds| now.saturating_add(seconds))
+                                .or_else(|| chrono::DateTime::parse_from_rfc2822(value).ok().map(|date| date.timestamp()))
+                        });
+                        let until = retry.or(quota_reset.filter(|_| quota_exhausted)).unwrap_or(now + 60).clamp(now + 1, now + 86_400);
+                        backoff.lock().unwrap_or_else(|error| error.into_inner()).insert(origin, until);
+                        return Err(rate_limit_message(until));
+                    }
+                    let hint = if status == 403 { format!(" - {}", tr!("core-hosting-the-token-may-be-missing-a")) } else { String::new() };
+                    // Redact before truncating, which could leave a partial token in the message.
+                    let message = redact_http_error(message.to_owned(), auth);
+                    return Err(format!("{status}: {}{hint}", message.chars().take(300).collect::<String>()));
+                }
+                return Ok(HttpPage { value, link, next_page, continuation });
             }
-            Ok(HttpPage { value, link, next_page, continuation })
         };
         crate::read_jobs::wait_http(operation, context, std::time::Duration::from_secs(30)).await
     })
@@ -794,6 +841,42 @@ pub struct RemoteAuth {
     pub service: String,
 }
 
+fn uploaded_gitlab_avatar_path(path: &str) -> bool {
+    ["/uploads/-/system/user/avatar/", "/uploads/-/system/group/avatar/", "/uploads/-/system/project/avatar/"]
+        .iter().any(|prefix| path.starts_with(prefix))
+}
+
+fn matches_configured_origin(id: &str, url: &url::Url) -> bool {
+    configured_https(&host_of(id)).is_some_and(|configured| configured.origin() == url.origin())
+}
+
+/// Whether an avatar address returned by a specific hosting service may be loaded. The destination must belong to
+/// that service, not merely to any configured integration.
+pub fn hosted_avatar_allowed(service: &str, value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else { return false };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else { return false };
+    match service {
+        "github" => host == "github.com" || host.ends_with(".githubusercontent.com"),
+        "github-enterprise" => matches_configured_origin("github-enterprise", &url),
+        "gitlab" => host == "gitlab.com" && uploaded_gitlab_avatar_path(url.path()),
+        "gitlab-self" => matches_configured_origin("gitlab-self", &url) && uploaded_gitlab_avatar_path(url.path()),
+        "gitea" => matches_configured_origin("gitea", &url),
+        "forgejo" => configured_https(&config().forgejo_host).is_some_and(|base| {
+            let base_path = base.path().trim_end_matches('/');
+            url.origin() == base.origin() && (base_path.is_empty() || url.path().starts_with(&format!("{base_path}/")))
+        }),
+        "codeberg" => host == "codeberg.org",
+        "bitbucket" => host == "bitbucket.org" || host == "avatar-management--avatars.us-west-2.prod.public.atl-paas.net",
+        "bitbucket-server" => matches_configured_origin("bitbucket-server", &url),
+        "azure" => host == "dev.azure.com" || host.ends_with(".visualstudio.com") || host.ends_with(".vsassets.io"),
+        "azure-server" => matches_configured_origin("azure-server", &url),
+        _ => false,
+    }
+}
+
 pub fn https_url(url: &str) -> Option<String> {
     let u = url.trim();
     if u.starts_with("git@") || u.starts_with("ssh://") {
@@ -917,7 +1000,7 @@ mod tests {
         assert!(parse_remote("C:/repos/local.git", "").is_none());
         assert!(parse_remote("https://example.com/a/b", "").is_none());
         // Self-hosted services come from the Integrations settings.
-        set_config(Config { github_enterprise_host: "https://git.corp.example/".into(), jira_site: "acme.atlassian.net".into(), azure_org: "acme".into(), ..Default::default() });
+        set_config(Config { github_enterprise_host: "https://git.corp.example/".into(), gitlab_host: "https://git.example.org/".into(), forgejo_host: "https://git.example.org/services/forgejo/".into(), jira_site: "acme.atlassian.net".into(), azure_org: "acme".into(), ..Default::default() });
         assert_eq!(host_of("github-enterprise"), "git.corp.example");
         assert_eq!(api_base("github-enterprise"), "https://git.corp.example/api/v3");
         assert_eq!(api_base("jira"), "https://acme.atlassian.net/rest/api/3");
@@ -925,6 +1008,21 @@ mod tests {
         let ghe = parse_remote("git@git.corp.example:team/app.git", "").unwrap();
         assert_eq!((ghe.provider, ghe.service.as_str()), (Provider::Github, "github-enterprise"));
         assert_eq!(ssh_keys_page("github"), "https://github.com/settings/ssh/new");
+        // Pictures are only read from the producing service or its avatar host, over HTTPS.
+        assert!(hosted_avatar_allowed("github", "https://avatars.githubusercontent.com/u/1?s=64"));
+        assert!(hosted_avatar_allowed("gitlab", "https://gitlab.com/uploads/-/system/user/avatar/1/avatar.png"));
+        assert!(hosted_avatar_allowed("gitlab-self", "https://git.example.org/uploads/-/system/group/avatar/1/logo.png"));
+        assert!(hosted_avatar_allowed("forgejo", "https://git.example.org/services/forgejo/avatars/abc"));
+        assert!(!hosted_avatar_allowed("forgejo", "https://git.example.org/other/avatars/abc"));
+        assert!(!hosted_avatar_allowed("forgejo", "https://git.example.org/avatars/abc"));
+        assert!(hosted_avatar_allowed("github-enterprise", "https://git.corp.example/avatars/u/1"));
+        assert!(!hosted_avatar_allowed("gitlab", "https://avatars.githubusercontent.com/u/1"));
+        assert!(!hosted_avatar_allowed("gitlab", "https://www.gravatar.com/avatar/abc"));
+        assert!(!hosted_avatar_allowed("github", "https://git.example.org/uploads/-/system/user/avatar/1/avatar.png"));
+        assert!(!hosted_avatar_allowed("github", "http://avatars.githubusercontent.com/u/1"));
+        assert!(!hosted_avatar_allowed("github", "https://user:secret@github.com/octo.png"));
+        assert!(!hosted_avatar_allowed("github", "https://example.com/avatar.png"));
+        assert!(!hosted_avatar_allowed("gitlab-self", "https://git.example.org.evil/uploads/-/system/user/avatar/1/avatar.png"));
         set_config(Config::default());
         assert_eq!(secret_name("github"), "github-token");
     }
@@ -1160,6 +1258,43 @@ mod http_safety_tests {
                 assert!(error.contains("[redacted]"));
             }
         }
+    }
+
+    #[test]
+    fn reads_follow_a_redirect_only_on_the_same_origin() {
+        use std::io::{Read, Write};
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            for response in [
+                "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                format!("HTTP/1.1 302 Found\r\nLocation: http://{address}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}".into(),
+            ] {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut bytes = [0u8; 8192];
+                let _ = stream.read(&mut bytes);
+                write!(stream, "{response}").unwrap();
+            }
+        });
+        let value = http_following_same_origin("GET", &format!("http://{address}/first"), &Auth::Bearer("synthetic-secret".into()), None).unwrap();
+        assert_eq!(value["ok"], true);
+        worker.join().unwrap();
+
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let destination_port = destination.local_addr().unwrap().port();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut bytes = [0u8; 8192];
+            let _ = stream.read(&mut bytes);
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://localhost:{destination_port}/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        assert!(http_following_same_origin("GET", &format!("http://{address}/cards"), &Auth::Bearer("synthetic-secret".into()), None).is_err());
+        worker.join().unwrap();
+        assert!(destination.accept().is_err());
     }
 
     #[test]

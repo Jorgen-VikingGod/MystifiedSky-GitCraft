@@ -55,20 +55,34 @@ pub fn initials(name: &str) -> String {
     }
 }
 
-/// An author's round mark: their Gravatar picture, or their initials on their colour.
-pub fn paint_avatar(ui: &Ui, center: egui::Pos2, size: f32, name: &str, email: &str) {
-    let painter = ui.painter();
-    if let Some(picture) = super::avatars::texture(ui.ctx(), email) {
-        super::avatars::paint(painter, &picture, center, size, 1.0);
+/// An author's round mark: their hosting service or Gravatar picture, or their initials on their colour, using the
+/// repository host and commit id for its public author lookup.
+pub fn paint_avatar_source(ui: &Ui, center: egui::Pos2, size: f32, name: &str, email: &str, source: Option<&gitcraft_core::avatars::Source>, sha: &str) {
+    if let Some(picture) = super::avatars::author_texture(ui.ctx(), email, source, sha, name) {
+        super::avatars::paint(ui.painter(), &picture, center, size, 1.0);
         return;
     }
-    painter.circle_filled(center, size / 2.0, author_color(&email.trim().to_lowercase()));
+    paint_initials(ui, center, size, name, email);
+}
+
+/// An author's round mark at a picture address the hosting service gave.
+pub fn paint_avatar_url(ui: &Ui, center: egui::Pos2, size: f32, name: &str, avatar: &str, service: &str) {
+    if !avatar.is_empty() && let Some(picture) = super::avatars::texture_url(ui.ctx(), service, avatar) {
+        super::avatars::paint(ui.painter(), &picture, center, size, 1.0);
+        return;
+    }
+    paint_initials(ui, center, size, name, name);
+}
+
+fn paint_initials(ui: &Ui, center: egui::Pos2, size: f32, name: &str, seed: &str) {
+    let painter = ui.painter();
+    painter.circle_filled(center, size / 2.0, author_color(&seed.trim().to_lowercase()));
     painter.text(center, Align2::CENTER_CENTER, initials(name), FontId::proportional((size * 0.42).max(7.0)), Color32::WHITE);
 }
 
-pub fn avatar(ui: &mut Ui, size: f32, name: &str, email: &str) -> Response {
+pub fn avatar_url(ui: &mut Ui, size: f32, name: &str, avatar: &str, service: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    paint_avatar(ui, rect.center(), size, name, email);
+    paint_avatar_url(ui, rect.center(), size, name, avatar, service);
     response
 }
 

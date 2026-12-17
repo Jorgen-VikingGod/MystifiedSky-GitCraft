@@ -1662,7 +1662,7 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
         ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, c.white(0.05)));
         ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, c.white(0.05)));
-        widgets::paint_avatar(ui, pos2(rect.left() + 12.0 + 14.0, rect.center().y), 28.0, &commit.author, &commit.email);
+        widgets::paint_avatar_source(ui, pos2(rect.left() + 12.0 + 14.0, rect.center().y), 28.0, &commit.author, &commit.email, v.data.avatar_source.as_ref(), &commit.sha);
         let fmt = self.settings.string("dateTimeFormat", "MM/DD/YYYY @ h:mm A");
         let ag = widgets::fit(ui, &commit.author, FontId::proportional(13.0), c.white(1.0), w - 60.0);
         ui.painter().galley(pos2(rect.left() + 48.0, rect.center().y - 16.0), ag, c.white(1.0));
@@ -2039,7 +2039,7 @@ impl App {
                 let w = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
                 ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, c.white(0.05)));
-                widgets::paint_avatar(ui, pos2(rect.left() + 12.0 + 9.0, rect.center().y), 18.0, &cm.author, &cm.email);
+                widgets::paint_avatar_source(ui, pos2(rect.left() + 12.0 + 9.0, rect.center().y), 18.0, &cm.author, &cm.email, v.data.avatar_source.as_ref(), &cm.sha);
                 let short: String = cm.sha.chars().take(6).collect();
                 let sg = ui.painter().layout_no_wrap(short, FontId::monospace(11.0), c.fg3);
                 let sw = sg.size().x;

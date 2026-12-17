@@ -104,6 +104,7 @@ impl App {
 
     pub(crate) fn history_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, target: &HistoryTarget, later: &mut Vec<Later>) {
         let c = p();
+        let avatar_source = r.view.as_ref().and_then(|v| v.data.avatar_source.as_ref());
         if r.history_ui.file != target.file || r.history_ui.start != target.start {
             let ignore = r.history_ui.ignore_revs;
             r.history_ui = HistoryUi { file: target.file.clone(), start: target.start.clone(), ignore_revs: ignore, ..Default::default() };
@@ -210,7 +211,7 @@ impl App {
                 let on = Some(&e.commit.sha) == current_sha.as_ref() && (target.mode == HistoryMode::History || target.sha.is_some());
                 ui.painter().rect_filled(row, CornerRadius::ZERO, if on { c.selrow } else if resp.hovered() { c.hoverrow } else { Color32::TRANSPARENT });
                 ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, c.white(0.05)));
-                widgets::paint_avatar(ui, pos2(row.left() + 12.0 + 12.0, row.top() + 8.0 + 12.0), 24.0, &e.commit.author, &e.commit.email);
+                widgets::paint_avatar_source(ui, pos2(row.left() + 12.0 + 12.0, row.top() + 8.0 + 12.0), 24.0, &e.commit.author, &e.commit.email, avatar_source, &e.commit.sha);
                 let x = row.left() + 44.0;
                 let g = widgets::fit(ui, &e.commit.summary, FontId::proportional(12.5), c.white(1.0), row.right() - x - 8.0);
                 ui.painter().galley(pos2(x, row.top() + 8.0), g, c.white(1.0));

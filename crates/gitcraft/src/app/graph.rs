@@ -1564,7 +1564,7 @@ impl App {
                     let font = FontId::proportional(12.0);
                     match col {
                         Col::Author => {
-                            widgets::paint_avatar(ui, pos2(cell.left() + 8.0 + 9.0, cell.center().y), 18.0, &commit.author, &commit.email);
+                            widgets::paint_avatar_source(ui, pos2(cell.left() + 8.0 + 9.0, cell.center().y), 18.0, &commit.author, &commit.email, v.data.avatar_source.as_ref(), &commit.sha);
                             let g = widgets::fit(ui, &commit.author, font, c.fg.gamma_multiply(fade), w - 40.0);
                             clip.galley(pos2(cell.left() + 32.0, cell.center().y - g.size().y / 2.0), g, c.fg);
                         }
@@ -1711,7 +1711,7 @@ impl App {
                         gp.circle_filled(pos2(x, yc), NODE / 2.0, color.gamma_multiply(fade));
                         let center = pos2(x, yc);
                         let inner = m::AVATAR_INNER_DIAMETER as f32;
-                        match super::avatars::author_texture(ui.ctx(), &commit.email, v.data.avatar_source.as_ref(), &commit.sha) {
+                        match super::avatars::author_texture(ui.ctx(), &commit.email, v.data.avatar_source.as_ref(), &commit.sha, &commit.author) {
                             Some(picture) => super::avatars::paint(&gp, &picture, center, inner, fade),
                             None => {
                                 gp.circle_filled(center, inner / 2.0, widgets::author_color(&commit.email.trim().to_lowercase()).gamma_multiply(fade));
