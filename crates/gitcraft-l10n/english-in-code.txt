@@ -174,7 +174,8 @@ gitcraft-core/src/rewrite.rs: fixup {}\n
 gitcraft-core/src/rewrite.rs: edit {}\n
 gitcraft-core/src/rewrite.rs: exec {command}\n
 gitcraft-core/src/rewrite.rs: pick {}\n
-gitcraft-core/src/rewrite.rs: exec {git} commit --amend --only --allow-empty{fla
+gitcraft-core/src/rewrite.rs: exec {git} rev-parse --verify HEAD > {previous}\n
+gitcraft-core/src/rewrite.rs: exec before=$(cat {previous}) && after=$({git} rev-parse --verify HEAD
 
 # The sample repository: its files, commits and folder names.
 gitcraft-core/src/sample.rs: Sam Rivera

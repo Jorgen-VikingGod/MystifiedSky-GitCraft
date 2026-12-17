@@ -1257,7 +1257,18 @@ impl Engine {
     }
 
     /// Merge commits require an explicit mainline; reject stale or invalid choices before changing HEAD.
-    fn apply_commit(&self, dir: &Path, sha: &str, mainline: Option<usize>, revert: bool) -> ActionResult {
+    fn empty_pick(&self, dir: &Path) -> bool {
+        self.in_progress(dir, "CHERRY_PICK_HEAD") && self.git(dir, &["diff","--cached","--quiet","HEAD","--"]).ok
+    }
+
+    fn record_applied(&self, repo: &str, dir: &Path, before: String, label: String) {
+        let after = self.rev(dir, "HEAD");
+        if !before.is_empty() && !after.is_empty() && before != after {
+            self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label, protect_index: true });
+        }
+    }
+
+    fn apply_commit(&self, repo: &str, dir: &Path, sha: &str, mainline: Option<usize>, revert: bool) -> ActionResult {
         let resolved = git::run(dir, &["rev-parse", "--verify", "--end-of-options", &format!("{sha}^{{commit}}")]);
         if !resolved.ok {
             return ActionResult { ok: false, message: resolved.message() };
@@ -1275,8 +1286,17 @@ impl Engine {
         if revert { args.push("--no-edit".into()); }
         if let Some(parent) = mainline { args.extend(["-m".into(), parent.to_string()]); }
         args.push(sha.into());
+        let before = self.rev(dir, "HEAD");
         let out = self.git(dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
-        ActionResult { ok: out.ok, message: if out.ok { if revert { tr!("core-git-reverted-commit") } else { tr!("core-git-cherry-picked-commit") }.into() } else { out.message() } }
+        if out.ok {
+            let label = if revert { tr!("core-git-reverted-commit") } else { tr!("core-git-cherry-picked-commit") };
+            self.record_applied(repo, dir, before, label.into());
+            ActionResult { ok: true, message: label.into() }
+        } else if !revert && self.empty_pick(dir) {
+            ActionResult { ok: false, message: tr!("core-git-empty-pick").into() }
+        } else {
+            ActionResult { ok: false, message: out.message() }
+        }
     }
 
     pub fn perform(&self, repo: &str, action: Action) -> ActionResult {
@@ -1931,8 +1951,8 @@ impl Engine {
                 }
                 done(self.git(dir, &["stash", "drop", "-q", &format!("stash@{{{index}}}")]), tr!("core-git-deleted-stash"))
             }
-            Action::CherryPick { sha, mainline } => self.apply_commit(dir, &sha, mainline, false),
-            Action::Revert { sha, mainline } => self.apply_commit(dir, &sha, mainline, true),
+            Action::CherryPick { sha, mainline } => self.apply_commit(repo, dir, &sha, mainline, false),
+            Action::Revert { sha, mainline } => self.apply_commit(repo, dir, &sha, mainline, true),
             Action::Reset { sha, mode } => {
                 let before = self.rev(dir, "HEAD");
                 let flag = match mode.as_str() {
@@ -1992,6 +2012,9 @@ impl Engine {
                     if !expected.as_ref().is_some_and(|expected| self.matches_abort_guard(dir, state, expected)) {
                         return done(git::GitOut::failed(tr!("core-git-the-git-operation-changed-review-the")), "");
                     }
+                }
+                if operation == "cherry-pick" && command == "continue" && self.empty_pick(dir) {
+                    return done(git::GitOut::failed(tr!("core-git-empty-pick")), "");
                 }
                 let flag = format!("--{command}");
                 done(self.git(dir, &["-c", "core.editor=true", &operation, &flag]), tr!("core-git-git-operation-updated"))
@@ -2566,7 +2589,10 @@ impl Engine {
                 let before = self.rev(dir, "HEAD");
                 let o = crate::rewrite::interactive_cherry_pick(dir, &items, skip_hooks);
                 let after = self.rev(dir, "HEAD");
-                if after != before {
+                if !o.ok && self.in_progress(dir,"rebase-merge/gitcraft-cherry-pick") {
+                    return ActionResult { ok: false, message: tr!("core-git-pick-paused").into() };
+                }
+                if o.ok && after != before {
                     self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-interactive-cherry-pick").into(), protect_index: false });
                 }
                 done(o, tr!("core-git-cherry-pick-complete"))
@@ -2776,7 +2802,11 @@ impl Engine {
                 }
                 let mut args = vec!["cherry-pick", "--"];
                 args.extend(shas.iter().map(String::as_str));
-                done(self.git(dir, &args), &tr!("core-git-cherry-picked-commits", count = shas.len()))
+                let before = self.rev(dir,"HEAD");
+                let out = self.git(dir, &args);
+                let label = tr!("core-git-cherry-picked-commits", count = shas.len());
+                if out.ok { self.record_applied(repo, dir, before, label.clone()); }
+                done(out, &label)
             }
             Action::Undo => self.undo(repo, dir),
             Action::Redo => self.redo(repo, dir),

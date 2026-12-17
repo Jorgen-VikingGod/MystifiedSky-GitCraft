@@ -849,6 +849,8 @@ impl App {
                     if !showing_recovery {
                         egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
                             let title = match v.data.state_note.as_deref() {
+                                _ if v.data.interactive_pick => tr!("graph-operation-in-progress", state = "cherry-picking"),
+                                _ if v.data.empty_pick => tr!("core-git-empty-pick").to_owned(),
                                 Some("rebasing") => tr!("graph-rebasing-onto", incoming = inc, current = cur),
                                 _ if merging => tr!("graph-merging-into", incoming = inc, current = cur),
                                 Some(n) => tr!("graph-operation-in-progress", state = n),

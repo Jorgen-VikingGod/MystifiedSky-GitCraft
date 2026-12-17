@@ -717,8 +717,10 @@ impl App {
             let s = c.sha.clone();
             items.push(item(tr!("commands-squash-into-the-commit-below"), move |app| app.squash_commits(tab, vec![s])));
         }
-        let s = c.sha.clone();
-        items.push(danger(tr!("commands-drop-commit"), move |app| app.drop_commits(tab, vec![s])));
+        if line.len() > 1 || !c.parents.is_empty() {
+            let s = c.sha.clone();
+            items.push(danger(tr!("commands-drop-commit"), move |app| app.drop_commits(tab, vec![s])));
+        }
         if pos > 0 {
             let s = c.sha.clone();
             items.push(item(tr!("commands-move-commit-up"), move |app| app.move_commit(tab, &s, true)));

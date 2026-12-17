@@ -115,6 +115,9 @@ fn run_replay(dir: &Path, args: &[&str], items: &[TodoItem], skip_hooks: bool) -
 /// Runs `git rebase -i` with our own todo list. Uncommitted changes are stashed and restored
 /// around it ("Auto stash before rebase").
 pub fn interactive_rebase(dir: &Path, base: &str, items: &[TodoItem], skip_hooks: bool) -> git::GitOut {
+    if base == "--root" && !items.iter().any(|item| !matches!(item.action, Step::Drop | Step::Exec)) {
+        return git::GitOut::failed(tr!("core-git-keep-one-commit"));
+    }
     run_replay(dir, &["-c", "core.editor=true", "rebase", "-i", "--autostash", base], items, skip_hooks)
 }
 
@@ -135,6 +138,12 @@ fn write_todo(folder: &Path, items: &[TodoItem], skip_hooks: bool) -> Result<Pat
     for (i, it) in items.iter().enumerate() {
         if !matches!(it.sha.len(), 40 | 64) || !it.sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(tr!("core-system-each-replay-step-must-identify-a").into());
+        }
+        // Git runs the following exec even after --skip. Bind a reword to a
+        // successful pick by recording the exact tip immediately before it.
+        let previous = shell_quote(&shell_path(&folder.join(format!("before-{i}"))));
+        if it.action == Step::Reword {
+            text.push_str(&format!("exec {git} rev-parse --verify HEAD > {previous}\n"));
         }
         match it.action {
             Step::Drop => text.push_str(&format!("drop {}\n", it.sha)),
@@ -161,7 +170,7 @@ fn write_todo(folder: &Path, items: &[TodoItem], skip_hooks: bool) -> Result<Pat
             std::fs::write(&msg, it.message.as_deref().unwrap_or_default()).map_err(|error| error.to_string())?;
             let message = shell_quote(&shell_path(&msg));
             let flag = if skip_hooks { " --no-verify" } else { "" };
-            text.push_str(&format!("exec {git} commit --amend --only --allow-empty{flag} -F {message}\n"));
+            text.push_str(&format!("exec before=$(cat {previous}) && after=$({git} rev-parse --verify HEAD) && test -n \"$before\" && {{ test \"$before\" = \"$after\" || {git} commit --amend --only --allow-empty{flag} -F {message}; }}\n"));
         }
     }
     std::fs::write(&todo, text).map_err(|e| e.to_string())?;
@@ -184,8 +193,17 @@ pub fn interactive_cherry_pick(dir: &Path, items: &[TodoItem], skip_hooks: bool)
     let head = git::run(dir, &["rev-parse", "--verify", "HEAD"]);
     if !head.ok { return head; }
     let head = head.stdout.trim();
+    if replay_active(&git_dir(dir)) {
+        return git::GitOut::failed(tr!("core-system-finish-or-abort-the-current-replay"));
+    }
     // Git generates an empty plan at HEAD. The sequence editor substitutes only the selected commits.
-    run_replay(dir, &["-c", "core.editor=true", "rebase", "-i", "--autostash", "--onto", head, head], items, skip_hooks)
+    let result = run_replay(dir, &["-c", "core.editor=true", "rebase", "-i", "--autostash", "--onto", head, head], items, skip_hooks);
+    let folder = git_dir(dir).join("rebase-merge");
+    if !result.ok && folder.is_dir() && std::fs::read_to_string(folder.join("orig-head")).is_ok_and(|s| s.trim() == head) {
+        // Git removes this private marker with the rest of the sequencer state.
+        let _ = std::fs::File::create_new(folder.join("gitcraft-cherry-pick"));
+    }
+    result
 }
 
 
@@ -258,11 +276,20 @@ pub fn conflict_labels(dir: &Path) -> (String, String) {
     for d in ["rebase-merge", "rebase-apply"] {
         let p = gd.join(d);
         if p.exists() {
+            if p.join("gitcraft-cherry-pick").exists() {
+                let current = std::fs::read_to_string(p.join("head-name")).unwrap_or_default();
+                let subject = git::run(dir, &["show", "-s", "--format=%s", "REBASE_HEAD"]).stdout;
+                return (current.trim().trim_start_matches("refs/heads/").to_owned(), subject.trim().to_owned());
+            }
             let onto = std::fs::read_to_string(p.join("onto")).unwrap_or_default();
             let onto_name = git::run(dir, &["name-rev", "--name-only", "--no-undefined", onto.trim()]).stdout.trim().to_string();
             let head_name = std::fs::read_to_string(p.join("head-name")).unwrap_or_default().trim().trim_start_matches("refs/heads/").to_string();
             return (if onto_name.is_empty() { onto.trim().chars().take(7).collect() } else { onto_name }, head_name);
         }
+    }
+    if gd.join("REVERT_HEAD").exists() {
+        let subject = git::run(dir, &["show","-s","--format=%s","REVERT_HEAD"]).stdout;
+        return (if head.is_empty() { "HEAD".into() } else { head }, tr!("core-git-revert-side", subject = subject.trim()));
     }
     if gd.join("CHERRY_PICK_HEAD").exists() {
         let s = git::run(dir, &["rev-parse", "--short", "CHERRY_PICK_HEAD"]).stdout.trim().to_string();

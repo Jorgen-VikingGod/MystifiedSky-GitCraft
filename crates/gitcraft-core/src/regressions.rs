@@ -1162,6 +1162,65 @@ fn submodules_keep_custom_names_and_spaced_paths_and_refuse_dirty_removal() {
 }
 
 #[test]
+fn replay_guards_root_skipped_rewords_and_empty_picks() {
+    use crate::rewrite::{TodoItem,Step,interactive_rebase,interactive_cherry_pick,conflict_labels};
+    let repo = fixture("replay-guards");
+    let d = repo.path();
+    let original = head(d);
+    let drop = TodoItem {action:Step::Drop, sha:original.clone(), message:None};
+    assert!(!interactive_rebase(d,"--root",&[drop],false).ok);
+    assert_eq!(head(d),original);
+    git::run(d,&["checkout","-qb","side"]);
+    std::fs::write(d.join("file.txt"),"side\n").unwrap();
+    git::run(d,&["commit","-qam","Topic update"]);
+    let side = head(d);
+    git::run(d,&["checkout","main"]);
+    std::fs::write(d.join("file.txt"),"main\n").unwrap();
+    git::run(d,&["commit","-qam","Keep me"]);
+    let keep = head(d);
+    let reword = TodoItem {action:Step::Reword,sha:side.clone(),message:Some("Never apply".into())};
+    assert!(!interactive_cherry_pick(d,&[reword],false).ok);
+    assert_eq!(conflict_labels(d),("main".into(),"Topic update".into()));
+    let engine = Engine::default();
+    let act = |action| engine.perform(&d.to_string_lossy(),action);
+    let skipped = act(Action::SkipRebase);
+    assert!(skipped.ok,"{}",skipped.message);
+    assert_eq!(head(d),keep);
+    std::fs::write(d.join("file.txt"),"side\n").unwrap();
+    git::run(d,&["commit","-qam","Equivalent"]);
+    let result = act(Action::CherryPick {sha:side, mainline:None});
+    assert!(!result.ok && result.message.contains("Skip"),"{}", result.message);
+    assert!(act(Action::Sequencer {operation:"cherry-pick".into(),command:"skip".into(),expected:None}).ok);
+}
+
+#[test]
+fn replay_undo_revert_and_cherry_picks() {
+    let repo = fixture("pick-undo");
+    let d = repo.path();
+    let engine = Engine::default();
+    let act = |action| {
+        let result = engine.perform(&d.to_string_lossy(),action);
+        assert!(result.ok,"{}",result.message);
+    };
+    git::run(d,&["checkout","-qb","topic"]);
+    std::fs::write(d.join("file.txt"),"change\n").unwrap();
+    git::run(d,&["commit","-qam","change"]);
+    let side = head(d);
+    git::run(d,&["checkout","main"]);
+    let original = head(d);
+    act(Action::CherryPick {sha:side.clone(),mainline:None});
+    let picked = head(d);
+    act(Action::Revert {sha:picked.clone(),mainline:None});
+    act(Action::Undo);
+    assert_eq!(head(d),picked);
+    act(Action::Undo);
+    assert_eq!(head(d),original);
+    act(Action::CherryPickMany {shas:vec![side]});
+    act(Action::Undo);
+    assert_eq!(head(d),original);
+}
+
+#[test]
 fn replay_plan_continues_remaining_commits_after_a_conflict() {
     use crate::rewrite::{TodoItem,Step};
     let f=fixture("gitcraft-replay-plan-");let d=f.path();

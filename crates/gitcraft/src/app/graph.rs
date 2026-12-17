@@ -2134,6 +2134,8 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
         _ => None,
     };
     let text = match &v.data.conflict_labels {
+        _ if v.data.interactive_pick => tr!("graph-operation-in-progress", state = "cherry-picking"),
+        _ if v.data.empty_pick => tr!("core-git-empty-pick").to_owned(),
         Some((cur, inc)) if merging => tr!("graph-merging-into", incoming = inc, current = cur),
         Some((cur, inc)) if rebasing => tr!("graph-rebasing-onto", incoming = inc, current = cur),
         None if merging => tr!("graph-merge-in-progress").to_owned(),
@@ -2152,21 +2154,21 @@ fn state_banner(ui: &mut Ui, tab: u64, v: &RepoView, note: &str, later: &mut Vec
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 8.0;
-            let operation = sequencer.unwrap_or("rebase");
+            let operation = if v.data.interactive_pick { "cherry-pick" } else { sequencer.unwrap_or("rebase") };
             let abort = if merging { tr!("graph-abort-merge").to_owned() } else { tr!("graph-abort-operation", operation = operation) };
             let proceed = tr!("graph-continue-operation", operation = operation);
             let more_actions = rebasing || sequencer.is_some();
             let (abort_clicked, continue_clicked, skip_clicked) = if ui.available_width() < if more_actions { 340.0 } else { 140.0 } {
                 ui.menu_button(tr!("graph-recovery"), |ui| {
                     let abort_clicked = widgets::small(ui, Kind::Danger, &abort).clicked();
-                    let continue_clicked = more_actions && widgets::small(ui, Kind::Success, &proceed).clicked();
+                    let continue_clicked = more_actions && !v.data.empty_pick && widgets::small(ui, Kind::Success, &proceed).clicked();
                     let skip_clicked = more_actions && widgets::small(ui, Kind::Default, tr!("graph-skip-commit")).clicked();
                     if abort_clicked || continue_clicked || skip_clicked { ui.close(); }
                     (abort_clicked, continue_clicked, skip_clicked)
                 }).inner.unwrap_or_default()
             } else {
                 let abort_clicked = widgets::small(ui, Kind::Danger, &abort).clicked();
-                let continue_clicked = more_actions && widgets::small(ui, Kind::Success, &proceed).clicked();
+                let continue_clicked = more_actions && !v.data.empty_pick && widgets::small(ui, Kind::Success, &proceed).clicked();
                 let skip_clicked = more_actions && widgets::small(ui, Kind::Default, tr!("graph-skip-commit")).clicked();
                 (abort_clicked, continue_clicked, skip_clicked)
             };

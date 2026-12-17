@@ -145,6 +145,10 @@ pub struct RepoData {
     pub head_sha: String,
     pub status: WorkStatus,
     pub bisect: Option<BisectProgress>,
+    #[serde(default)]
+    pub interactive_pick: bool,
+    #[serde(default)]
+    pub empty_pick: bool,
     pub state_note: Option<String>, // "merging", "rebasing" ...
     pub merge_head: Option<String>,
     pub abort_token: Option<String>,
@@ -1084,6 +1088,8 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
     let gd = dir.join(gitdir);
     d.bisect = bisect_progress(&gd);
     d.state_note = state_note(&gd);
+    d.interactive_pick = gd.join("rebase-merge/gitcraft-cherry-pick").is_file();
+    d.empty_pick = gd.join("CHERRY_PICK_HEAD").is_file() && !d.status.conflicted && d.status.staged.is_empty();
     if d.state_note.as_deref() == Some("merging") {
         d.merge_head = read_merge_head(&gd);
         d.merge_msg = crate::rewrite::merge_message(dir);
