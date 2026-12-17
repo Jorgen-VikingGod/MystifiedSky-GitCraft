@@ -849,9 +849,6 @@ impl App {
         if solo.contains(&r.full) {
             badges.push("solo".into());
         }
-        if r.upstream_gone {
-            badges.push(tr!("panels-upstream-gone").into());
-        }
         if r.ahead > 0 {
             badges.push(format!("{}↑", r.ahead));
         }
@@ -859,12 +856,27 @@ impl App {
             badges.push(format!("{}↓", r.behind));
         }
         let badges_w: f32 = badges.iter().map(|b| b.chars().count() as f32 * 6.5 + 10.0).sum();
-        // Hide/show eye and the "⋮" button.
-        let eye_w = 46.0;
+        // Leave the eye and menu in place even when hovering reveals the eye.
+        let available = rect.right() - x - 46.0 - 12.0 - badges_w;
+        let gone = r.upstream_gone.then(|| {
+            ui.painter().layout_no_wrap(tr!("panels-upstream-gone").into(), FontId::proportional(10.5), c.fg2)
+        });
+        let compact = gone.as_ref().is_some_and(|g| compact_upstream_badge(available, g.size().x));
+        let gone_w = gone.as_ref().map_or(0.0, |g| if compact { 16.0 } else { g.size().x + BADGE_PADDING });
         let font = if is_head { super::fonts::semibold(13.0) } else { FontId::proportional(13.0) };
-        let g = widgets::fit(ui, label, font, if is_head { c.white(1.0) } else { c.fg }, rect.right() - x - 12.0 - badges_w - eye_w);
+        let g = widgets::fit(ui, label, font, if is_head { c.white(1.0) } else { c.fg }, available - gone_w);
         ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), c.fg);
         x += g.size().x + 6.0;
+        if let Some(gone) = gone {
+            let br = Rect::from_center_size(pos2(x + gone_w / 2.0, rect.center().y), vec2(gone_w, 15.0));
+            if compact {
+                icons::paint(ui, br, Icon::TriangleAlert, 14.0, WARN);
+            } else {
+                ui.painter().rect_filled(br, CornerRadius::same(3), c.white(0.1));
+                ui.painter().galley(br.center() - gone.size() / 2.0, gone, c.fg2);
+            }
+            x += gone_w + 4.0;
+        }
         for b in &badges {
             let w = b.chars().count() as f32 * 6.5 + 6.0;
             let br = Rect::from_min_size(pos2(x, rect.center().y - 7.5), vec2(w, 15.0));
@@ -1249,8 +1261,23 @@ pub(crate) fn section_note(ui: &mut Ui, text: &str) {
     note(ui, text);
 }
 
+const BADGE_PADDING: f32 = 6.0;
+
+fn compact_upstream_badge(available: f32, text_width: f32) -> bool {
+    const MIN_BRANCH_WIDTH: f32 = 64.0;
+    available - text_width - BADGE_PADDING < MIN_BRANCH_WIDTH
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_upstream_leaves_room_for_the_branch_name() {
+        use super::compact_upstream_badge;
+        assert!(compact_upstream_badge(110.0, 85.0));
+        assert!(!compact_upstream_badge(200.0, 85.0));
+        assert!(compact_upstream_badge(200.0, 160.0));
+    }
+
     #[test]
     fn tags_sort_by_version() {
         let mut v = vec!["v1.9", "v1.10", "v1.2"];
