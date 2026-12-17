@@ -197,6 +197,10 @@ pub struct FileVersions {
     /// Git converts the tracked worktree side to LF before comparing it with the index.
     #[serde(skip)]
     pub normalize_worktree_crlf: bool,
+    /// Compare decoded source in the editor. Git's byte-oriented hunks cannot
+    /// describe a UTF-16 SVG or safely stage individual lines from it.
+    #[serde(skip)]
+    pub decoded_comparison: bool,
 }
 
 fn normalizes_worktree_crlf(dir: &Path, path: &str) -> bool {
@@ -216,7 +220,8 @@ fn normalizes_worktree_crlf(dir: &Path, path: &str) -> bool {
     }
 }
 
-const IMAGE_TYPES: [(&str, &str); 8] = [
+// SVG is XML. Let the normal content check and text diff handle it.
+const IMAGE_TYPES: [(&str, &str); 7] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
@@ -224,7 +229,6 @@ const IMAGE_TYPES: [(&str, &str); 8] = [
     ("bmp", "image/bmp"),
     ("webp", "image/webp"),
     ("ico", "image/x-icon"),
-    ("svg", "image/svg+xml"),
 ];
 
 /// A file is binary by libgit2's rules:
@@ -258,8 +262,8 @@ pub fn is_binary(data: &[u8]) -> bool {
 }
 
 fn mime_of(file: &str) -> Option<&'static str> {
-    let ext = file.rsplit('.').next()?.to_ascii_lowercase();
-    IMAGE_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
+    let ext = Path::new(file).extension()?.to_str()?;
+    IMAGE_TYPES.iter().find(|(e, _)| e.eq_ignore_ascii_case(ext)).map(|(_, m)| *m)
 }
 
 /// The two sides ("before" and "after") of a file for a diff source.
@@ -344,14 +348,28 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     let enc = crate::prefs::encoding_for(dir);
     v.encoding=new.as_deref().and_then(encoding_rs::Encoding::for_bom).map(|(encoding,_)|encoding).or(enc).unwrap_or(encoding_rs::UTF_8).name().to_owned();
     let utf16 = enc.map(|e| e == encoding_rs::UTF_16LE || e == encoding_rs::UTF_16BE).unwrap_or(false);
-    let is_bin = |b: &Option<Vec<u8>>| !utf16 && b.as_ref().map(|x| is_binary(x)).unwrap_or(false);
-    if is_bin(&old) || is_bin(&new) {
+    let svg = Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    let svg_utf16 = |bytes: &[u8]| svg && encoding_rs::Encoding::for_bom(bytes)
+        .is_some_and(|(bom, _)| bom == encoding_rs::UTF_16LE || bom == encoding_rs::UTF_16BE);
+    let sides = [old.as_deref(), new.as_deref()];
+    if sides.iter().flatten().any(|bytes| !utf16 && !svg_utf16(bytes) && is_binary(bytes)) {
         v.binary = true;
         v.editable = false;
         return v;
     }
-    let decode = |bytes: Option<Vec<u8>>| bytes.map(|bytes|crate::prefs::decode_preview(&bytes,enc));
-    let old=decode(old);let new=decode(new);
+    let [old, new] = sides.map(|side| side.map(|bytes| crate::prefs::decode_preview(bytes, enc)));
+    // BOMs can differ between revisions. Inspect decoded text for NULs and
+    // malformed input before offering a text comparison.
+    for (bytes, decoded) in sides.into_iter().zip([old.as_ref(), new.as_ref()]) {
+        if bytes.is_some_and(svg_utf16) {
+            if decoded.is_some_and(|(text, loss)| *loss || is_binary(text.as_bytes())) {
+                v.binary = true;
+                v.editable = false;
+                return v;
+            }
+            v.decoded_comparison = true;
+        }
+    }
     v.decoding_loss=old.as_ref().is_some_and(|(_,loss)|*loss) || new.as_ref().is_some_and(|(_,loss)|*loss);
     v.editable &= !new.as_ref().is_some_and(|(_,loss)|*loss);
     v.old=old.map(|(text,_)|text);v.new=new.map(|(text,_)|text);
@@ -1323,6 +1341,52 @@ mod tests {
     use super::*;
 
     const DIFF: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n+new\n c\n@@ -9,1 +10,1 @@\n-x\n+y\n";
+
+    #[test]
+    fn image_diff_requires_a_real_extension() {
+        for name in ["png", "jpg", "gif", "nested/.png", "folder.png/file"] {
+            assert_eq!(mime_of(name), None, "{name}");
+        }
+        assert_eq!(mime_of("icons/logo.PNG"), Some("image/png"));
+    }
+
+    #[test]
+    fn image_diff_keeps_svg_source_as_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert!(run(dir, &["init", "-q"]).ok);
+        let file = "icon.SVG";
+        std::fs::write(dir.join(file), "<svg width=\"1\"/>").unwrap();
+        assert!(run(dir, &["add", "--force", "--", file]).ok);
+        std::fs::write(dir.join(file), "<svg width=\"2\"/>").unwrap();
+        let v = versions(dir, &DiffSource::Unstaged, file, None, false);
+        assert!(!v.binary);
+        assert_eq!(v.old.as_deref(), Some("<svg width=\"1\"/>"));
+        assert_eq!(v.new.as_deref(), Some("<svg width=\"2\"/>"));
+    }
+
+    #[test]
+    fn image_diff_checks_svg_encoding_on_each_side() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert!(run(dir, &["init", "-q"]).ok);
+        let file = "icon.svg";
+        let write = |bytes: &[u8]| std::fs::write(dir.join(file), bytes).unwrap();
+        let preview = || versions(dir, &DiffSource::Unstaged, file, None, false);
+        write(&crate::prefs::encode("<svg/>", encoding_rs::UTF_16BE, true).unwrap());
+        assert!(run(dir, &["add", "--force", "--", file]).ok);
+        for encoding in [encoding_rs::UTF_16LE, encoding_rs::UTF_8] {
+            write(&crate::prefs::encode("<svg></svg>", encoding, true).unwrap());
+            let v = preview();
+            assert!(!v.binary && v.decoded_comparison);
+            assert_eq!(v.old.as_deref(), Some("<svg/>"));
+            assert_eq!(v.new.as_deref(), Some("<svg></svg>"));
+        }
+        for bytes in [b"\xff\xfe\0\0".as_slice(), b"\xff\xfe<", b"a\0b"] {
+            write(bytes);
+            assert!(preview().binary);
+        }
+    }
 
     #[test]
     fn binary_test_matches_libgit2() {

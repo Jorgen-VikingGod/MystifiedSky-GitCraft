@@ -89,6 +89,10 @@ impl DiffCache {
         (*matched == matching && self.compared_edits == edits).then_some(cmp)
     }
 
+    fn decoded_comparison(&self) -> bool {
+        matches!(&self.versions, Some(Loaded::Ready(v)) if v.decoded_comparison)
+    }
+
     fn limited_hunk(&self) -> bool {
         matches!(&self.lines, Some(Loaded::Ready(lines))
             if lines.first().is_some_and(|line| line.kind == DiffLineKind::Limit))
@@ -465,7 +469,7 @@ impl App {
         }
         let key = diff_key(target, r.diff_ui.allow_large);
         let text_file = self.diffs.get(&(tab, key))
-            .filter(|entry| r.diff_ui.file_view || mode != "hunk" || entry.limited_hunk())
+            .filter(|entry| r.diff_ui.file_view || mode != "hunk" || entry.limited_hunk() || entry.decoded_comparison())
             .and_then(|entry| entry.versions.as_ref())
             .is_some_and(|versions| matches!(versions, Loaded::Ready(v) if !v.binary && !v.too_large));
         if text_file && let Some(r) = self.repo_mut(tab) {
@@ -494,7 +498,7 @@ impl App {
             let versions = gitcraft_core::files::versions_with_limit(dir, &target.source, &target.file, target.parent.as_deref(), target.untracked, allow_large);
             // The versions already found where a renamed file came from: the diff reuses that.
             let original = versions.original_path.as_deref().unwrap_or(&target.file);
-            let lines = (!versions.too_large && !versions.binary).then(|| gitcraft_core::git::file_diff_from(dir, &target.source, &target.file, target.untracked, target.parent.as_deref(), &options, original));
+            let lines = (!versions.too_large && !versions.binary && !versions.decoded_comparison).then(|| gitcraft_core::git::file_diff_from(dir, &target.source, &target.file, target.untracked, target.parent.as_deref(), &options, original));
             let displayed = dir.join(&target.file);
             let destination = displayed.canonicalize().unwrap_or(displayed);
             let editorconfig = Box::new(gitcraft_core::editorconfig::EditorConfig::for_path(&destination));
@@ -507,7 +511,7 @@ impl App {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
         let Some(entry) = self.diffs.get_mut(&(tab, key.clone())).filter(|entry| entry.lines_reading.is_none()) else { return };
         let Some(Loaded::Ready(versions)) = &entry.versions else { return };
-        if versions.too_large || versions.binary {
+        if versions.too_large || versions.binary || versions.decoded_comparison {
             return;
         }
         let original = versions.original_path.clone().unwrap_or_else(|| target.file.clone());
@@ -827,7 +831,8 @@ impl App {
         };
         let requested_mode = self.settings.string("diffMode", "hunk");
         let limited_hunk = requested_mode == "hunk" && cache.is_some_and(DiffCache::limited_hunk);
-        let mode = if limited_hunk { "inline" } else { requested_mode.as_str() };
+        let decoded = cache.is_some_and(DiffCache::decoded_comparison);
+        let mode = if limited_hunk || (decoded && requested_mode == "hunk") { "inline" } else { requested_mode.as_str() };
         let matching = Matching::of(&options);
         let collapse = self.settings.flag("diffCollapseUnchanged", true);
         let wrap = self.settings.flag("wordWrap", false);
@@ -979,6 +984,8 @@ impl App {
                         }
                     }
                     let modes = [("hunk", Icon::Rows3, tr!("diff-hunk-view")), ("inline", Icon::TextQuote, tr!("diff-inline-view")), ("split", Icon::Columns2, tr!("diff-split-view"))];
+                    let modes = if decoded { &modes[1..] } else { &modes[..] };
+                    let selected_mode = if decoded { mode } else { requested_mode.as_str() };
                     if compact {
                         let display = widgets::button(ui, Kind::Default, Some(Icon::Settings2), tr!("diff-display"), 22.0, true).tip(tr!("diff-diff-display-settings"));
                         egui::Popup::menu(&display).show(|ui| {
@@ -993,8 +1000,8 @@ impl App {
                             if show_diff_controls {
                                 ui.menu_button(tr!("diff-diff-options"), |ui| diff_options_menu(ui, options, self.settings.flag("diffCharacters",false), later));
                                 ui.separator();
-                                for (mode, _, label) in modes {
-                                    if ui.selectable_label(requested_mode == mode, label).clicked() {
+                                for &(mode, _, label) in modes {
+                                    if ui.selectable_label(selected_mode == mode, label).clicked() {
                                         later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
                                         ui.close();
                                     }
@@ -1025,8 +1032,8 @@ impl App {
                             let button = button.tip(tr!("diff-diff-options"));
                             egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                 .show(|ui| diff_options_menu(ui, options, self.settings.flag("diffCharacters",false), later));
-                            for (mode, icon, label) in modes {
-                                if toggle(ui, icon, label, requested_mode == mode) {
+                            for &(mode, icon, label) in modes {
+                                if toggle(ui, icon, label, selected_mode == mode) {
                                     later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
                                 }
                             }
