@@ -3454,3 +3454,61 @@ fn discard_review_ignores_files_beneath_a_replaced_directory() {
     std::fs::write(file, "two").unwrap();
     assert_eq!(before, snapshot());
 }
+
+#[cfg(test)]
+mod patch_edges {
+    use super::*;
+
+    use crate::files::{apply_part, PatchOp::*};
+    #[test]
+    fn discard_and_unstage_new_lines_leave_the_index_intact() {
+        let repo = fixture("patch-new");
+        let d = repo.path();
+        let path = d.join("new file");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        assert!(apply_part(d,"new file",true,Discard,9,None).is_err());
+        assert!(git::run(d,&["ls-files","new file"]).stdout.is_empty());
+        apply_part(d,"new file",true,Discard,0,Some(&[1])).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),"one\nthree\n");
+        assert!(git::run(d,&["ls-files","new file"]).stdout.is_empty());
+        git::run(d,&["add","new file"]);
+        apply_part(d,"new file",false,Unstage,0,Some(&[1])).unwrap();
+        assert_eq!(git::run(d,&["show",":new file"]).stdout,"one\n");
+    }
+    #[test]
+    fn partial_stage_uses_indexed_attributes() {
+        let repo = fixture("patch-attributes");
+        let d = repo.path();
+        std::fs::write(d.join(".gitattributes"),"*.txt text eol=lf\n").unwrap();
+        assert!(git::run(d,&["add",".gitattributes"]).ok);
+        std::fs::remove_file(d.join(".gitattributes")).unwrap();
+        std::fs::write(d.join("new.txt"),b"one\r\ntwo\r\n").unwrap();
+        apply_part(d,"new.txt",true,Stage,0,Some(&[1])).unwrap();
+        assert_eq!(git::run_utf8(d,&["show",":new.txt"]).unwrap(),"two\n");
+    }
+    #[test]
+    fn unstage_hunk_keeps_the_rename() {
+        let repo = fixture("patch-rename");
+        let d = repo.path();
+        let text = (1..=30).map(|n| format!("line {n}\n")).collect::<String>();
+        std::fs::write(d.join("file.txt"),&text).unwrap();
+        git::run(d,&["commit","-qam","lines"]);
+        git::run(d,&["mv","file.txt","new file"]);
+        let last = text.replace("line 28","last");
+        std::fs::write(d.join("new file"),last.replace("line 2\n","first\n")).unwrap();
+        git::run(d,&["add","new file"]);
+        apply_part(d,"new file",false,Unstage,0,None).unwrap();
+        assert_eq!(git::run(d,&["show",":new file"]).stdout,last);
+        assert!(!git::run(d,&["show",":file.txt"]).ok);
+    }
+    #[test]
+    fn selecting_an_append_cannot_join_lines() {
+        let repo = fixture("patch-eof");
+        let d = repo.path();
+        std::fs::write(d.join("file.txt"),"a\nb").unwrap();
+        git::run(d,&["commit","-qam","no newline"]);
+        std::fs::write(d.join("file.txt"),"a\nb\nc\n").unwrap();
+        let result = apply_part(d,"file.txt",false,Stage,0,Some(&[4]));
+        assert_eq!(git::run(d,&["show",":file.txt"]).stdout,if result.is_ok() {"a\nb\nc\n"} else {"a\nb"});
+    }
+}
