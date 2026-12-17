@@ -137,6 +137,17 @@ fn branch_config(dir: &Path, name: &str) -> Result<Vec<(String,String)>, git::Gi
 pub const STASH_NOTHING: &str = "No local changes to save";
 const DISCARD_NOTHING: &str = msg!("core-git-there-are-no-changes-to-discard");
 
+/// Both remote and branch names can contain slashes. Match the longest configured
+/// remote at a path boundary so that the remaining branch keeps all its components.
+fn split_remote_branch<'a>(dir: &Path, name: &'a str) -> Option<(&'a str, &'a str)> {
+    let remotes = git::run(dir, &["remote"]);
+    if !remotes.ok { return None; }
+    let remote = remotes.stdout.lines()
+        .filter(|remote| name.strip_prefix(*remote).is_some_and(|rest| rest.starts_with('/')))
+        .max_by_key(|remote| remote.len())?;
+    Some((&name[..remote.len()], &name[remote.len() + 1..]))
+}
+
 fn checkout_would_overwrite(out: &git::GitOut) -> bool {
     !out.ok && (out.stderr.contains("would be overwritten by checkout")
         || out.stderr.contains("would be overwritten by merge"))
@@ -1104,7 +1115,9 @@ impl Engine {
 
     fn checkout_remote(&self, repo: &str, remote_branch: &str, stash_if_needed: bool, changes: CheckoutChanges) -> Result<String, String> {
         let dir = Path::new(repo);
-        let local = remote_branch.split_once('/').map(|(_, branch)| branch).unwrap_or(remote_branch);
+        let Some((_, local)) = split_remote_branch(dir, remote_branch) else {
+            return Err(tr!("core-git-that-remote-branch-is-no-longer").into());
+        };
         let selected = format!("refs/remotes/{remote_branch}");
         let target = self.rev(dir, &format!("{selected}^{{commit}}"));
         let valid_branch = self.git(dir, &["check-ref-format", "--branch", local]);
@@ -1346,7 +1359,7 @@ impl Engine {
                 (target.strip_prefix("refs/heads/").unwrap_or(target.as_str()), None)
             }
             Action::CheckoutRemote { remote_branch, .. } => {
-                let (_, branch) = remote_branch.split_once('/')?;
+                let (_, branch) = split_remote_branch(dir, remote_branch)?;
                 (branch, Some(remote_branch))
             }
             Action::Merge { into: Some(target), .. } => (target.strip_prefix("refs/heads/").unwrap_or(target.as_str()), None),
@@ -1588,8 +1601,7 @@ impl Engine {
                 done(o, &tr!("core-git-deleted", name = name))
             }
             Action::DeleteRemoteBranch { remote_branch } => {
-                let remotes = git::run(dir, &["remote"]);
-                let Some((remote, name)) = remotes.stdout.lines().filter_map(|remote| remote_branch.strip_prefix(&format!("{remote}/")).map(|name| (remote, name))).max_by_key(|(remote, _)| remote.len()) else {
+                let Some((remote, name)) = split_remote_branch(dir, &remote_branch) else {
                     return done(git::GitOut::failed(tr!("core-git-the-remote-branch-is-no-longer")), "");
                 };
                 let reference = format!("refs/heads/{name}");

@@ -1667,6 +1667,36 @@ fn deleting_a_branch_and_its_remote_spares_the_default_branch_and_a_changed_upst
 }
 
 #[test]
+fn remote_checkout_preserves_nested_branch_under_slash_remote() {
+    let folder = fixture("gitcraft-slash-remote-");
+    let dir = folder.path();
+    let engine = Engine::default();
+    let run = |args: &[&str]| {
+        let out = git::run(dir, args);
+        assert!(out.ok, "{}", out.message());
+        out.stdout
+    };
+    run(&["remote", "add", "team/alice", "."]);
+    run(&["update-ref", "refs/remotes/team/alice/feature/ui", "HEAD"]);
+    let checkout = || Action::CheckoutRemote { remote_branch: "team/alice/feature/ui".into(), stash_if_needed: false, changes: Default::default() };
+    let result = engine.perform(&dir.to_string_lossy(), checkout());
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(run(&["branch", "--show-current"]).trim(), "feature/ui");
+    assert_eq!(run(&["config", "branch.feature/ui.remote"]).trim(), "team/alice");
+    assert_eq!(run(&["config", "branch.feature/ui.merge"]).trim(), "refs/heads/feature/ui");
+
+    run(&["switch", "-q", "main"]);
+    let other = tempfile::tempdir().unwrap();
+    let linked = other.path().join("linked");
+    run(&["worktree", "add", "-q", linked.to_str().unwrap(), "feature/ui"]);
+    // Simulate an existing overlapping configuration. Newer Git versions reject
+    // creating this layout with "remote add", but still read it from config.
+    run(&["config", "remote.team.url", "."]);
+    let existing = engine.checkout_worktree(dir, &checkout()).unwrap();
+    assert_eq!(Path::new(&existing).canonicalize().unwrap(), linked.canonicalize().unwrap());
+}
+
+#[test]
 fn remote_checkout_links_an_untracked_same_named_branch_that_can_fast_forward() {
     // A branch pushed by URL has no upstream; checking out its remote branch links and fast-forwards it.
     let folder=fixture("gitcraft-remote-link-");let d=folder.path();
