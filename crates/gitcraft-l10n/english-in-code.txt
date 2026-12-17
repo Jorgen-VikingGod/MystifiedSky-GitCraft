@@ -260,7 +260,12 @@ gitcraft/src/app/external_tools.rs: IntelliJ IDEA
 gitcraft/src/app/external_tools.rs: Visual Studio
 
 # Font family names.
-gitcraft/src/app/fonts.rs: GitCraft Windows Emoji
+gitcraft/src/app/fonts.rs: GitCraft Color Emoji
+gitcraft/src/app/fonts.rs: Noto Color Emoji
+gitcraft/src/app/fonts.rs: Apple Color Emoji
+gitcraft/src/app/fonts.rs: Twemoji Mozilla
+gitcraft/src/app/fonts.rs: EmojiOne Color
+gitcraft/src/app/fonts.rs: Segoe UI Emoji
 gitcraft/src/app/fonts.rs: Noto Sans CJK JP
 gitcraft/src/app/fonts.rs: Yu Gothic
 gitcraft/src/app/fonts.rs: Hiragino Sans

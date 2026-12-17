@@ -131,6 +131,8 @@ egui-winit = { version = "0.37", default-features = false, features = ["clipboar
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # `experimental`: the widget theme hooks in theme.rs.
 egui = { version = "0.37", features = ["experimental", "monochrome_emoji_fonts"] }
+# Colour emoji from the system's font (Segoe UI Emoji, Noto Color Emoji, Apple Color Emoji).
+epaint = { version = "0.37", features = ["color_fonts"] }
 egui_extras = { version = "0.37", default-features = false, features = ["svg", "image"] }
 # Pictures in diffs (before / after).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
@@ -168,7 +170,6 @@ craft-dialogs = { git = "https://github.com/storytold/craft-libs", rev = "08da5e
 craft-ipc = { git = "https://github.com/storytold/craft-libs", rev = "08da5e1486ee640de1d2cccd8fe8dd32b1d3b62c" }
 
 [target.'cfg(windows)'.dependencies]
-epaint = { version = "0.37", features = ["color_fonts"] }
 windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_HiDpi"] }
 
 # gitcraft:// links, the Finder's "Open in GitCraft" service and the preferred languages.

@@ -1,0 +1,1 @@
+Draw emoji in colour in the commit graph and the commit panels, using the system's colour emoji font (Segoe UI Emoji, Noto Color Emoji or Apple Color Emoji) instead of the bundled black-and-white faces.

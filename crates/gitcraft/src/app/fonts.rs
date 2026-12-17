@@ -1,21 +1,20 @@
 //! The interface font, Open Sans (SIL Open Font License 1.1, see `assets/fonts/LICENSE-OpenSans`),
 //! in its regular, semibold and bold weights. DejaVu Sans fills in the symbols and scripts Open
 //! Sans lacks (arrows, check marks, other alphabets in file names), and DejaVu Sans Mono draws
-//! code (see `assets/fonts/LICENSE-DejaVu`).
+//! code (see `assets/fonts/LICENSE-DejaVu`). The system's colour emoji face draws emoji where it
+//! has them; the bundled monochrome faces cover the rest.
 
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
 use std::sync::{Arc, OnceLock};
 use unicode_properties::emoji::{EmojiStatus, UnicodeEmoji};
-#[cfg(windows)]
 use unicode_segmentation::UnicodeSegmentation;
 
 const SEMIBOLD: &str = "semibold";
 const BOLD: &str = "bold";
 const EMOJI_FACES: [&str; 2] = ["NotoEmoji-Regular", "emoji-icon-font"];
-#[cfg(windows)]
-const WINDOWS_EMOJI: &str = "GitCraft Windows Emoji";
-#[cfg(windows)]
+/// The colour emoji face found on the system, drawn for emoji clusters.
+const COLOR_EMOJI: &str = "GitCraft Color Emoji";
 const EMOJI_FAMILY: &str = "editor-emoji";
 const MONO_BYTES: &[u8] = include_bytes!("../../assets/fonts/DejaVuSansMono.ttf");
 
@@ -62,7 +61,6 @@ pub fn install(ctx: &egui::Context, interface_language: &str) {
         list.extend(fallbacks.iter().cloned());
         fonts.families.insert(FontFamily::Name(family.into()), list);
     }
-    #[cfg(windows)]
     fonts.families.insert(
         FontFamily::Name(EMOJI_FAMILY.into()),
         EMOJI_FACES.into_iter().map(str::to_owned).collect(),
@@ -71,6 +69,8 @@ pub fn install(ctx: &egui::Context, interface_language: &str) {
     ctx.set_fonts(fonts);
     #[cfg(windows)]
     load_windows_emoji(ctx, families.clone());
+    #[cfg(not(windows))]
+    load_system_emoji(ctx);
     let first = preferred_han(interface_language, super::system_language::preferred());
     // Wait for the system fonts when the interface itself needs them. Otherwise load
     // them in the background for repository text and the language picker.
@@ -140,8 +140,7 @@ fn load_script_fallbacks(ctx: &Context, families: Vec<FontFamily>, first: Option
     let ctx = ctx.clone();
     let load = move || {
         let found = FACES.get_or_init(|| {
-            let mut db = fontdb::Database::new();
-            db.load_system_fonts();
+            let db = system_fonts();
             let other_scripts = [
                 (None, ["Noto Sans Devanagari", "Nirmala UI", "Kohinoor Devanagari", "Mangal"]),
                 (None, ["Noto Sans Thai", "Leelawadee UI", "Thonburi", "Tahoma"]),
@@ -149,7 +148,7 @@ fn load_script_fallbacks(ctx: &Context, families: Vec<FontFamily>, first: Option
             Han::ALL.into_iter()
                 .map(|han| (Some(han), han.faces()))
                 .chain(other_scripts)
-                .filter_map(|(han, names)| names.into_iter().find_map(|name| regular_face(&db, name).map(|font| (han, name, font))))
+                .filter_map(|(han, names)| names.into_iter().find_map(|name| regular_face(db, name).map(|font| (han, name, font))))
                 .collect()
         });
         // Faces added at the lowest priority are tried in the order they are added.
@@ -198,7 +197,7 @@ fn load_windows_emoji(ctx: &Context, families: Vec<FontFamily>) {
             return;
         };
         ctx.add_font(FontInsert::new(
-            WINDOWS_EMOJI,
+            COLOR_EMOJI,
             data,
             families
                 .into_iter()
@@ -211,6 +210,48 @@ fn load_windows_emoji(ctx: &Context, families: Vec<FontFamily>) {
                     InsertFontFamily { family, priority }
                 })
                 .collect(),
+        ));
+        ctx.request_repaint();
+    });
+}
+
+/// Colour emoji faces to look for, the ones commonly installed first.
+#[cfg(not(windows))]
+const SYSTEM_EMOJI_FACES: [&str; 6] = [
+    "Noto Color Emoji",
+    "Apple Color Emoji",
+    "Twemoji Mozilla",
+    "JoyPixels",
+    "EmojiOne Color",
+    "Segoe UI Emoji",
+];
+
+#[cfg(not(windows))]
+fn system_emoji_face() -> Option<FontData> {
+    static FACE: OnceLock<Option<FontData>> = OnceLock::new();
+    FACE.get_or_init(|| {
+        SYSTEM_EMOJI_FACES
+            .iter()
+            .find_map(|name| regular_face(system_fonts(), name))
+    })
+    .clone()
+}
+
+#[cfg(not(windows))]
+fn load_system_emoji(ctx: &Context) {
+    // The system font stays on the machine. The bundled monochrome faces draw emoji if it is unavailable.
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let Some(data) = system_emoji_face() else {
+            return;
+        };
+        ctx.add_font(FontInsert::new(
+            COLOR_EMOJI,
+            data,
+            vec![InsertFontFamily {
+                family: FontFamily::Name(EMOJI_FAMILY.into()),
+                priority: FontPriority::Highest,
+            }],
         ));
         ctx.request_repaint();
     });
@@ -272,67 +313,61 @@ pub(super) fn emoji_cluster(cluster: &str) -> bool {
     })
 }
 
+/// Is a colour emoji face installed? Until it is, emoji keep the bundled monochrome faces.
 pub(super) fn use_emoji_font(ctx: &Context) -> bool {
-    #[cfg(windows)]
-    {
-        ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(WINDOWS_EMOJI))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = ctx;
-        false
-    }
+    ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(COLOR_EMOJI))
+}
+
+/// A text job that draws emoji clusters with the colour emoji face, for labels and rows that
+/// need a [`egui::text::LayoutJob`] anyway.
+pub(super) fn emoji_job(ctx: &Context, text: &str, font: FontId, color: egui::Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, f32::INFINITY);
+    compose_emoji(&mut job, use_emoji_font(ctx));
+    job
 }
 
 // Choose one face for the whole grapheme. The editor's normal fallback starts with the first
 // scalar, which can be in an older text font that has no ligature for the complete emoji.
 pub(super) fn compose_emoji(job: &mut egui::text::LayoutJob, enabled: bool) {
-    #[cfg(windows)]
-    {
-        use egui::epaint::text::ByteIndex;
-        if !enabled || job.text.is_ascii() {
-            return;
-        }
-        let mut ranges = job
-            .text
-            .grapheme_indices(true)
-            .filter(|(_, cluster)| !cluster.is_ascii() && emoji_cluster(cluster))
-            .map(|(start, cluster)| start..start + cluster.len())
-            .peekable();
-        if ranges.peek().is_none() {
-            return;
-        }
-        let text_sections = std::mem::take(&mut job.sections);
-        for section in text_sections {
-            let end = section.byte_range.end.0;
-            let mut start = section.byte_range.start.0;
-            let mut leading = section.leading_space;
-            while start < end {
-                while ranges.peek().is_some_and(|emoji| emoji.end <= start) {
-                    ranges.next();
-                }
-                let (next, emoji) = match ranges.peek() {
-                    Some(range) if range.start <= start => (end.min(range.end), true),
-                    Some(range) => (end.min(range.start), false),
-                    None => (end, false),
-                };
-                let mut format = section.format.clone();
-                if emoji {
-                    format.font_id.family = FontFamily::Name(EMOJI_FAMILY.into());
-                }
-                job.sections.push(egui::text::LayoutSection {
-                    leading_space: leading,
-                    byte_range: ByteIndex(start)..ByteIndex(next),
-                    format,
-                });
-                leading = 0.0;
-                start = next;
-            }
-        }
+    use egui::epaint::text::ByteIndex;
+    if !enabled || job.text.is_ascii() {
+        return;
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (job, enabled);
+    let mut ranges = job
+        .text
+        .grapheme_indices(true)
+        .filter(|(_, cluster)| !cluster.is_ascii() && emoji_cluster(cluster))
+        .map(|(start, cluster)| start..start + cluster.len())
+        .peekable();
+    if ranges.peek().is_none() {
+        return;
+    }
+    let text_sections = std::mem::take(&mut job.sections);
+    for section in text_sections {
+        let end = section.byte_range.end.0;
+        let mut start = section.byte_range.start.0;
+        let mut leading = section.leading_space;
+        while start < end {
+            while ranges.peek().is_some_and(|emoji| emoji.end <= start) {
+                ranges.next();
+            }
+            let (next, emoji) = match ranges.peek() {
+                Some(range) if range.start <= start => (end.min(range.end), true),
+                Some(range) => (end.min(range.start), false),
+                None => (end, false),
+            };
+            let mut format = section.format.clone();
+            if emoji {
+                format.font_id.family = FontFamily::Name(EMOJI_FAMILY.into());
+            }
+            job.sections.push(egui::text::LayoutSection {
+                leading_space: leading,
+                byte_range: ByteIndex(start)..ByteIndex(next),
+                format,
+            });
+            leading = 0.0;
+            start = next;
+        }
     }
 }
 
@@ -360,13 +395,7 @@ pub fn preferred(ctx: &Context, name: &str, size: f32) -> FontId {
         let ctx = ctx.clone();
         let name = name.to_owned();
         std::thread::spawn(move || {
-            static SYSTEM: OnceLock<fontdb::Database> = OnceLock::new();
-            let db = SYSTEM.get_or_init(|| {
-                let mut db = fontdb::Database::new();
-                db.load_system_fonts();
-                db
-            });
-            if let Some(data) = regular_face(db, &name) {
+            if let Some(data) = regular_face(system_fonts(), &name) {
                 ctx.add_font(FontInsert::new(
                     &key,
                     data,
@@ -408,7 +437,7 @@ pub fn preferred(ctx: &Context, name: &str, size: f32) -> FontId {
                 #[cfg(windows)]
                 if let Some(data) = windows_emoji_face() {
                     ctx.add_font(FontInsert::new(
-                        &format!("{key}:{WINDOWS_EMOJI}"),
+                        &format!("{key}:{COLOR_EMOJI}"),
                         data,
                         vec![InsertFontFamily {
                             family,
@@ -421,6 +450,16 @@ pub fn preferred(ctx: &Context, name: &str, size: f32) -> FontId {
         });
     }
     FontId::monospace(size)
+}
+
+/// The system's fonts, read once and shared by the faces looked up by name.
+fn system_fonts() -> &'static fontdb::Database {
+    static SYSTEM: OnceLock<fontdb::Database> = OnceLock::new();
+    SYSTEM.get_or_init(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        db
+    })
 }
 
 fn regular_face(db: &fontdb::Database, name: &str) -> Option<FontData> {
@@ -495,7 +534,7 @@ fn the_interface_language_then_the_system_picks_the_first_cjk_face() {
     assert_eq!(cjk_order(Some(Han::Korean)), [Han::Korean, Han::Japanese, Han::Simplified, Han::Traditional]);
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
 fn headless_emoji_font_keeps_complete_clusters_and_leaves_text_alone() {
     let text = "café 1️⃣ 👩🏽‍💻";

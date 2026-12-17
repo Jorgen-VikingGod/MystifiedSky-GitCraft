@@ -1551,6 +1551,7 @@ impl App {
                     let body = commit.body.split(['\r', '\n']).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ");
                     job.append(&body, 8.0, egui::TextFormat::simple(FontId::proportional(12.5), c.fg3.gamma_multiply(text_alpha)));
                 }
+                super::fonts::compose_emoji(&mut job, super::fonts::use_emoji_font(ui.ctx()));
                 job.wrap = egui::text::TextWrapping::truncate_at_width((msg.right() - tx - 8.0).max(0.0));
                 let g = ui.painter().layout_job(job);
                 painter.with_clip_rect(msg).galley(pos2(tx, msg.center().y - g.size().y / 2.0), g, c.fg);

@@ -1605,7 +1605,9 @@ impl App {
         });
         egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 8 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-            ui.add(egui::Label::new(egui::RichText::new(stash.map_or(commit.summary.as_str(), |stash| stash.display_message())).font(super::fonts::semibold(15.0)).color(c.white(1.0))).wrap().selectable(true));
+            let summary = stash.map_or(commit.summary.as_str(), |stash| stash.display_message());
+            let job = super::fonts::emoji_job(ui.ctx(), summary, super::fonts::semibold(15.0), c.white(1.0));
+            ui.add(egui::Label::new(egui::WidgetText::LayoutJob(job.into())).wrap().selectable(true));
             // The pull request this commit was the head of, once merged.
             ui.horizontal(|ui| self.merged_pill(ui, tab, None, Some(&commit.sha), later));
             if let Some(Loaded::Ready(_)) = r.commit_files.get(sha) {
@@ -2093,7 +2095,8 @@ fn show_commit_body(ui: &mut Ui, body: &str, issue_base: Option<&str>, later: &m
     static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>\x22]+|[#][0-9]+\b"#).unwrap());
     let color = p().white(0.75);
     let label = |ui: &mut Ui, part: &str| {
-        ui.add(egui::Label::new(egui::RichText::new(part).size(13.0).color(color)).wrap().selectable(true));
+        let job = super::fonts::emoji_job(ui.ctx(), part, FontId::proportional(13.0), color);
+        ui.add(egui::Label::new(egui::WidgetText::LayoutJob(job.into())).wrap().selectable(true));
     };
     for line in body.split('\n') {
         if line.is_empty() {

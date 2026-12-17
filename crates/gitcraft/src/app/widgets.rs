@@ -231,6 +231,7 @@ pub fn fit_path(ui: &Ui, path: &str, font: FontId, color: Color32, width: f32) -
 
 pub fn fit(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    super::fonts::compose_emoji(&mut job, super::fonts::use_emoji_font(ui.ctx()));
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     ui.painter().layout_job(job)
 }
