@@ -154,6 +154,7 @@ fn check_reservations(directory: &Directory, current: &str) -> io::Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add(plan: &mut Plan, source: &Directory, input: Input, name: &str, target: &Directory, area: Area, output: &str, owner: u32) -> io::Result<()> {
     if target.exists(output)? || !source.exists(name)? { return Ok(()); }
     let file = source.source_file(name, owner)?;

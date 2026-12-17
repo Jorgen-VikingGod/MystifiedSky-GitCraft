@@ -200,13 +200,12 @@ fn key_bytes(key: egui::Key, mods: egui::Modifiers, app_cursor: bool, shell_tab:
     use egui::Key as K;
     let csi = |s: &str| Some(format!("\x1b[{s}").into_bytes());
     let arrow = |c: char| if app_cursor { Some(format!("\x1bO{c}").into_bytes()) } else { Some(format!("\x1b[{c}").into_bytes()) };
-    if mods.ctrl && !mods.alt {
-        if let Some(ch) = key.name().chars().next().filter(|_| key.name().len() == 1)
+    if mods.ctrl && !mods.alt
+        && let Some(ch) = key.name().chars().next().filter(|_| key.name().len() == 1)
             && ch.is_ascii_alphabetic()
         {
             return Some(vec![(ch.to_ascii_uppercase() as u8) - b'A' + 1]);
         }
-    }
     match key {
         K::Enter => Some(b"\r".to_vec()),
         K::Backspace => Some(if mods.ctrl { vec![0x08] } else { vec![0x7f] }),
@@ -883,6 +882,15 @@ impl App {
     }
 }
 
+/// A path quoted for the shell the terminal runs: double quotes on Windows, single quotes elsewhere.
+fn shell_quote(path: &str) -> String {
+    if cfg!(windows) {
+        format!("\"{}\"", path.replace('"', "\"\""))
+    } else {
+        format!("'{}'", path.replace('\'', "'\''"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -966,14 +974,5 @@ mod tests {
         let line = "see https://example.invalid/a, then";
         assert_eq!(super::link_at(line, 6).as_deref(), Some("https://example.invalid/a"));
         assert!(super::link_at(line, 1).is_none());
-    }
-}
-
-/// A path quoted for the shell the terminal runs: double quotes on Windows, single quotes elsewhere.
-fn shell_quote(path: &str) -> String {
-    if cfg!(windows) {
-        format!("\"{}\"", path.replace('"', "\"\""))
-    } else {
-        format!("'{}'", path.replace('\'', "'\''"))
     }
 }

@@ -84,6 +84,7 @@ fn headless_repo_pull_mode_handles_malformed_preferences() {
 
 /// A toolbar button 52 px wide: a label over an icon, maybe a count badge, or a spinner while
 /// its action runs.
+#[allow(clippy::too_many_arguments)]
 fn tb(ui: &mut Ui, rect: Rect, icon: Icon, label: &str, labels: bool, tip: &str, enabled: bool, badge: usize, spinning: bool) -> egui::Response {
     let c = p();
     let resp = ui.interact(rect, ui.scope_id().with(("tb", label)), if enabled && !spinning { Sense::click() } else { Sense::hover() });

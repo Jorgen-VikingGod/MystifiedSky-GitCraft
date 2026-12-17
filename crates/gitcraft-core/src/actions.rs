@@ -1300,7 +1300,8 @@ impl Engine {
         let mut autostash = None;
         let result = self.perform_locked_with_autostash(repo, action, &mut autostash);
         let conflict = stash_kind.filter(|_| result.needs_stash_resolution()).and_then(|kind| {
-            git::try_status(dir).ok().filter(|status| status.conflicted).map(|status| (kind, status))
+            let status = git::try_status(dir).ok().filter(|status| status.conflicted)?;
+            Some((kind, status))
         });
         if let Some((kind, status)) = conflict {
             let paths = status.unstaged.into_iter().filter(|file| file.status == 'U').map(|file| file.path).collect();
@@ -1729,8 +1730,8 @@ impl Engine {
                     repo: repo.into(), branch: branch.trim_start_matches("refs/heads/").into(),
                     head: after.clone(), conflicted, stash: retained_autostash.clone(),
                 });
-                if out.ok && !before.is_empty() && self.branch_ref(dir) == branch {
-                    if after != before && !after.is_empty() { self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: tr!("core-git-pull-local-branch").into(), protect_index: false }); }
+                if out.ok && !before.is_empty() && self.branch_ref(dir) == branch && after != before && !after.is_empty() {
+                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: tr!("core-git-pull-local-branch").into(), protect_index: false });
                 }
                 if out.ok && conflicted {
                     return ActionResult { ok: false, message: format!("{} {}", gitcraft_l10n::text(PULL_STASH_CONFLICTS), gitcraft_l10n::text(STASH_CONFLICTS)) };
@@ -1780,7 +1781,7 @@ impl Engine {
                 let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
                 self.record_timed(Some(dir), msg!("core-git-operation-push"), &format!("git push --force-with-lease {} {}:{}",review.remote,review.branch,review.remote_ref), &out, started);
                 let name=review.branch.strip_prefix("refs/heads/").unwrap_or(&review.branch);
-                return done(out,&tr!("core-git-force-pushed", name = name));
+                done(out,&tr!("core-git-force-pushed", name = name))
             }
             Action::PushBranch { branch } => {
                 let source = format!("refs/heads/{branch}");
@@ -2075,7 +2076,7 @@ impl Engine {
                     refs.ok.then(|| refs.stdout.lines().filter_map(|line| {
                         let mut parts = line.split('\t');
                         let (name, sha) = (parts.next()?, parts.next()?);
-                        (parts.next()? == "").then(|| (name.to_owned(), sha.to_owned()))
+                        (parts.next()?.is_empty()).then(|| (name.to_owned(), sha.to_owned()))
                     }).collect::<HashMap<_, _>>())
                 };
                 let before = snapshot();
@@ -2803,6 +2804,7 @@ impl Engine {
         ActionResult { ok: out.ok, message: if out.ok { tr!("core-git-worktree-removed").into() } else { out.message() } }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn remove_worktree_and_branch(
         &self,
         repo: &str,

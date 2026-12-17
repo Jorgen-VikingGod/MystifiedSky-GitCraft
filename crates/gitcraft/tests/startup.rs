@@ -77,7 +77,7 @@ fn secondary_forwards_without_opening_its_unused_profile() {
     for preparing in [false, true] {
         let fixture = profile();
         let root = fixture.path();
-        let runtime = RuntimeDir::at(&root.join("runtime/craft")).unwrap();
+        let runtime = RuntimeDir::at(root.join("runtime/craft")).unwrap();
         let lock = fs::File::options().create(true).truncate(false).write(true).open(runtime.path().join("gitcraft.lock")).unwrap();
         lock.lock().unwrap();
         let (sent, received) = mpsc::channel();
@@ -114,7 +114,7 @@ fn a_blocked_real_primary_does_not_publish_or_lose_a_waiting_launch() {
     let migration_lock = fs::File::options().create(true).truncate(false).write(true)
         .open(root.join("config/gitcraft/.migration.lock")).unwrap();
     migration_lock.lock().unwrap();
-    let runtime = RuntimeDir::at(&root.join("runtime/craft")).unwrap();
+    let runtime = RuntimeDir::at(root.join("runtime/craft")).unwrap();
     let probe = fs::File::options().create(true).truncate(false).write(true).open(runtime.path().join("gitcraft.lock")).unwrap();
     let mut primary = command(root).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -150,7 +150,7 @@ fn a_blocked_real_primary_does_not_publish_or_lose_a_waiting_launch() {
 fn a_failed_primary_releases_its_reservation_without_publication() {
     let fixture = profile();
     let root = fixture.path();
-    let runtime = RuntimeDir::at(&root.join("runtime/craft")).unwrap();
+    let runtime = RuntimeDir::at(root.join("runtime/craft")).unwrap();
     let output = wait(command(root).spawn().unwrap());
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("could not migrate"));

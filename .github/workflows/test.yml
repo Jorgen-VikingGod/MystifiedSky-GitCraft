@@ -57,7 +57,7 @@ jobs:
         run: node --test scripts/pr-ai-disclosure.test.mjs
       - name: Check Rust lints
         if: runner.os == 'Linux'
-        run: cargo clippy --locked --workspace --all-targets -- -D clippy::correctness
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Audit Cargo dependencies
         if: runner.os == 'Linux'
         run: |

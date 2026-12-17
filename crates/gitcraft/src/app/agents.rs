@@ -723,6 +723,11 @@ impl App {
     }
 }
 
+/// A branch name for a new agent session: `agent/` and the time.
+fn default_agent_branch() -> String {
+    format!("agent/{}", chrono::Utc::now().format("%Y%m%dT%H%M%S"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,9 +763,4 @@ mod tests {
         assert_eq!(worktree_for_agent("C:/repo/worktrees/testing", &worktrees).unwrap().path, worktrees[0].path);
         assert!(worktree_for_agent("C:/repository/src", &worktrees).is_none());
     }
-}
-
-/// A branch name for a new agent session: `agent/` and the time.
-fn default_agent_branch() -> String {
-    format!("agent/{}", chrono::Utc::now().format("%Y%m%dT%H%M%S"))
 }

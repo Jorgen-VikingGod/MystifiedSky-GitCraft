@@ -57,6 +57,7 @@ const GUTTER: f32 = 44.0;
 
 /// A diff read for a tab.
 #[derive(Default)]
+#[allow(clippy::type_complexity)]
 pub struct DiffCache {
     /// Which read filled this entry: a read for an entry dropped since doesn't fill a new one.
     pub generation: u64,
@@ -3053,7 +3054,7 @@ fn headless_read_only_copy_uses_the_draft_after_a_disk_view() {
         run(&cmp_draft, [old, &draft], revision, vec![Event::PointerMoved(point), pointer(point, true)]);
         run(&cmp_draft, [old, &draft], revision, vec![pointer(point, false)]);
         let select_all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
-        assert_eq!(run(&cmp_draft, [old, &draft], revision, vec![select_all, Event::Copy]), [draft.clone()], "split={split}");
+        assert_eq!(run(&cmp_draft, [old, &draft], revision, vec![select_all, Event::Copy]), std::slice::from_ref(&draft), "split={split}");
     }
 }
 

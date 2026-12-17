@@ -540,6 +540,7 @@ pub fn git_cmd(dir: &Path) -> Command {
 /// output doesn't need; Git itself starts its own children (hooks, filters, `gpg`) that way
 /// when it has no console. Network commands, everything that writes, and programs other than
 /// the configured Git keep the hidden console.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn starts_detached(program: &std::ffi::OsStr, args: &[&str]) -> bool {
     if program != std::ffi::OsStr::new(&crate::prefs::git_program()) || uses_network_credentials(args) { return false; }
     match command_args(args) {
@@ -1542,7 +1543,7 @@ pub fn parse_commit_fields(fields: &[&str]) -> Option<Commit> {
 }
 pub fn parse_commits(text: &str) -> Vec<Commit> {
     let fields: Vec<_> = text.split('\0').collect();
-    fields.chunks_exact(7).filter_map(parse_commit_fields).collect()
+    fields.as_chunks::<7>().0.iter().filter_map(|fields| parse_commit_fields(&fields[..])).collect()
 }
 
 /// Repositories whose history Git's plain order printed a parent before its child in (clock skew,

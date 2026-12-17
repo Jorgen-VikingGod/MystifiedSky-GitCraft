@@ -234,7 +234,7 @@ fn parse_commit_directory(stdout: &[u8]) -> Vec<TreeEntry> {
 #[cfg(test)]
 #[test]
 fn historical_directory_keeps_valid_entries_beside_unsupported_paths() {
-    let entries = parse_commit_directory(b"100644 blob abc\tbroken\xff.txt\0100644 blob def\tvalid.txt\0");
+    let entries = parse_commit_directory(b"100644 blob abc\tbroken\xff.txt\x00100644 blob def\tvalid.txt\0");
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].kind, TreeKind::UnsupportedPath);
     assert_eq!(entries[0].name, "broken\\xff.txt");

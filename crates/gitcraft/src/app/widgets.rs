@@ -446,36 +446,6 @@ pub fn timeline(times: &[i64], now: i64) -> std::collections::HashMap<usize, Str
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dates_follow_the_format_tokens_and_literals() {
-        use chrono::{Local, TimeZone};
-        let t = Local.with_ymd_and_hms(2024, 3, 7, 15, 4, 5).unwrap().timestamp();
-        assert_eq!(format_date(t, "MM/DD/YYYY @ h:mm A"), "03/07/2024 @ 3:04 PM");
-        assert_eq!(format_date(t, "MMMM D, YYYY [at] HH:mm"), "March 7, 2024 at 15:04");
-    }
-
-    #[test]
-    fn initials_and_mixing() {
-        assert_eq!(initials("Ada Byron Lovelace"), "AL");
-        assert_eq!(initials("sam"), "SA");
-        assert_eq!(initials("  "), "?");
-        assert_eq!(mix_over(Color32::WHITE, 0.5, Color32::BLACK), Color32::from_rgb(128, 128, 128));
-    }
-
-    #[test]
-    fn timeline_marks_the_first_older_row() {
-        let now = 1_700_000_000;
-        let rows = [now - 10, now - 2 * 86400 - 5, now - 3 * 86400];
-        let marks = timeline(&rows, now);
-        assert_eq!(marks.get(&1).map(String::as_str), Some("2 days ago"));
-        assert!(!marks.contains_key(&0));
-    }
-}
-
 /// The tooltip's look: white text on a black, rounded box, the same in every theme.
 pub fn tooltip_frame() -> egui::Frame {
     egui::Frame::new()
@@ -517,5 +487,35 @@ fn describe(response: &Response, text: &str) {
                 node.set_label(text);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_follow_the_format_tokens_and_literals() {
+        use chrono::{Local, TimeZone};
+        let t = Local.with_ymd_and_hms(2024, 3, 7, 15, 4, 5).unwrap().timestamp();
+        assert_eq!(format_date(t, "MM/DD/YYYY @ h:mm A"), "03/07/2024 @ 3:04 PM");
+        assert_eq!(format_date(t, "MMMM D, YYYY [at] HH:mm"), "March 7, 2024 at 15:04");
+    }
+
+    #[test]
+    fn initials_and_mixing() {
+        assert_eq!(initials("Ada Byron Lovelace"), "AL");
+        assert_eq!(initials("sam"), "SA");
+        assert_eq!(initials("  "), "?");
+        assert_eq!(mix_over(Color32::WHITE, 0.5, Color32::BLACK), Color32::from_rgb(128, 128, 128));
+    }
+
+    #[test]
+    fn timeline_marks_the_first_older_row() {
+        let now = 1_700_000_000;
+        let rows = [now - 10, now - 2 * 86400 - 5, now - 3 * 86400];
+        let marks = timeline(&rows, now);
+        assert_eq!(marks.get(&1).map(String::as_str), Some("2 days ago"));
+        assert!(!marks.contains_key(&0));
     }
 }

@@ -194,6 +194,8 @@ pub fn verify(data: &[u8], signature: &str, public_key: &str, version: &str) -> 
 }
 
 fn client(timeout: Duration) -> Result<reqwest::Client, String> {
+    // The crate is built on rustls' ring provider; the deprecated alias is still that provider.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     // Release downloads redirect to GitHub's file host; stay on HTTPS while following them.
     let policy = reqwest::redirect::Policy::custom(|attempt| if attempt.previous().len() > 8 || attempt.url().scheme() != "https" { attempt.stop() } else { attempt.follow() });

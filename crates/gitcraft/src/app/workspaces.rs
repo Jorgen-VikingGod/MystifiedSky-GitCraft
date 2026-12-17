@@ -249,8 +249,8 @@ impl App {
         if actions.cancel_delete {
             state.delete = None;
         }
-        if actions.create {
-            if let Some(form) = state.creating.take() {
+        if actions.create
+            && let Some(form) = state.creating.take() {
                 let name = form.name.trim().to_owned();
                 let paths = form.candidates.iter().filter(|path| form.selected.contains(*path)).cloned().collect();
                 if let Some(id) = self.create_workspace(&name, paths) {
@@ -259,7 +259,6 @@ impl App {
                     self.toast(true, tr!("workspaces-created-the-workspace", name = name));
                 }
             }
-        }
         if actions.confirm_delete && let Some(id) = state.delete.take() {
             let selected = state.selected.as_deref() == Some(id.as_str());
             self.delete_workspace(&id);

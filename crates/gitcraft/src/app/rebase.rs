@@ -234,9 +234,9 @@ impl App {
     fn quick(&mut self, tab: u64, base: String, edit: Edit) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
         self.spawn(move || {
-            let result = gitcraft_core::session::rebase_plan(&path, &base).and_then(|(expected, commits)| {
+            let result = gitcraft_core::session::rebase_plan(&path, &base).map(|(expected, commits)| {
                 let items: Vec<RebaseItem> = commits.iter().map(to_item).rev().collect();
-                Ok(edit(items).map(|items| Action::InteractiveRebase { base: base.clone(), items: todo(&items), expected, skip_hooks: false }))
+                edit(items).map(|items| Action::InteractiveRebase { base: base.clone(), items: todo(&items), expected, skip_hooks: false })
             });
             super::Msg::QuickEdit { tab, result }
         });
@@ -372,57 +372,6 @@ impl App {
             items.swap(a, b);
             Some(items)
         }));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(sha: &str, summary: &str) -> RebaseItem {
-        RebaseItem { action: Step::Pick, command: String::new(), sha: sha.into(), author: String::new(), email: String::new(), summary: summary.into(), message: summary.into() }
-    }
-
-    #[test]
-    fn only_adjacent_commits_on_the_branch_can_be_squashed_together() {
-        let line: Vec<String> = ["d", "c", "b", "a"].map(String::from).to_vec();
-        let pick = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(adjacent_on_line(&line, &pick(&["c", "b"])));
-        assert!(adjacent_on_line(&line, &pick(&["b", "d", "c"])));
-        assert!(adjacent_on_line(&line, &pick(&["b", "a"])));
-        assert!(!adjacent_on_line(&line, &pick(&["d", "b"])));
-        assert!(!adjacent_on_line(&line, &pick(&["d", "x"])));
-        assert!(!adjacent_on_line(&line, &pick(&["d"])));
-        assert!(!adjacent_on_line(&line, &pick(&["d", "d"])));
-    }
-
-    #[test]
-    fn fixups_move_under_their_commit() {
-        // Newest first.
-        let items = vec![item("c", "fixup! Add login"), item("b", "Other"), item("a", "Add login")];
-        let out = autosquash(&items);
-        let order: Vec<&str> = out.iter().map(|i| i.sha.as_str()).collect();
-        assert_eq!(order, ["b", "c", "a"]);
-        assert_eq!(out[1].action, Step::Fixup);
-    }
-
-    #[test]
-    fn a_dropped_fixup_stays_where_it_is() {
-        let mut dropped = item("c", "fixup! Add login");
-        dropped.action = Step::Drop;
-        let out = autosquash(&[dropped, item("b", "Other"), item("a", "Add login")]);
-        assert_eq!(out.iter().map(|i| i.sha.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
-        assert_eq!(out[0].action, Step::Drop);
-    }
-
-    #[test]
-    fn todo_is_oldest_first_with_exec_lines() {
-        let mut a = item("a", "A");
-        a.command = "make test".into();
-        let b = item("b", "B");
-        let t = todo(&[b, a]);
-        assert_eq!(t.iter().map(|i| i.sha.as_str()).collect::<Vec<_>>(), ["a", "a", "b"]);
-        assert_eq!(t[1].action, Step::Exec);
     }
 }
 
@@ -694,5 +643,56 @@ impl App {
                 r.ui.select(selection);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(sha: &str, summary: &str) -> RebaseItem {
+        RebaseItem { action: Step::Pick, command: String::new(), sha: sha.into(), author: String::new(), email: String::new(), summary: summary.into(), message: summary.into() }
+    }
+
+    #[test]
+    fn only_adjacent_commits_on_the_branch_can_be_squashed_together() {
+        let line: Vec<String> = ["d", "c", "b", "a"].map(String::from).to_vec();
+        let pick = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(adjacent_on_line(&line, &pick(&["c", "b"])));
+        assert!(adjacent_on_line(&line, &pick(&["b", "d", "c"])));
+        assert!(adjacent_on_line(&line, &pick(&["b", "a"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d", "b"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d", "x"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d"])));
+        assert!(!adjacent_on_line(&line, &pick(&["d", "d"])));
+    }
+
+    #[test]
+    fn fixups_move_under_their_commit() {
+        // Newest first.
+        let items = vec![item("c", "fixup! Add login"), item("b", "Other"), item("a", "Add login")];
+        let out = autosquash(&items);
+        let order: Vec<&str> = out.iter().map(|i| i.sha.as_str()).collect();
+        assert_eq!(order, ["b", "c", "a"]);
+        assert_eq!(out[1].action, Step::Fixup);
+    }
+
+    #[test]
+    fn a_dropped_fixup_stays_where_it_is() {
+        let mut dropped = item("c", "fixup! Add login");
+        dropped.action = Step::Drop;
+        let out = autosquash(&[dropped, item("b", "Other"), item("a", "Add login")]);
+        assert_eq!(out.iter().map(|i| i.sha.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
+        assert_eq!(out[0].action, Step::Drop);
+    }
+
+    #[test]
+    fn todo_is_oldest_first_with_exec_lines() {
+        let mut a = item("a", "A");
+        a.command = "make test".into();
+        let b = item("b", "B");
+        let t = todo(&[b, a]);
+        assert_eq!(t.iter().map(|i| i.sha.as_str()).collect::<Vec<_>>(), ["a", "a", "b"]);
+        assert_eq!(t[1].action, Step::Exec);
     }
 }

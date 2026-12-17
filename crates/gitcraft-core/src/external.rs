@@ -401,8 +401,7 @@ pub fn format_buffer(program: &str, args: &str, source: &str) -> Result<String, 
         return Err(tr!(
             "core-system-formatter-failed",
             error = String::from_utf8_lossy(&result.stderr)
-        )
-        .into());
+        ));
     }
     checked_output(source, result.stdout)
 }

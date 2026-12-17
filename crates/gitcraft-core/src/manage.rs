@@ -629,7 +629,7 @@ pub fn submodule_details(dir: &Path, path: &str) -> Result<SubmoduleDetails, Str
         if head.ok {
             checked_out = Some(head.stdout.trim().to_owned());
             let status = git::run_limited(&folder, &["status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none"], 1024 * 1024);
-            dirty = status.ok.then(|| !status.stdout.is_empty());
+            dirty = status.ok.then_some(!status.stdout.is_empty());
         }
     }
     Ok(SubmoduleDetails { name, url, recorded, staged, checked_out, dirty, registered, conflicted, config_token })
@@ -703,7 +703,7 @@ pub fn tree_uses_lfs(dir: &Path, revision: &str) -> Result<bool, String> {
     let attributes = crate::read_jobs::run_bytes(command, 32 * 1024 * 1024, Some(paths.stdout));
     if !attributes.ok { return Err(tr!("core-system-could-not-read-the-target-trees").into()); }
     let fields: Vec<_> = attributes.stdout.split(|byte| *byte == 0).collect();
-    Ok(fields.chunks_exact(3).any(|row| row[2] == b"lfs"))
+    Ok(fields.as_chunks::<3>().0.iter().any(|row| row[2] == b"lfs"))
 }
 
 pub fn require_lfs_for_checkout(dir: &Path, revision: &str) -> Result<(), String> {

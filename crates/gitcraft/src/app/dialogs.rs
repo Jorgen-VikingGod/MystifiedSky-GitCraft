@@ -97,6 +97,7 @@ pub struct Choice {
 /// Tells dialogs apart, so work a dialog started only changes that same dialog.
 static NEXT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[allow(clippy::type_complexity)]
 pub enum Body {
     /// Text and buttons.
     Text(String),
@@ -121,6 +122,7 @@ struct CloneSuggestion {
     folder: Option<Result<String, String>>,
 }
 
+#[allow(clippy::type_complexity)]
 pub struct Dialog {
     /// This dialog among all dialogs shown.
     pub token: u64,
@@ -202,8 +204,8 @@ impl Dialog {
     }
 
     fn blocked(&self) -> Option<String> {
-        if let (Some(init), Some((_, source))) = (&self.hosted_init, &self.sidebar) {
-            if source != "local" {
+        if let (Some(init), Some((_, source))) = (&self.hosted_init, &self.sidebar)
+            && source != "local" {
                 let selected = self.values.text("owner");
                 let visibility = self.values.text("visibility");
                 if source != &init.source
@@ -213,7 +215,6 @@ impl Dialog {
                     return Some(String::new());
                 }
             }
-        }
         self.check.as_ref().and_then(|check| check(&self.values))
     }
 
@@ -301,7 +302,7 @@ impl Dialog {
         Dialog::new(title, Body::Form { intro: String::new(), fields: vec![Field::new("value", label, FieldKind::Text)], grid: false })
             .text_value("value", value)
             .choice(confirm, Kind::Primary, then)
-            .checked(|v| v.text("value").trim().is_empty().then(|| String::new()))
+            .checked(|v| v.text("value").trim().is_empty().then(String::new))
     }
 
     pub fn form(title: &str, fields: Vec<Field>, confirm: &str, then: impl FnOnce(&mut App, &Values) + 'static) -> Dialog {
@@ -1070,11 +1071,10 @@ impl App {
             }
             return;
         }
-        if reload_targets {
-            if let Some(init) = &mut dialog.hosted_init {
+        if reload_targets
+            && let Some(init) = &mut dialog.hosted_init {
                 init.reload();
             }
-        }
         if let Some((pick, i)) = dialog.picked.take() {
             pick(self, i);
             return;

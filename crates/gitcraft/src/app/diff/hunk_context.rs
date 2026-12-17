@@ -258,6 +258,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)]
     fn colours_follow_comments_that_start_above_the_shown_lines() {
         let source = "fn a() {}\n/* a long\ncomment */\nfn b() {}\n";
         let runs = colours("x.rs", source, &[3..=4], true);

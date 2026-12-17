@@ -69,7 +69,7 @@ impl WatchPlan {
         let config = crate::git::run(root, &["config", "--list", "--includes", "--show-origin", "-z"]);
         if !config.ok && !config.message().is_empty() { return Err(config.message()); }
         let fields: Vec<_> = config.stdout.split('\0').collect();
-        for record in fields.chunks_exact(2) {
+        for record in fields.as_chunks::<2>().0 {
             if let Some(file) = record[0].strip_prefix("file:") { files.insert(normalized(root.join(file))); }
         }
         let exclude = crate::git::run(root, &["config", "--path", "--get", "core.excludesFile"]);

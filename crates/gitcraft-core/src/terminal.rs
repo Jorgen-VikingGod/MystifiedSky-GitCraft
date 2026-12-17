@@ -129,6 +129,7 @@ impl Terminals {
         self.sessions.lock().unwrap_or_else(|error| error.into_inner()).iter().map(|(id, session)| (*id, session.output.state.lock().unwrap_or_else(|error| error.into_inner()).0)).collect()
     }
     /// Start a shell in `cwd`. Output goes to `on_data`; `on_exit` runs when the shell ends.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &self,
         owner: &str,

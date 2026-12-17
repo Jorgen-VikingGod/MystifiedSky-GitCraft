@@ -50,7 +50,7 @@ fn gitlab_url_with(email: &str, configured: &str) -> Option<String> {
         "https://gitlab.com".to_owned()
     } else {
         configured_gitlab(configured)
-            .filter(|url| url.host_str().is_some_and(|configured| configured.eq_ignore_ascii_case(&host)))?
+            .filter(|url| url.host_str().is_some_and(|configured| configured.eq_ignore_ascii_case(host)))?
             .origin().ascii_serialization()
     };
     Some(format!("{origin}/uploads/-/system/user/avatar/{id}/avatar.png"))
@@ -354,6 +354,8 @@ fn metadata_client(redirects: bool) -> Result<reqwest::Client, String> {
     client_with(redirects, api_redirect_allowed)
 }
 
+// The crate is built on rustls' ring provider; the deprecated alias is still that provider.
+#[allow(deprecated)]
 fn client_with(redirects: bool, allowed: fn(&url::Url, &url::Url) -> bool) -> Result<reqwest::Client, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let policy = reqwest::redirect::Policy::custom(move |a| {

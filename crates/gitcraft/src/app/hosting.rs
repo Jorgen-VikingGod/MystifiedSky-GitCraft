@@ -1300,6 +1300,7 @@ impl App {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn hosted_section(&self, show_issues: bool, ui: &mut Ui, tab: u64, r: &RepoTab, open: &mut HashMap<String, bool>, filter: &str, later: &mut Vec<Later>) {
         let c = p();
         let h = self.hosted.get(&tab);
@@ -1497,9 +1498,7 @@ impl App {
         if h.pr.contains_key(&number) && !again {
             return;
         }
-        if !h.pr.contains_key(&number) {
-            h.pr.insert(number, Loaded::Loading);
-        }
+        h.pr.entry(number).or_insert(Loaded::Loading);
         self.spawn(move || {
             let r = gitcraft_core::session::remote_of(&path, &gitlab).and_then(|remote| gitcraft_core::hosting::pull_request_details(&remote, number)).map(|d| serde_json::to_value(d).unwrap_or_default());
             super::Msg::Apply(Box::new(move |app: &mut App| {
@@ -1834,6 +1833,7 @@ impl App {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn comments_ui(&self, ui: &mut Ui, tab: u64, number: u64, issue: bool, url: &str, service: &str, later: &mut Vec<Later>) {
         let c = p();
         let key = format!("{}{number}", if issue { "i" } else { "p" });
@@ -2581,8 +2581,8 @@ impl App {
                 }
             }
         }
-        prs.sort_by(|a, b| s(b, "updated").cmp(&s(a, "updated")));
-        issues.sort_by(|a, b| s(b, "updated").cmp(&s(a, "updated")));
+        prs.sort_by_cached_key(|item| std::cmp::Reverse(s(item, "updated")));
+        issues.sort_by_cached_key(|item| std::cmp::Reverse(s(item, "updated")));
         (prs, issues)
     }
 
@@ -2617,11 +2617,10 @@ impl App {
                 if app.launchpad_generation != generation { return; }
                 app.launchpad.checking_provider.remove(service);
                 let ready = status.connected && status.error.is_none();
-                if let Some(Loaded::Ready(all)) = &mut app.launchpad.statuses {
-                    if let Some(item) = all.iter_mut().find(|item| item.id == service) {
+                if let Some(Loaded::Ready(all)) = &mut app.launchpad.statuses
+                    && let Some(item) = all.iter_mut().find(|item| item.id == service) {
                         *item = status;
                     }
-                }
                 if ready {
                     app.want_launchpad(service, false, true);
                 }
@@ -3549,7 +3548,7 @@ mod review_tests {
         assert!(!matches("https://github.com/fork/main/pull/31"));
         assert!(!matches("https://github.com/example/main/pull/30"));
         let row = serde_json::json!({"url":"https://github.com/example/main/issues/12", "provider":"github"});
-        assert!(launchpad_workspace_matches(&[repo.clone()], &row, true));
+        assert!(launchpad_workspace_matches(std::slice::from_ref(&repo), &row, true));
         let external = serde_json::json!({"url":"https://github.com/example/main-next/issues/12", "provider":"github"});
         assert!(!launchpad_workspace_matches(&[repo], &external, true));
     }

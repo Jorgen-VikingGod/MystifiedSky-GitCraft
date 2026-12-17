@@ -323,10 +323,10 @@ fn http_page_with(method: &str, url: &str, auth: &Auth, body: Option<Value>, fol
                         return Err(tr!("core-hosting-the-integration-sign-in-was-refreshed").into());
                     }
                     let updated = Auth::Managed(id.clone(), refreshed);
-                    return http_page_request(method, url, &updated, replay, follow_same_origin);
+                    http_page_request(method, url, &updated, replay, follow_same_origin)
                 }
                 Ok(None) => result,
-                Err(error) => return Err(error),
+                Err(error) => Err(error),
             }
         } else { result }
     } else { http_page_request(method, url, auth, body, follow_same_origin) }
@@ -479,6 +479,8 @@ impl reqwest::dns::Resolve for SystemDnsResolver {
 pub(crate) fn http_client() -> &'static reqwest::Client {
     static TRANSPORT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     TRANSPORT.get_or_init(|| {
+        // The crate is built on rustls' ring provider; the deprecated alias is still that provider.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())

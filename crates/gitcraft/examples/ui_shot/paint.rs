@@ -42,7 +42,7 @@ impl Painter {
                     return Err("Custom GPU callbacks are unsupported".into());
                 };
                 let texture = self.0.get(&mesh.texture_id).ok_or("Unknown texture")?;
-                for ids in mesh.indices.chunks_exact(3) {
+                for ids in mesh.indices.as_chunks::<3>().0 {
                     let vs = [ids[0], ids[1], ids[2]].map(|id| mesh.vertices[id as usize]);
                     triangle(&mut pixels, texture, p.clip_rect, vs, scale);
                 }

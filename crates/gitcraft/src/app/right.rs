@@ -313,12 +313,12 @@ fn build_tree<'a>(files: &[&'a FileChange]) -> TreeNode<'a> {
         let mut add = [0; 3];
         for d in n.dirs.values_mut() {
             rollup(d);
-            for i in 0..3 {
-                add[i] += d.counts[i];
+            for (total, count) in add.iter_mut().zip(d.counts) {
+                *total += count;
             }
         }
-        for i in 0..3 {
-            n.counts[i] += add[i];
+        for (count, total) in n.counts.iter_mut().zip(add) {
+            *count += total;
         }
     }
     rollup(&mut root);
@@ -395,6 +395,7 @@ impl App {
     }
 
     /// Draw a file list in path or tree view; returns what was clicked.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn file_list(&self, ui: &mut Ui, id: egui::Id, rows: FileRows, closed: &mut std::collections::HashSet<String>, menu: &dyn Fn(&FileChange) -> Vec<ctxmenu::Entry>, folder_menu: Option<&dyn Fn(&str, egui::Id) -> Vec<ctxmenu::Entry>>, later: &mut Vec<Later>) -> Option<FileEvent> {
         let c = p();
         let tree = self.settings.string("fileView", "tree") == "tree";
@@ -2153,6 +2154,24 @@ fn m_counter() -> u32 {
     gitcraft_core::metrics::COMMIT_SUMMARY_COUNTER
 }
 
+/// The selected commits as one range, when they follow each other (each is the first parent of the next): the parent
+/// of the oldest and the newest. `None` for scattered commits or a run that starts at the root commit.
+fn consecutive_range(r: &RepoTab) -> Option<(String, String)> {
+    let v = r.view.as_ref()?;
+    let mut picked: Vec<usize> = r.ui.multi.iter().map(|sha| r.index.get(sha).copied()).collect::<Option<Vec<_>>>()?;
+    picked.sort_unstable();
+    let commits = &v.data.commits;
+    for pair in picked.windows(2) {
+        let (newer, older) = (commits.get(pair[0])?, commits.get(pair[1])?);
+        if newer.parents.first() != Some(&older.sha) {
+            return None;
+        }
+    }
+    let newest = commits.get(*picked.first()?)?;
+    let oldest = commits.get(*picked.last()?)?;
+    Some((oldest.parents.first()?.clone(), newest.sha.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     /// The accessible names of everything in the working changes panel that mentions AI.
@@ -2735,22 +2754,4 @@ mod tests {
         let s = WorkStatus { staged: vec![f("a", 'A')], unstaged: vec![f("a", 'M'), f("b", 'D')], conflicted: false };
         assert_eq!(working_changes(&s), (2, 1, 1, 0));
     }
-}
-
-/// The selected commits as one range, when they follow each other (each is the first parent of the next): the parent
-/// of the oldest and the newest. `None` for scattered commits or a run that starts at the root commit.
-fn consecutive_range(r: &RepoTab) -> Option<(String, String)> {
-    let v = r.view.as_ref()?;
-    let mut picked: Vec<usize> = r.ui.multi.iter().map(|sha| r.index.get(sha).copied()).collect::<Option<Vec<_>>>()?;
-    picked.sort_unstable();
-    let commits = &v.data.commits;
-    for pair in picked.windows(2) {
-        let (newer, older) = (commits.get(pair[0])?, commits.get(pair[1])?);
-        if newer.parents.first() != Some(&older.sha) {
-            return None;
-        }
-    }
-    let newest = commits.get(*picked.first()?)?;
-    let oldest = commits.get(*picked.last()?)?;
-    Some((oldest.parents.first()?.clone(), newest.sha.clone()))
 }

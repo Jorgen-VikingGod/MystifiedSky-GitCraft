@@ -1206,6 +1206,24 @@ pub fn fuzzy(query: &str, text: &str) -> i64 {
     score
 }
 
+impl App {
+    /// Show the working changes with the commit box, the cursor in its summary.
+    pub(crate) fn focus_commit_summary(&mut self, tab: u64) {
+        self.activate(tab);
+        self.settings.set("showRight", true);
+        if let Some(r) = self.repo_mut(tab) {
+            r.ui.select(Selection::Wip);
+            r.ui.rebase = None;
+            r.ui.conflict = None;
+            r.ui.pr = None;
+            r.ui.issue = None;
+            r.work.tab = super::right::WorkTab::Commit;
+        }
+        self.ctx.memory_mut(|m| m.request_focus(egui::Id::NULL.with(("summary", tab))));
+        self.focus_summary = Some(tab);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1383,23 +1401,5 @@ mod tests {
         let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
         assert_eq!(combo_of(egui::Key::Minus, ctrl).as_deref(), Some("Ctrl+-"));
         assert_eq!(combo_of(egui::Key::Plus, egui::Modifiers { shift: true, ..ctrl }).as_deref(), Some("Ctrl+="));
-    }
-}
-
-impl App {
-    /// Show the working changes with the commit box, the cursor in its summary.
-    pub(crate) fn focus_commit_summary(&mut self, tab: u64) {
-        self.activate(tab);
-        self.settings.set("showRight", true);
-        if let Some(r) = self.repo_mut(tab) {
-            r.ui.select(Selection::Wip);
-            r.ui.rebase = None;
-            r.ui.conflict = None;
-            r.ui.pr = None;
-            r.ui.issue = None;
-            r.work.tab = super::right::WorkTab::Commit;
-        }
-        self.ctx.memory_mut(|m| m.request_focus(egui::Id::NULL.with(("summary", tab))));
-        self.focus_summary = Some(tab);
     }
 }

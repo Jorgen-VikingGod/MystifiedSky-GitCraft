@@ -762,9 +762,9 @@ impl App {
                 };
                 added.push(workspace::entry(&root.to_string_lossy()));
             }
-            for index in 0..checked {
+            for (index, item) in list.iter().enumerate().take(checked) {
                 if values.flag(&format!("repo{index}")) {
-                    added.push(workspace::entry(&list[index]));
+                    added.push(workspace::entry(item));
                 }
             }
             if added.is_empty() {

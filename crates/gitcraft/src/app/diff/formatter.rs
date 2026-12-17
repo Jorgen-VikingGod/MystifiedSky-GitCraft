@@ -8,7 +8,7 @@ fn source_matches(
     draft: Option<&str>,
     versions: Option<&Loaded<FileVersions>>,
 ) -> bool {
-    let effective = draft.or_else(|| match versions {
+    let effective = draft.or(match versions {
         Some(Loaded::Ready(file)) => file.new.as_deref(),
         _ => None,
     });

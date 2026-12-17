@@ -322,7 +322,7 @@ mod tests {
     fn a_reserved_primary_cannot_acknowledge_launches_before_preparation() {
         let _guard = PRIMARY.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
-        let runtime = RuntimeDir::at(&dir.path().join("runtime")).unwrap();
+        let runtime = RuntimeDir::at(dir.path().join("runtime")).unwrap();
         let Claim::Primary(primary) = claim_in(&runtime, &[], Duration::ZERO, "0.1.0") else { panic!("reserve primary") };
         assert!(Discovery::scan(&runtime).unwrap().is_empty());
         assert!(forward(&runtime, &[], "0.1.0").is_err());

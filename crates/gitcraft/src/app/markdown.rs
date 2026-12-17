@@ -70,8 +70,8 @@ pub fn show(ui: &mut Ui, text: &str, base: &str) -> Option<String> {
                 *clicked = Some(url.clone());
             }
         }
-        if !links.is_empty() {
-            if let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p)) {
+        if !links.is_empty()
+            && let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p)) {
                 let cursor = galley.cursor_from_pos(pos - origin);
                 let at = cursor.index.0;
                 if let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&byte_of(&galley.job.text, at))) {
@@ -81,7 +81,6 @@ pub fn show(ui: &mut Ui, text: &str, base: &str) -> Option<String> {
                     }
                 }
             }
-        }
         links.clear();
         ui.add_space(6.0);
     };

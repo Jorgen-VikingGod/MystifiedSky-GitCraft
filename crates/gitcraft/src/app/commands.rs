@@ -285,6 +285,7 @@ impl App {
     }
 
     /// A name for a branch or tag, checked by Git as it is typed.
+    #[allow(clippy::too_many_arguments)]
     fn ref_prompt(&mut self, tab: u64, title: &str, label: &str, value: &str, confirm: &str, kind: &'static str, extra: Option<&str>, then: impl Fn(&mut App, &Values) + 'static) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
         let ref_kind = if kind == "branch" { RefKind::Local } else { RefKind::Tag };

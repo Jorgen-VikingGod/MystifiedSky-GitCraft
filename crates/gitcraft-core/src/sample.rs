@@ -101,34 +101,6 @@ fn create_guided_sample_in(parent: &Path, workflow: GuidedWorkflow) -> Result<Pa
     Ok(root.keep().join(name))
 }
 
-#[cfg(test)]
-mod guided_tests {
-    use super::*;
-
-    #[test]
-    fn guided_samples_start_in_isolated_repositories_with_repeatable_state() {
-        let scratch = tempfile::tempdir().unwrap();
-        let conflict = create_guided_sample_in(scratch.path(), GuidedWorkflow::Conflict).unwrap();
-        assert!(conflict.join(".git/MERGE_HEAD").is_file());
-        assert_eq!(run(&conflict, &["diff", "--name-only", "--diff-filter=U"]).stdout.trim(), "settings.txt");
-        let stash = create_guided_sample_in(scratch.path(), GuidedWorkflow::Stash).unwrap();
-        let saved = run(&stash, &["rev-parse", "refs/stash"]).stdout;
-        assert!(!saved.trim().is_empty());
-        assert!(!run(&stash, &["stash", "pop"]).ok);
-        assert_eq!(run(&stash, &["rev-parse", "refs/stash"]).stdout, saved);
-        assert_eq!(run(&stash, &["diff", "--name-only", "--diff-filter=U"]).stdout.trim(), "notes.txt");
-        let review = create_guided_sample_in(scratch.path(), GuidedWorkflow::Review).unwrap();
-        assert_eq!(run(&review, &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).stdout.trim(), "guide.md");
-        assert!(run(&review, &["show", "HEAD:checklist.md"]).ok);
-        let fresh = create_guided_sample_in(scratch.path(), GuidedWorkflow::Conflict).unwrap();
-        assert_ne!(fresh, conflict);
-        for repo in [conflict, stash, review, fresh] {
-            assert!(repo.starts_with(scratch.path()));
-            assert!(run(&repo, &["remote"]).stdout.trim().is_empty());
-        }
-    }
-}
-
 /// Returns the path of the sample repository, creating it the first time.
 pub fn ensure_sample() -> Result<PathBuf, String> {
     let root = crate::paths::prepare_data_dir().map_err(|error| error.to_string())?;
@@ -226,4 +198,32 @@ pub fn ensure_sample() -> Result<PathBuf, String> {
     fs::write(repo.join("src/sql.rs"), "pub fn query() {}\npub fn escape() {}\n").map_err(|e| e.to_string())?;
     fs::write(repo.join("src/notes.txt"), "Ideas for the next release\n").map_err(|e| e.to_string())?;
     Ok(repo)
+}
+
+#[cfg(test)]
+mod guided_tests {
+    use super::*;
+
+    #[test]
+    fn guided_samples_start_in_isolated_repositories_with_repeatable_state() {
+        let scratch = tempfile::tempdir().unwrap();
+        let conflict = create_guided_sample_in(scratch.path(), GuidedWorkflow::Conflict).unwrap();
+        assert!(conflict.join(".git/MERGE_HEAD").is_file());
+        assert_eq!(run(&conflict, &["diff", "--name-only", "--diff-filter=U"]).stdout.trim(), "settings.txt");
+        let stash = create_guided_sample_in(scratch.path(), GuidedWorkflow::Stash).unwrap();
+        let saved = run(&stash, &["rev-parse", "refs/stash"]).stdout;
+        assert!(!saved.trim().is_empty());
+        assert!(!run(&stash, &["stash", "pop"]).ok);
+        assert_eq!(run(&stash, &["rev-parse", "refs/stash"]).stdout, saved);
+        assert_eq!(run(&stash, &["diff", "--name-only", "--diff-filter=U"]).stdout.trim(), "notes.txt");
+        let review = create_guided_sample_in(scratch.path(), GuidedWorkflow::Review).unwrap();
+        assert_eq!(run(&review, &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).stdout.trim(), "guide.md");
+        assert!(run(&review, &["show", "HEAD:checklist.md"]).ok);
+        let fresh = create_guided_sample_in(scratch.path(), GuidedWorkflow::Conflict).unwrap();
+        assert_ne!(fresh, conflict);
+        for repo in [conflict, stash, review, fresh] {
+            assert!(repo.starts_with(scratch.path()));
+            assert!(run(&repo, &["remote"]).stdout.trim().is_empty());
+        }
+    }
 }

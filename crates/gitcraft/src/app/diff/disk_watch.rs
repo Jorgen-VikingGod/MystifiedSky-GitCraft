@@ -19,7 +19,7 @@ struct Permit<'a>(&'a AtomicUsize);
 impl<'a> Permit<'a> {
     fn acquire(count: &'a AtomicUsize) -> Option<Self> {
         count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 2).then_some(n + 1)
             })
             .ok()

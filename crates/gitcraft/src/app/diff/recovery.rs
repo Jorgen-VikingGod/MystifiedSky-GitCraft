@@ -313,7 +313,7 @@ impl Recovery {
                     let _ = send.send(event);
                     ctx.request_repaint();
                 };
-                if serve(&dir, repo, file, rx, &report).is_err() {
+                if serve(&dir, repo, file, rx, report).is_err() {
                     report(Event::Error);
                 }
             });

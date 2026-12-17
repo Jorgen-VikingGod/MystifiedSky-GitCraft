@@ -750,6 +750,7 @@ impl App {
     }
 
     /// The menu of a file in the right panel. `commit`: the commit (or stash) the file is shown from.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn file_menu(&self, tab: u64, repo: &RepoView, file: &str, staged: bool, in_commit: bool, commit: Option<&str>, storage: Option<&str>) -> Vec<Entry> {
         let f = file.to_owned();
         let mut items = Vec::new();
