@@ -245,6 +245,10 @@ fn syntax_runs(
     cache.get(ctx, key, file, text, move |file, text| highlight::whole(file, text, dark))
 }
 
+fn is_mode_change(line: &DiffLine) -> bool {
+    line.kind == DiffLineKind::Meta && gitcraft_l10n::mentions!(&line.text, "core-system-file-mode-changed", old, new)
+}
+
 fn editor_id(editor: u64) -> egui::Id {
     egui::Id::NULL.with(("file_editor", editor))
 }
@@ -1270,7 +1274,7 @@ impl App {
             return;
         }
         if !r.diff_ui.file_view
-            && let Some(mode_change) = lines.and_then(|lines| lines.iter().find(|line| line.kind == DiffLineKind::Meta && gitcraft_l10n::mentions!(&line.text, "core-system-file-mode-changed", old, new)))
+            && let Some(mode_change) = lines.and_then(|lines| lines.iter().find(|line| is_mode_change(line)))
         {
             note(ui, &mode_change.text, false);
             if lines.is_some_and(|lines| lines.iter().all(|line| line.kind == DiffLineKind::Meta)) {
@@ -1437,7 +1441,9 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn hunk_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, target: &DiffTarget, generation: u64, lines: &[DiffLine], options: DiffOptions, old_text: Option<&str>, new_text: Option<&str>, hl: Option<&HashMap<(usize, usize), Runs>>, actions: bool, wrap: bool, next: bool, prev: bool, later: &mut Vec<Later>) {
         let c = p();
-        let (pre, hunks) = textdiff::split_hunks(lines);
+        let (mut pre, hunks) = textdiff::split_hunks(lines);
+        // The file header already shows this note in every diff mode.
+        pre.retain(|line| !is_mode_change(line));
         let characters = self.settings.flag("diffCharacters", false);
         // Unchanged lines shown on request go into the hunks as shown, above a hunk's lines or
         // after the last hunk's. `hunks` stays as Git made it, for staging and line picking.
@@ -2172,7 +2178,12 @@ fn headless_hunk_view_shows_unchanged_lines_on_request_and_still_picks_git_lines
     let app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
     let new_text: String = (1..=60).map(|n| if n == 30 { "line thirty\n".to_owned() } else { format!("line {n}\n") }).collect();
     let line = |kind, old_no: Option<usize>, new_no: Option<usize>, text: &str| DiffLine { kind, old_no, new_no, text: text.into() };
-    let mut lines = vec![line(DiffLineKind::Hunk, None, None, "@@ -27,7 +27,7 @@")];
+    let mode = tr!("core-system-file-mode-changed", old = "100644", new = "100755");
+    let mut lines = vec![
+        line(DiffLineKind::Meta, None, None, &mode),
+        line(DiffLineKind::Meta, None, None, "other metadata"),
+        line(DiffLineKind::Hunk, None, None, "@@ -27,7 +27,7 @@"),
+    ];
     for n in 27..30 {
         lines.push(line(DiffLineKind::Context, Some(n), Some(n), &format!("line {n}")));
     }
@@ -2201,6 +2212,8 @@ fn headless_hunk_view_shows_unchanged_lines_on_request_and_still_picks_git_lines
     let click = |at| vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }];
 
     let texts = render(&mut repo, vec![]);
+    assert!(find(&texts, &mode).is_none(), "the file header already shows the mode change");
+    assert!(find(&texts, "other metadata").is_some());
     assert!(find(&texts, "line 26").is_none() && find(&texts, "line 34").is_none(), "only Git's lines at first");
     assert!(hunk_context::aligned(&old_text, &new_text, &lines));
     assert_eq!(repo.diff_ui.hunk_context.text.as_ref().map(|t|t.len()), Some(60));
