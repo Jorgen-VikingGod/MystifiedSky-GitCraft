@@ -1249,6 +1249,38 @@ fn finder_preserves_unicode_names_and_blame_supports_sha256() {
 }
 
 #[test]
+fn first_push_uses_the_configured_remote_and_simple_push_follows_the_upstream() {
+    let f = fixture("push-dest");
+    let d = f.path();
+    let origin = tempfile::tempdir().unwrap();
+    let fork = tempfile::tempdir().unwrap();
+    for (name, remote) in [("origin",&origin),("fork",&fork)] {
+        assert!(git::run(remote.path(), &["init","-q","--bare"]).ok);
+        assert!(git::run(d,&["remote","add",name,&remote.path().to_string_lossy()]).ok);
+    }
+    let engine = Engine::default();
+    let push = || engine.perform(&d.to_string_lossy(), Action::Push {force:false,lease:None,review:None});
+    git::run(d,&["config","remote.pushDefault","fork"]);
+    let result = push();
+    assert!(result.ok,"{}",result.message);
+    assert_eq!(git::run(fork.path(),&["rev-parse","refs/heads/main"]).stdout.trim(),head(d));
+    git::run(d,&["branch","other"]);
+    git::run(d,&["config","branch.other.pushRemote","origin"]);
+    let result = engine.perform(&d.to_string_lossy(),Action::PushBranch {branch:"other".into()});
+    assert!(result.ok,"{}",result.message);
+    assert_eq!(git::run(origin.path(),&["rev-parse","refs/heads/other"]).stdout.trim(),head(d));
+    git::run(d,&["branch","-m","local"]);
+    git::run(d,&["config","push.default","simple"]);
+    git::run(d,&["commit","--allow-empty","-qm","local work"]);
+    let result = push();
+    assert!(result.ok,"{}",result.message);
+    assert_eq!(git::run(fork.path(),&["rev-parse","refs/heads/main"]).stdout.trim(),head(d));
+    git::run(d,&["update-ref","-d","refs/remotes/fork/main"]);
+    let result = engine.perform(&d.to_string_lossy(),Action::Pull {mode:"merge".into(),autostash:None});
+    assert!(!result.ok && result.message.contains("fork/main"),"{}",result.message);
+}
+
+#[test]
 fn first_push_qualifies_a_branch_that_shares_its_name_with_a_tag() {
     let f=fixture("gitcraft-push-tag-");let remote=tempfile::tempdir().unwrap();let d=f.path();assert!(git::run(remote.path(),&["init","--bare","-q"]).ok);
     assert!(git::run(d,&["tag","main"]).ok);assert!(git::run(d,&["remote","add","origin",&remote.path().to_string_lossy()]).ok);

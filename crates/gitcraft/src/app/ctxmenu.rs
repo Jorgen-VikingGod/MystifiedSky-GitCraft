@@ -361,10 +361,10 @@ impl App {
             _ => {}
         }
         if let Some(head) = head.clone().filter(|_| !is_head) {
-            items.push(item(tr!("commands-merge-into-2", branch = name, into = head), act(tab, Action::Merge { branch: name.clone(), into: None, changes: Default::default() })));
-            let n2 = name.clone();
+            items.push(item(tr!("commands-merge-into-2", branch = name, into = head), act(tab, Action::Merge { branch: r.full.clone(), into: None, changes: Default::default() })));
+            let n2 = r.full.clone();
             items.push(item(tr!("commands-squash-merge-into", branch = name, into = head), move |app| app.act(tab, Action::MergeSquash { branch: n2, into: None, changes: Default::default() })));
-            items.push(item(tr!("commands-rebase-onto", branch = head, onto = name), act(tab, Action::Rebase { onto: name.clone(), branch: None, changes: Default::default() })));
+            items.push(item(tr!("commands-rebase-onto", branch = head, onto = name), act(tab, Action::Rebase { onto: r.full.clone(), branch: None, changes: Default::default() })));
             let n3 = name.clone();
             items.push(item(tr!("commands-interactive-rebase-onto", branch = head, onto = name), move |app| app.open_rebase(tab, &n3, &n3, false)));
             if r.sha != repo.data.head_sha && is_loaded_ancestor(repo, &repo.data.head_sha, &r.sha) {

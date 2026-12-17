@@ -1,0 +1,1 @@
+Branch menu merges and rebases use the selected branch when a tag has the same name. Push respects the configured first-push remote and differently named upstream. Pull explains how to recover a missing upstream.

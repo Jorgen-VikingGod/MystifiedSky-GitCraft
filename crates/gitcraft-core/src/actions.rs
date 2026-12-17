@@ -41,6 +41,33 @@ pub fn push_review_for(dir: &Path, branch: Option<&str>) -> Result<PushReview, S
     Ok(review)
 }
 
+fn config_value(dir: &Path, key: &str) -> String {
+    git::run(dir, &["config", "--get", key]).stdout.trim().to_owned()
+}
+
+fn first_push_remote(dir: &Path, branch: &str) -> Option<String> {
+    let remotes = git::run(dir, &["remote"]).stdout;
+    for key in [format!("branch.{branch}.pushRemote"), "remote.pushDefault".into(), format!("branch.{branch}.remote")] {
+        let remote = config_value(dir, &key);
+        if !remote.is_empty() {
+            return remotes.lines().any(|r| r == remote).then_some(remote);
+        }
+    }
+    remotes.lines().find(|&r| r == "origin").or_else(|| remotes.lines().next()).map(str::to_owned)
+}
+
+// Git's default simple push refuses a differently named upstream. Only
+// supply an explicit refspec for this case, preserving custom push policies.
+fn simple_upstream(dir: &Path, branch: &str) -> Option<(String,String)> {
+    let get = |key: &str| config_value(dir, key);
+    let merge = get(&format!("branch.{branch}.merge"));
+    if !merge.starts_with("refs/heads/") || merge == format!("refs/heads/{branch}") { return None; }
+    let remote = get(&format!("branch.{branch}.remote"));
+    if !matches!(get("push.default").as_str(), "" | "simple") || first_push_remote(dir, branch)? != remote
+        || !get(&format!("remote.{remote}.push")).is_empty() { return None; }
+    Some((remote,format!("refs/heads/{branch}:{merge}")))
+}
+
 fn push_target(dir: &Path) -> Result<PushReview, String> {
     push_target_for(dir, None)
 }
@@ -1716,6 +1743,9 @@ impl Engine {
                 if upstream.ok && upstream.stdout.trim().is_empty() {
                     return done(git::GitOut::failed(tr!("core-git-set-an-upstream-branch-before-pulling")), "");
                 }
+                if upstream.ok && !git::run(dir, &["show-ref", "--verify", "--quiet", upstream.stdout.trim()]).ok {
+                    return done(git::GitOut::failed(&tr!("core-git-pull-upstream-gone", upstream = upstream.stdout.trim())), "");
+                }
                 let (strategy, message) = match mode.as_str() {
                     "ffonly" => ("--ff-only", tr!("core-git-pulled-fast-forward-only")),
                     "rebase" => ("--rebase", tr!("core-git-pulled-rebase")),
@@ -1770,17 +1800,16 @@ impl Engine {
                 }
                 let upstream = git::run(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
                 let o = if upstream.ok {
-                    self.job(repo, "push", dir, &["push", "--progress"])
-                } else {
-                    let remotes = git::run(dir, &["remote"]).stdout;
-                    let remote = if remotes.lines().any(|r| r == "origin") {
-                        "origin".to_string()
-                    } else if let Some(r) = remotes.lines().next() {
-                        r.to_string()
+                    if let Some((remote, refspec)) = simple_upstream(dir, &branch) {
+                        self.job(repo, "push", dir, &["push", "--progress", "--", &remote, &refspec])
                     } else {
-                        return ActionResult { ok: false, message: tr!("core-git-this-repository-has-no-remote-to").into() };
+                        self.job(repo, "push", dir, &["push", "--progress"])
+                    }
+                } else {
+                    let Some(remote) = first_push_remote(dir, &branch) else {
+                        return ActionResult { ok: false, message: tr!("core-git-choose-a-server-remote-for-this").into() };
                     };
-                    self.job(repo, "push", dir, &["push", "-u", "--progress", &remote, &format!("refs/heads/{branch}:refs/heads/{branch}")])
+                    self.job(repo, "push", dir, &["push", "-u", "--progress", "--", &remote, &format!("refs/heads/{branch}:refs/heads/{branch}")])
                 };
                 done(o, &tr!("core-git-pushed-2", branch = branch))
             }
@@ -1801,25 +1830,22 @@ impl Engine {
                 if !resolved.ok {
                     return ActionResult { ok: false, message: tr!("core-git-local-branch-no-longer-exists", branch = branch) };
                 }
-                let remotes = git::run(dir, &["remote"]).stdout;
-                let configured = git::run(dir, &["config", "--get", &format!("branch.{branch}.remote")]).stdout.trim().to_string();
-                let remote = if !configured.is_empty() {
-                    configured
-                } else if remotes.lines().any(|r| r == "origin") {
-                    "origin".into()
+                let merge = config_value(dir, &format!("branch.{branch}.merge"));
+                let remote = if merge.is_empty() {
+                    first_push_remote(dir, &branch)
                 } else {
-                    remotes.lines().next().unwrap_or("").to_string()
+                    let configured = config_value(dir, &format!("branch.{branch}.remote"));
+                    git::run(dir,&["remote"]).stdout.lines().any(|r| r == configured).then_some(configured)
                 };
-                if remote.is_empty() || !remotes.lines().any(|r| r == remote) {
+                let Some(remote) = remote else {
                     return ActionResult { ok: false, message: tr!("core-git-choose-a-server-remote-for-this").into() };
-                }
-                let merge = git::run(dir, &["config", "--get", &format!("branch.{branch}.merge")]).stdout.trim().to_string();
+                };
                 let destination = if merge.is_empty() { source.clone() } else { merge };
                 if !destination.starts_with("refs/heads/") {
                     return ActionResult { ok: false, message: tr!("core-git-the-branch-upstream-must-point-to").into() };
                 }
                 let refspec = format!("{source}:{destination}");
-                done(self.job(repo, "push", dir, &["push", "--set-upstream", "--progress", &remote, &refspec]), &tr!("core-git-pushed-2", branch = branch))
+                done(self.job(repo, "push", dir, &["push", "--set-upstream", "--progress", "--", &remote, &refspec]), &tr!("core-git-pushed-2", branch = branch))
             }
             Action::PullBranch { branch } => {
                 if let Err(error) = validate_ref_name(dir, "branch", &branch) {
