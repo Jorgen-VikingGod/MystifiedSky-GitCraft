@@ -298,7 +298,15 @@ pub fn conflict_info(dir: &Path, file: &str) -> ConflictInfo {
     let working_token=crate::files::content_token(working.as_deref());
     let marker_size = marker_size_for(conflict_marker_size(dir, file), working.as_deref().map(String::from_utf8_lossy).as_deref().unwrap_or(""));
     let mut decoding_loss=false;
-    let mut decoded=[working,crate::files::contents(dir,":1",file),crate::files::contents(dir,":2",file),crate::files::contents(dir,":3",file)].into_iter().map(|bytes|bytes.map(|bytes| {
+    // Read immutable objects from the same stage snapshot verified on save.
+    let side = |number: &str| stages.split_terminator('\0').find_map(|record| {
+        let (header, path) = record.split_once('\t')?;
+        let mut fields = header.split_whitespace();
+        let oid = fields.nth(1)?;
+        if path != file || fields.next()? != number { return None; }
+        crate::files::run_bytes(dir, &["cat-file","blob",oid])
+    });
+    let mut decoded=[working,side("1"),side("2"),side("3")].into_iter().map(|bytes|bytes.map(|bytes| {
         let (text,loss)=crate::prefs::decode_preview(&bytes,encoding);decoding_loss|=loss;text
     })).collect::<Vec<_>>().into_iter();
     let working = decoded.next().unwrap();

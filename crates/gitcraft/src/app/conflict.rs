@@ -181,25 +181,53 @@ pub fn parse_conflicts(text: &str, marker: usize) -> Vec<Segment> {
 }
 
 /// Untouched chunks keep their markers; picked lines replace touched ones.
-pub fn conflict_output(segments: &[Segment], picks: &HashMap<usize, Pick>, working: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
+fn conflict_output(segments: &[Segment], picks: &HashMap<usize, Pick>, working: &str, sides: [Option<&str>;2]) -> String {
+    // Keep the original terminators, including on common lines. The parsed
+    // display strings omit CR, and Git adds a separator before an EOF marker.
+    let lines: Vec<_> = working.split_inclusive('\n').collect();
+    let mut start = 0;
+    let mut out = String::new();
     for (i, seg) in segments.iter().enumerate() {
-        match seg {
-            Segment::Common(lines) => out.extend(lines.iter().cloned()),
-            Segment::Conflict { ours, theirs, raw, .. } => match picks.get(&i) {
-                Some(p) if p.touched => {
-                    out.extend(ours.iter().zip(&p.a).filter(|(_, on)| **on).map(|(l, _)| l.clone()));
-                    out.extend(theirs.iter().zip(&p.b).filter(|(_, on)| **on).map(|(l, _)| l.clone()));
+        let len = match seg {
+            Segment::Common(lines) => lines.len(),
+            Segment::Conflict { raw, .. } => raw.len(),
+        };
+        let end = start + len;
+        if let Segment::Conflict { ours, theirs, .. } = seg
+            && let Some(p) = picks.get(&i).filter(|p| p.touched)
+        {
+            let mut final_side = None;
+            for (offset, count, selected, side) in [
+                (start + 1, ours.len(), &p.a, 0),
+                (end - 1 - theirs.len(), theirs.len(), &p.b, 1),
+            ] {
+                for (index, &on) in selected.iter().take(count).enumerate() {
+                    if on {
+                        out.push_str(lines[offset+index]);
+                        final_side = (index+1 == count).then_some(side);
+                    }
                 }
-                _ => out.extend(raw.iter().cloned()),
-            },
+            }
+            // Create Conflict Chunks can remove a common tail. Only trust the
+            // stage's EOF if projecting this version still reproduces that side.
+            if end == lines.len() && out.ends_with('\n')
+                && let Some(side) = final_side
+                && let Some(text) = sides[side]
+                && !text.ends_with('\n')
+                && text.lines().eq(segments.iter().flat_map(|segment| match segment {
+                    Segment::Common(lines) => lines,
+                    Segment::Conflict { ours, theirs, .. } => if side == 0 { ours } else { theirs },
+                }).map(String::as_str))
+            {
+                out.pop();
+                if out.ends_with('\r') { out.pop(); }
+            }
+        } else {
+            for line in &lines[start..end] { out.push_str(line); }
         }
+        start = end;
     }
-    let mut text = out.join("\n");
-    if !out.is_empty() && working.ends_with('\n') {
-        text.push('\n');
-    }
-    text
+    out
 }
 
 /// Even an incomplete marker block must not be staged as resolved. `marker` is the file's
@@ -323,10 +351,10 @@ impl App {
         }
         let working = info.working.clone().unwrap_or_default();
         let segments = parse_conflicts(&working, info.marker_size);
-        let output = cu.output_text().map(str::to_owned).unwrap_or_else(|| conflict_output(&segments, &cu.picks, &working));
-        let crlf = working.contains("\r\n");
-        let normalized = output.replace("\r\n", "\n");
-        let text = if crlf { normalized.replace('\n', "\r\n") } else { normalized };
+        let output = cu.output_text().map(str::to_owned).unwrap_or_else(|| conflict_output(&segments, &cu.picks, &working, [info.ours.as_deref(), info.theirs.as_deref()]));
+        let text = if working.contains("\r\n") && working.split_inclusive('\n').all(|l| !l.ends_with('\n') || l.ends_with("\r\n")) {
+            output.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else { output.clone() };
         let file = cu.file.clone();
         if !has_conflict_markers(&output, info.marker_size) {
             // The picks and the editor stay until the file is saved and marked resolved
@@ -739,7 +767,7 @@ impl App {
         }
         // Output.
         // Assembling unused picks and cloning the whole draft on every keystroke is unnecessary.
-        let mut built = if cu.manual.is_none() { conflict_output(&segments, &cu.picks, &working) } else { String::new() };
+        let mut built = if cu.manual.is_none() { conflict_output(&segments, &cu.picks, &working, [info.ours.as_deref(), info.theirs.as_deref()]) } else { String::new() };
         let output = cu.output_text().unwrap_or(&built);
         let unresolved = if cu.manual.is_none() { chunks.iter().filter(|i| !cu.picks.get(i).is_some_and(|p| p.touched)).count() } else { parse_conflicts(output, marker).iter().filter(|s| matches!(s, Segment::Conflict { .. })).count() };
         let all_done = !has_conflict_markers(output, marker);
@@ -771,7 +799,7 @@ impl App {
                         cu.history = Default::default();
                         cu.picks.clear();
                         cu.end_manual();
-                        built = conflict_output(&segments, &cu.picks, &working);
+                        built = conflict_output(&segments, &cu.picks, &working, [info.ours.as_deref(), info.theirs.as_deref()]);
                         cu.base = None;
                         cu.current = 0;
                         cu.revision += 1;
@@ -945,14 +973,28 @@ mod tests {
     const TEXT: &str = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> branch\nz\n";
 
     #[test]
+    fn conflict_preserves_mixed_and_missing_line_endings() {
+        let text = "a\r\nb\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> branch\n";
+        let segments = parse_conflicts(text,7);
+        let sides = [Some("a\r\nb\nmine"),Some("a\r\nb\ntheirs\n")];
+        let truncated = HashMap::from([(1, Pick { a: vec![true], b: vec![false], touched: true })]);
+        let original = [Some("a\r\nb\nmine\nremoved tail"), None];
+        assert_eq!(conflict_output(&segments,&truncated,text,original),"a\r\nb\nmine\n");
+        for (ours, expected) in [(true,"a\r\nb\nmine"),(false,"a\r\nb\ntheirs\n")] {
+            let picks = HashMap::from([(1, Pick { a: vec![ours], b: vec![!ours], touched: true })]);
+            assert_eq!(conflict_output(&segments,&picks,text,sides),expected);
+        }
+    }
+
+    #[test]
     fn conflicts_parse_and_rebuild() {
         let segs = parse_conflicts(TEXT, 7);
         assert_eq!(segs.len(), 3);
         assert!(matches!(&segs[1], Segment::Conflict { ours, theirs, .. } if ours == &["mine"] && theirs == &["theirs"]));
-        assert_eq!(conflict_output(&segs, &HashMap::new(), TEXT), TEXT);
+        assert_eq!(conflict_output(&segs, &HashMap::new(), TEXT, [None; 2]), TEXT);
         let mut picks = HashMap::new();
         picks.insert(1, Pick { a: vec![true], b: vec![true], touched: true });
-        let out = conflict_output(&segs, &picks, TEXT);
+        let out = conflict_output(&segs, &picks, TEXT, [None; 2]);
         assert_eq!(out, "a\nmine\ntheirs\nz\n");
         assert!(!has_conflict_markers(&out, 7));
         assert!(has_conflict_markers(TEXT, 7));

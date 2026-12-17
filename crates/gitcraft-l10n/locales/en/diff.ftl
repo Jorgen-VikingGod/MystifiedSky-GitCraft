@@ -381,3 +381,14 @@ diff-structure-blocks =
     Previous (-) and new (+) line ranges for changed declarations. This summary recognizes named blocks with an opening brace on the declaration line. It compares their text, including formatting.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Only the line endings changed, from { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] mixed CRLF and LF
+    } to { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] mixed CRLF and LF
+    }.

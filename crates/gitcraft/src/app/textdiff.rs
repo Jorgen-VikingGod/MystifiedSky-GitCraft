@@ -370,7 +370,7 @@ pub enum LineBreaks {
 }
 
 impl LineBreaks {
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         let breaks = text.bytes().filter(|&byte| byte == b'\n').count();
         match text.matches("\r\n").count() {
             0 => Self::Lf,

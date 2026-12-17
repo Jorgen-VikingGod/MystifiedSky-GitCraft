@@ -68,6 +68,7 @@ pub struct DiffCache {
     /// The options `lines` were made with, and those of a read of them in flight.
     pub lines_options: DiffOptions,
     pub lines_reading: Option<DiffOptions>,
+    hunk_endings: Option<[textdiff::LineBreaks; 2]>,
     pub comparison: Option<(Matching, Comparison)>,
     pub hl: Option<(bool, Vec<Runs>, Vec<Runs>)>,
     pub(super) unicode: Option<ComparisonUnicode>,
@@ -560,6 +561,10 @@ impl App {
             versions.new_image.as_deref().and_then(|url| ImageSide::read(&key, "new", url)),
         ]);
         entry.images = images;
+        entry.hunk_endings = versions.old.as_deref().zip(versions.new.as_deref()).and_then(|(old,new)| {
+            (!versions.normalize_worktree_crlf && old != new && old.ends_with('\n') == new.ends_with('\n')
+                && old.lines().eq(new.lines())).then(|| [textdiff::LineBreaks::of(old), textdiff::LineBreaks::of(new)])
+        });
         entry.versions = Some(Loaded::Ready(versions));
         entry.lines = lines.map(Loaded::Ready);
         entry.lines_options = options;
@@ -1280,6 +1285,11 @@ impl App {
             if lines.is_some_and(|lines| lines.iter().all(|line| line.kind == DiffLineKind::Meta)) {
                 return;
             }
+        }
+        if !r.diff_ui.file_view && mode == "hunk" && options.exact()
+            && let Some([old, new]) = cache.and_then(|entry| entry.hunk_endings)
+        {
+            note(ui, &tr!("diff-hunk-only-line-endings", old = old.key(), new = new.key()), false);
         }
         if let Some(images) = cache.and_then(|c| c.images.as_ref()) {
             if v.lfs.is_none() {
