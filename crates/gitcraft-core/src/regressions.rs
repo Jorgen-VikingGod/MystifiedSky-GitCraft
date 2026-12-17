@@ -3174,6 +3174,49 @@ fn audit_checkout_discard_keeps_edits_if_a_worktree_owns_the_target() {
 }
 
 #[test]
+fn selected_discard_restores_only_the_selected_path() {
+    let repo = fixture("discard-selection");
+    let d = repo.path();
+    let engine = Engine::default();
+    std::fs::write(d.join("other"),"base").unwrap();
+    git::run(d,&["add","other"]);
+    git::run(d,&["commit","-qm","other"]);
+    std::fs::write(d.join("other"),"unrelated").unwrap();
+    git::run(d,&["add","other"]);
+    std::fs::write(d.join("file.txt"),"selected").unwrap();
+    let path = d.to_string_lossy();
+    let result = engine.perform(&path,Action::Discard {paths:vec!["file.txt".into()]});
+    assert!(result.ok,"{}",result.message);
+    git::run(d,&["reset","-q","HEAD","--","other"]);
+    let result = engine.perform(&path,Action::Undo);
+    assert!(result.ok,"{}",result.message);
+    assert_eq!(std::fs::read_to_string(d.join("file.txt")).unwrap(),"selected");
+    assert_eq!(std::fs::read_to_string(d.join("other")).unwrap(),"unrelated");
+    assert!(git::run(d,&["diff","--cached","--quiet"]).ok);
+}
+
+#[test]
+fn untracked_collision_blocks_every_stash_restore_before_changes() {
+    let repo = fixture("stash-collision");
+    let d = repo.path();
+    std::fs::write(d.join("file.txt"),"pending").unwrap();
+    std::fs::write(d.join("u.txt"),"stashed").unwrap();
+    assert!(git::run(d,&["stash","push","-u"]).ok);
+    std::fs::write(d.join("u.txt"),"local").unwrap();
+    let engine = Engine::default();
+    for action in [Action::StashApply {index:0, expected:None, without_index:false},
+        Action::StashPop {index:0, expected:None, without_index:false},
+        Action::StashBranch {index:0, expected:None, name:"recovery".into()}] {
+        let result = engine.perform(&d.to_string_lossy(),action);
+        assert!(!result.ok && result.message.contains("u.txt"),"{}",result.message);
+        assert_eq!(git::run(d,&["branch","--show-current"]).stdout.trim(),"main");
+        assert_eq!(std::fs::read_to_string(d.join("file.txt")).unwrap(),"base\n");
+        assert_eq!(std::fs::read_to_string(d.join("u.txt")).unwrap(),"local");
+        assert!(git::run(d,&["rev-parse","--verify","refs/stash"]).ok);
+    }
+}
+
+#[test]
 fn audit_empty_selected_discard_cannot_become_discard_all() {
     let folder = fixture("gitcraft-audit-empty-");
     let dir = folder.path();

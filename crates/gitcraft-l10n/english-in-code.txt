@@ -100,6 +100,8 @@ gitcraft-core/src/diagnostics.rs: GitCraft {version}\nPlatform: {} ({})\nGit: {v
 
 # A stash message written into the repository.
 gitcraft-core/src/discard_backups.rs: Auto stash before restore files
+gitcraft-core/src/discard_backups.rs: Auto stash before discard
+gitcraft-core/src/discard_backups.rs: Index before selected discard
 
 # Product names and the sample file written for the editor test.
 gitcraft-core/src/external.rs: GitCraft editor sample.txt

@@ -60,6 +60,35 @@ pub fn save_before_file_restore(dir: &Path, stash: &str, source: &str, paths: &[
     save(dir, commit.stdout.trim())
 }
 
+/// A path-limited stash can still contain the entire index in both
+/// parents. Rebuild the two tracked trees against its base so applying
+/// this backup never restores another path's staging state.
+pub(crate) fn selected_snapshot(dir: &Path, stash: &str, paths: &[String]) -> Result<String,String> {
+    let checked = |out: git::GitOut| if out.ok { Ok(out.stdout.trim().to_owned()) } else { Err(out.message()) };
+    let parents = checked(git::run(dir,&["show","-s","--format=%P",stash]))?;
+    let mut parents = parents.split_whitespace();
+    let base = parents.next().ok_or(tr!("core-system-this-discard-backup-is-no-longer"))?;
+    let staged = parents.next().ok_or(tr!("core-system-this-discard-backup-is-no-longer"))?;
+    let untracked = parents.next();
+    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let index = temp.path().join("index");
+    let env = [("GIT_INDEX_FILE",index.to_str().ok_or(tr!("core-system-the-temporary-index-path-is-not"))?)];
+    let tree = |source: &str| -> Result<String, String> {
+        checked(git::run_env(dir,&["read-tree",base],&env))?;
+        let mut args = vec!["--literal-pathspecs","reset","-q",source,"--"];
+        args.extend(paths.iter().map(String::as_str));
+        checked(git::run_env(dir,&args,&env))?;
+        checked(git::run_env(dir,&["write-tree"],&env))
+    };
+    let index_tree = tree(staged)?;
+    let work_tree = tree(stash)?;
+    let saved = checked(git::run(dir,&["commit-tree","--no-gpg-sign",&index_tree,"-p",base,"-m","Index before selected discard"]))?;
+    let mut args = vec!["commit-tree","--no-gpg-sign",&work_tree,"-p",base,"-p",&saved];
+    if let Some(oid) = untracked { args.extend(["-p",oid]); }
+    args.extend(["-m","Auto stash before discard"]);
+    checked(git::run(dir,&args))
+}
+
 pub fn restore(dir: &Path, reference: &str) -> git::GitOut {
     let Some((_, oid)) = identity(reference) else {
         return git::GitOut::failed(tr!("core-system-choose-a-gitcraft-discard-backup"));

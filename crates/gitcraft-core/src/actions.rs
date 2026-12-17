@@ -1932,7 +1932,7 @@ impl Engine {
                 }
                 let name = name.trim().replace(' ', "-");
                 let stash = format!("stash@{{{index}}}");
-                if let Err(error) = self.check_rename_stash_index(dir, &self.rev(dir, &stash)) {
+                if let Err(error) = self.check_restore_paths(dir, &self.rev(dir, &stash)) {
                     return done(error, "");
                 }
                 let out = self.git(dir, &["stash", "branch", &name, &stash]);
@@ -2994,7 +2994,27 @@ impl Engine {
         });
     }
 
-    fn check_rename_stash_index(&self, dir: &Path, selected: &str) -> Result<(), git::GitOut> {
+    fn check_restore_paths(&self, dir: &Path, selected: &str) -> Result<(), git::GitOut> {
+        // Git may merge the tracked portion even if restoring the third
+        // parent fails. Inspect every untracked destination before mutation.
+        let parents = git::run(dir,&["show","-s","--format=%P",selected]);
+        if !parents.ok { return Err(parents); }
+        if let Some(untracked) = parents.stdout.split_whitespace().nth(2) {
+            let files = git::run_utf8(dir,&["ls-tree","-rz","--name-only",untracked])
+                .map_err(|error| git::GitOut::failed(&error))?;
+            for file in files.split_terminator('\0') {
+                let target = crate::files::repo_file(dir,file).map_err(|error| git::GitOut::failed(&error))?;
+                let mut current = dir.to_path_buf();
+                for component in Path::new(file).components() {
+                    current.push(component);
+                    match current.symlink_metadata() {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                        Ok(meta) if current != target && meta.is_dir() && !meta.is_symlink() => {}
+                        _ => return Err(git::GitOut::failed(&tr!("core-git-stash-path-collision", file = file))),
+                    }
+                }
+            }
+        }
         if !selected.is_empty()
             && git::run(dir, &["show", "-s", "--format=%s", selected]).stdout.trim_end() == crate::files::RENAME_STASH_SUBJECT
         {
@@ -3013,7 +3033,7 @@ impl Engine {
         }
         let stash = format!("stash@{{{index}}}");
         let selected = self.rev(dir, &stash);
-        if let Err(error) = self.check_rename_stash_index(dir, &selected) {
+        if let Err(error) = self.check_restore_paths(dir, &selected) {
             return ActionResult { ok: false, message: error.message() };
         }
         let sha = if without_index { String::new() } else { selected };
@@ -3072,6 +3092,9 @@ impl Engine {
     }
 
     fn stash_for_discard(&self, dir: &Path, paths: Option<&[&str]>, subject: &str) -> Result<String, git::GitOut> {
+        if !git::run(dir, &["rev-parse","--verify","--quiet","HEAD"]).ok {
+            return Err(git::GitOut::failed(tr!("core-git-discard-needs-history")));
+        }
         // Git treats a bare trailing "--" like an unrestricted stash.
         if paths.is_some_and(|p| p.is_empty() || p.iter().any(|name| name.is_empty())) {
             return Err(git::GitOut::failed(gitcraft_l10n::text(DISCARD_NOTHING)));
@@ -3137,8 +3160,16 @@ impl Engine {
     }
 
     fn keep_discard(&self, repo: &str, dir: &Path, sha: String, paths: Option<Vec<String>>, source: (String, String)) -> ActionResult {
+        let original = sha;
+        let sha = match paths.as_deref() {
+            Some(paths) => match crate::discard_backups::selected_snapshot(dir, &original, paths) {
+                Ok(scoped) => scoped,
+                Err(error) => return ActionResult { ok:false, message: tr!("core-git-git-saved-a-backup-in-stashes", message = error) },
+            },
+            None => original.clone(),
+        };
         let backup = crate::discard_backups::save(dir, &sha);
-        if backup.ok { self.drop_current_backup(dir, &sha); }
+        if backup.ok { self.drop_current_backup(dir, &original); }
         self.push_undo(repo, UndoRec::Discard { stash: sha, paths, redo_state: None, source: Some(source) });
         let message = if backup.ok { tr!("core-git-discarded-changes-a-backup-is-available") } else { tr!("core-git-discarded-changes-the-backup-was-kept") };
         ActionResult { ok: true, message: message.into() }
@@ -3293,7 +3324,14 @@ impl Engine {
                     Ok(sha) => sha,
                     Err(error) => return error,
                 };
-                if crate::discard_backups::save(dir, &sha).ok && self.rev(dir, "stash@{0}") == sha {
+                let backup = match paths.as_deref() {
+                    Some(paths) => match crate::discard_backups::selected_snapshot(dir, &sha, paths) {
+                        Ok(scoped) => scoped,
+                        Err(error) => return git::GitOut::failed(&tr!("core-git-git-saved-a-backup-in-stashes", message = error)),
+                    },
+                    None => sha.clone(),
+                };
+                if crate::discard_backups::save(dir, &backup).ok && self.rev(dir, "stash@{0}") == sha {
                     let _ = self.git(dir, &["stash", "drop", "-q"]);
                 }
                 git::GitOut { ok: true, stdout: String::new(), stderr: String::new() }
