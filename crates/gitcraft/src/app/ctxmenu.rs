@@ -800,7 +800,7 @@ impl App {
             ign.push(item(tr!("commands-ignore-all-files-in", folder = dir), ignore(literal_ignore_path(&dir), vec![dir.clone()])));
         }
         if let Some(ext) = &ext {
-            ign.push(item(tr!("commands-ignore-all-files-with-extension", extension = ext), ignore(format!("*{ext}"), vec![f.clone()])));
+            ign.push(item(tr!("commands-ignore-all-files-with-extension", extension = ext), ignore(extension_ignore_pattern(ext), vec![f.clone()])));
         }
         items.push(sub(if tracked { tr!("commands-ignore-and-stop-tracking") } else { tr!("commands-ignore") }, ign));
         if let Some(ext) = &ext {
@@ -944,8 +944,16 @@ fn folder_ignore(folder: &str) -> Action {
 
 /// A .gitignore pattern that matches exactly this path (special characters escaped).
 pub fn literal_ignore_path(path: &str) -> String {
-    let mut out = String::from("/");
-    for ch in path.chars() {
+    ignore_pattern("/", path)
+}
+
+fn extension_ignore_pattern(extension: &str) -> String {
+    ignore_pattern("*", extension)
+}
+
+fn ignore_pattern(prefix: &str, literal: &str) -> String {
+    let mut out = String::from(prefix);
+    for ch in literal.chars() {
         if matches!(ch, '\\' | '*' | '?' | '[' | ']' | '#' | '!' | ' ') {
             out.push('\\');
         }
@@ -962,6 +970,21 @@ mod tests {
     fn ignore_patterns_are_literal() {
         assert_eq!(literal_ignore_path("src/a*.rs"), "/src/a\\*.rs");
         assert_eq!(literal_ignore_path("#my notes"), "/\\#my\\ notes");
+    }
+
+    #[test]
+    fn extension_ignore_preserves_exceptions_and_literal_spaces() {
+        assert_eq!(extension_ignore_pattern(".a[1]?*"), "*.a\\[1\\]\\?\\*");
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let git = |args: &[&str]| gitcraft_core::git::run(dir, args);
+        assert!(git(&["init", "-q"]).ok);
+        std::fs::write(dir.join(".gitignore"), "*.txt\n!keep.txt\n").unwrap();
+        let pattern = extension_ignore_pattern(".txt ");
+        assert_eq!(pattern, "*.txt\\ ");
+        gitcraft_core::manage::ignore(dir, &pattern).unwrap();
+        assert!(git(&["check-ignore", "--no-index", "--", "other.txt "]).ok);
+        assert!(!git(&["check-ignore", "--no-index", "--", "keep.txt"]).ok);
     }
 
     #[test]
