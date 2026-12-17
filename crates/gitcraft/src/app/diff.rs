@@ -2412,7 +2412,7 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
         unicode_highlight::caption(ui);
     }
     let body = ui.available_rect_before_wrap();
-    let (body, overview) = if split { split_view::reserve_ruler(body) } else { (body, Rect::NOTHING) };
+    let (body, overview) = split_view::reserve_ruler(body);
     let full = body.width();
     let ratio = if split { split_ratio(ui, id, body) } else { 0.5 };
     let columns = |width: f32| ((width - gutter - 14.0).max(cw * 10.0) / cw).floor() as usize;
@@ -2495,7 +2495,7 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
     let scroll_key = id.with("comparison_scroll");
     let cur = ui.data_mut(|data| data.get_temp::<split_view::Scroll>(scroll_key)).unwrap_or_default().top;
     let overview_key = id.with("overview_jump");
-    let overview_jump = ui.data_mut(|data| data.remove_temp::<f32>(overview_key)).filter(|_| split);
+    let overview_jump = ui.data_mut(|data| data.remove_temp::<f32>(overview_key));
     let mut scroll = egui::ScrollArea::both().id_salt("cmp_scroll").auto_shrink([false, false]).content_margin(0);
     let view_h = body.height();
     let scroll_mark = cur + view_h / 3.0;
@@ -2742,13 +2742,16 @@ pub(super) fn compare_view(ui: &mut Ui, id: egui::Id, revision: (u64, Matching),
     }
     let current = split_view::Scroll::from_output(&output);
     ui.data_mut(|data| data.insert_temp(scroll_key, current));
-    if split {
-        let basis = current.total.max(1.0);
-        let viewport = (current.top / basis, (current.top + current.viewport) / basis);
-        if let Some(target) = split_view::ruler(ui, id, overview, &cmp.split_index, viewport, geometry.with(basis.to_bits()), |row| tops[row] / basis) {
-            ui.data_mut(|data| data.insert_temp(overview_key, current.clamp(target * basis)));
-            ui.ctx().request_repaint();
-        }
+    let basis = current.total.max(1.0);
+    let viewport = (current.top / basis, (current.top + current.viewport) / basis);
+    let target = if split {
+        split_view::ruler(ui, id, overview, &cmp.split_index, viewport, geometry.with(basis.to_bits()), |row| tops[row] / basis)
+    } else {
+        split_view::inline_ruler(ui, id, overview, cmp, viewport, geometry.with(basis.to_bits()), |row| tops[row] / basis)
+    };
+    if let Some(target) = target {
+        ui.data_mut(|data| data.insert_temp(overview_key, current.clamp(target * basis)));
+        ui.ctx().request_repaint();
     }
     ui.advance_cursor_after_rect(body);
 }
@@ -2874,11 +2877,11 @@ fn headless_unchanged_lines_fold_in_inline_and_split_until_clicked() {
 
 #[cfg(test)]
 #[test]
-fn headless_split_overview_paints_both_sides_and_navigates_at_high_dpi() {
+fn headless_overview_paints_both_layouts_and_navigates_at_high_dpi() {
     use egui::{Event, Key, Modifiers, PointerButton, RawInput};
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(1.5);
-    let id = egui::Id::unique("split_overview_test");
+    let id = egui::Id::unique("comparison_overview_test");
     let text: String = (0..900).map(|i| format!("Line {i} stays the same.\n")).collect();
     let cmp = textdiff::compare(&format!("Removed\n{text}"), &format!("{text}Added\n"), false);
     let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, hard_tabs: false, syntax: false, numbers: true, guides: false, whitespace: Default::default(), sticky: false, minimap: false };
@@ -2894,34 +2897,65 @@ fn headless_split_overview_paints_both_sides_and_navigates_at_high_dpi() {
         out.textures_delta.clear();
         out.shapes
     };
-    let shapes = run(true, vec![]);
-    let ruler = ctx.read_response(id.with("overview_ruler")).expect("fixed overview ruler");
-    let marks = |shape: &egui::epaint::ClippedShape, color, left| {
-        matches!(&shape.shape, egui::Shape::Rect(marker)
-            if marker.fill == color
-                && ruler.rect.contains(marker.rect.center())
-                && (marker.rect.center().x < ruler.rect.center().x) == left)
-    };
-    assert!(shapes.iter().any(|s| marks(s, BAD, true)));
-    assert!(shapes.iter().any(|s| marks(s, GOOD, false)));
-
-    let pos = pos2(ruler.rect.center().x, ruler.rect.top() + ruler.rect.height() * 0.7);
-    let click = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    run(true, vec![Event::PointerMoved(pos), click(true)]);
-    run(true, vec![click(false)]);
-    run(true, vec![]);
-    let scroll = || ctx.data_mut(|data| data.get_temp::<split_view::Scroll>(id.with("comparison_scroll"))).unwrap();
-    assert!(scroll().top > scroll().total * 0.6);
     let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    run(true, vec![key(Key::End)]);
-    run(true, vec![]);
-    assert!((scroll().top - scroll().clamp(f32::MAX)).abs() < 1.0);
-    run(true, vec![key(Key::Home)]);
-    run(true, vec![]);
-    assert_eq!(scroll().top, 0.0);
-    run(false, vec![]);
-    run(false, vec![]);
-    assert!(ctx.read_response(id.with("overview_ruler")).is_none(), "inline view has no overview rail");
+    for split in [true, false] {
+        let shapes = run(split, vec![]);
+        let ruler = ctx.read_response(id.with("overview_ruler")).expect("fixed overview ruler");
+        let marks = |shape: &egui::epaint::ClippedShape, color, side: Option<bool>| {
+            matches!(&shape.shape, egui::Shape::Rect(marker)
+                if marker.fill == color
+                    && ruler.rect.contains(marker.rect.center())
+                    && side.is_none_or(|left| (marker.rect.center().x < ruler.rect.center().x) == left))
+        };
+        if split {
+            assert!(shapes.iter().any(|s| marks(s, BAD, Some(true))));
+            assert!(shapes.iter().any(|s| marks(s, GOOD, Some(false))));
+        } else {
+            assert!(shapes.iter().any(|s| marks(s, BAD, None)));
+            assert!(shapes.iter().any(|s| marks(s, GOOD, None)));
+        }
+
+        let pos = pos2(ruler.rect.center().x, ruler.rect.top() + ruler.rect.height() * 0.7);
+        let click = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        run(split, vec![Event::PointerMoved(pos), click(true)]);
+        run(split, vec![click(false)]);
+        run(split, vec![]);
+        let scroll = || ctx.data_mut(|data| data.get_temp::<split_view::Scroll>(id.with("comparison_scroll"))).unwrap();
+        assert!(scroll().top > scroll().total * 0.6, "ruler click, split={split}");
+        run(split, vec![key(Key::End)]);
+        run(split, vec![]);
+        assert!((scroll().top - scroll().clamp(f32::MAX)).abs() < 1.0, "ruler End, split={split}");
+        run(split, vec![key(Key::Home)]);
+        run(split, vec![]);
+        assert_eq!(scroll().top, 0.0, "ruler Home, split={split}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn headless_inline_overview_marks_moved_code_in_its_own_colour() {
+    use egui::RawInput;
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("inline_moved_overview_test");
+    let block = "fn helper(value: usize) -> usize {\n    value * 2 + 1\n}\n";
+    let others = "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\n";
+    let old = format!("fn main() {{}}\n{block}{others}");
+    let new = format!("fn main() {{}}\n{others}{block}");
+    let cmp = textdiff::compare(&old, &new, false);
+    assert!(cmp.moved.of_old(1).is_some(), "fixture has a moved block");
+    let prefs = EditorPrefs { font: FontId::monospace(12.0), tab: 4, crlf: false, hard_tabs: false, syntax: false, numbers: true, guides: false, whitespace: Default::default(), sticky: false, minimap: false };
+    let mut out = ctx.run_ui(
+        RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(710.0, 460.0))), ..Default::default() },
+        |ui| compare_view(ui, id, (1, Matching::default()), None, &cmp, &prefs, false, true, &(true, Vec::new(), Vec::new()), ComparisonSource { characters: false, blame: None, texts: [&old, &new], unicode: None, collapse: false }, false, false, &mut None, None, None),
+    );
+    out.textures_delta.clear();
+    let ruler = ctx.read_response(id.with("overview_ruler")).expect("inline overview ruler");
+    let marks = |color| {
+        out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(marker)
+            if marker.fill == color && ruler.rect.contains(marker.rect.center())))
+    };
+    assert!(marks(p().link), "moved lines have their own mark");
+    assert!(!marks(BAD) && !marks(GOOD), "moved lines do not show as plain removals and additions");
 }
 
 #[cfg(test)]

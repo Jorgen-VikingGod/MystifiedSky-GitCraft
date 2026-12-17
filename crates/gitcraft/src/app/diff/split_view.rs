@@ -1,8 +1,9 @@
 //! Shared scroll coordinates and the split comparison overview ruler.
 
 use super::{ACCENT, BAD, GOOD, p};
-use crate::app::textdiff::SplitIndex;
+use crate::app::textdiff::{Comparison, RowKind, SplitIndex};
 use egui::{Id, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2};
+use std::ops::Range;
 use std::sync::Arc;
 
 const RULER_WIDTH: f32 = 22.0;
@@ -213,16 +214,76 @@ impl Sync {
     }
 }
 
-/// The left and right lanes mark removals and additions. Coordinates are fractions of the
-/// shared comparison timeline, so the ruler remains fixed while either text pane scrolls.
-pub(super) fn ruler(
+/// Which part of the overview rail a mark fills.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Left,
+    Right,
+    Full,
+}
+
+impl Lane {
+    fn slot(self) -> usize {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+            Self::Full => 2,
+        }
+    }
+}
+
+/// What kind of change a mark shows; colors are resolved when painting so a theme switch
+/// recolors cached marks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkKind {
+    Removed,
+    Added,
+    Moved,
+}
+
+#[derive(Clone, Copy)]
+struct PixelMark {
+    start: f32,
+    end: f32,
+    lane: Lane,
+    kind: MarkKind,
+}
+
+fn pixel_marks(
+    raw: Vec<(Range<usize>, Lane, MarkKind)>,
+    height: f32,
+    fraction_at: &impl Fn(usize) -> f32,
+) -> Vec<PixelMark> {
+    let mut marks: Vec<PixelMark> = Vec::new();
+    let mut last: [Option<usize>; 3] = [None; 3];
+    for (rows, lane, kind) in raw {
+        let at = |row| fraction_at(row).clamp(0.0, 1.0) * height;
+        let start = at(rows.start).min(height - 2.0);
+        let end = at(rows.end).max(start + 2.0).min(height);
+        let slot = lane.slot();
+        if let Some(index) = last[slot] {
+            let existing = &mut marks[index];
+            if existing.kind == kind && start <= existing.end {
+                existing.end = existing.end.max(end);
+                continue;
+            }
+        }
+        last[slot] = Some(marks.len());
+        marks.push(PixelMark { start, end, lane, kind });
+    }
+    marks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_ruler(
     ui: &Ui,
     id: Id,
     rect: Rect,
-    index: &SplitIndex,
     viewport: (f32, f32),
     geometry: Id,
-    fraction_at: impl Fn(usize) -> f32,
+    marks_id: Id,
+    fraction_at: &impl Fn(usize) -> f32,
+    build: impl FnOnce() -> Vec<(Range<usize>, Lane, MarkKind)>,
 ) -> Option<f32> {
     if rect.width() < 4.0 || rect.height() < 4.0 {
         return None;
@@ -233,46 +294,35 @@ pub(super) fn ruler(
     painter.vline(rect.left(), rect.y_range(), Stroke::new(1.0, colors.line));
     let middle = rect.center().x;
     let y = |fraction: f32| rect.top() + fraction.clamp(0.0, 1.0) * rect.height();
-    type Marks = Arc<[Vec<(f32, f32)>; 2]>;
-    let marks_id = id.with("overview_marks");
-    let geometry = geometry.with(rect.height().to_bits());
-    let previous = ui.data_mut(|data| data.get_temp::<(Id, Marks)>(marks_id));
-    let marks = previous
-        .filter(|(key, _)| *key == geometry)
+    let key = geometry.with(rect.height().to_bits());
+    let cached = ui.data_mut(|data| data.get_temp::<(Id, Arc<Vec<PixelMark>>)>(marks_id));
+    let marks = cached
+        .filter(|(cached, _)| *cached == key)
         .map(|(_, marks)| marks)
         .unwrap_or_else(|| {
-            let marks = Arc::new(index.marks.each_ref().map(|ranges| {
-                let mut marks: Vec<(f32, f32)> = Vec::new();
-                for rows in ranges {
-                    let at = |row| fraction_at(row).clamp(0.0, 1.0) * rect.height();
-                    let start = at(rows.start).min(rect.height() - 2.0);
-                    let end = at(rows.end).max(start + 2.0).min(rect.height());
-                    if let Some(last) = marks.last_mut().filter(|last| start <= last.1) {
-                        last.1 = last.1.max(end);
-                    } else {
-                        marks.push((start, end));
-                    }
-                }
-                marks
-            }));
-            ui.data_mut(|data| data.insert_temp(marks_id, (geometry, marks.clone())));
+            let marks = Arc::new(pixel_marks(build(), rect.height(), fraction_at));
+            ui.data_mut(|data| data.insert_temp(marks_id, (key, marks.clone())));
             marks
         });
-    for (side, (ink, left, right)) in [
-        (BAD, rect.left() + 1.0, middle),
-        (GOOD, middle, rect.right() - 1.0),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for &(start, end) in &marks[side] {
-            let top = rect.top();
-            painter.rect_filled(
-                Rect::from_min_max(pos2(left, top + start), pos2(right, top + end)),
-                0,
-                ink,
-            );
-        }
+    for mark in marks.iter() {
+        let (left, right) = match mark.lane {
+            Lane::Left => (rect.left() + 1.0, middle),
+            Lane::Right => (middle, rect.right() - 1.0),
+            Lane::Full => {
+                let inset = (rect.width() * 0.27).min(6.0);
+                (rect.left() + inset, rect.right() - inset)
+            }
+        };
+        let ink = match mark.kind {
+            MarkKind::Removed => BAD,
+            MarkKind::Added => GOOD,
+            MarkKind::Moved => colors.link,
+        };
+        painter.rect_filled(
+            Rect::from_min_max(pos2(left, rect.top() + mark.start), pos2(right, rect.top() + mark.end)),
+            0,
+            ink,
+        );
     }
     let response = ui.interact(rect, id.with("overview_ruler"), Sense::click_and_drag());
     if response.clicked() || response.drag_started() {
@@ -352,6 +402,79 @@ pub(super) fn ruler(
         });
     }
     None
+}
+
+/// The left and right lanes mark removals and additions. Coordinates are fractions of the
+/// shared comparison timeline, so the ruler remains fixed while either text pane scrolls.
+pub(super) fn ruler(
+    ui: &Ui,
+    id: Id,
+    rect: Rect,
+    index: &SplitIndex,
+    viewport: (f32, f32),
+    geometry: Id,
+    fraction_at: impl Fn(usize) -> f32,
+) -> Option<f32> {
+    paint_ruler(ui, id, rect, viewport, geometry, id.with("overview_marks"), &fraction_at, || {
+        index
+            .marks
+            .iter()
+            .enumerate()
+            .flat_map(|(side, ranges)| {
+                let (lane, kind) = if side == 0 {
+                    (Lane::Left, MarkKind::Removed)
+                } else {
+                    (Lane::Right, MarkKind::Added)
+                };
+                ranges.iter().map(move |rows| (rows.clone(), lane, kind))
+            })
+            .collect()
+    })
+}
+
+/// One full-width lane marks inline rows: additions in green, removals in red and moved lines
+/// in the link colour. Coordinates are fractions of the whole comparison.
+pub(super) fn inline_ruler(
+    ui: &Ui,
+    id: Id,
+    rect: Rect,
+    comparison: &Comparison,
+    viewport: (f32, f32),
+    geometry: Id,
+    fraction_at: impl Fn(usize) -> f32,
+) -> Option<f32> {
+    paint_ruler(ui, id, rect, viewport, geometry, id.with("inline_overview_marks"), &fraction_at, || {
+        let mut marks: Vec<(Range<usize>, Lane, MarkKind)> = Vec::new();
+        for (row, line) in comparison.rows.iter().enumerate() {
+            let kind = match line.kind {
+                RowKind::Same => continue,
+                RowKind::Removed => {
+                    if line.old.is_some_and(|i| comparison.moved.of_old(i).is_some()) {
+                        MarkKind::Moved
+                    } else {
+                        MarkKind::Removed
+                    }
+                }
+                RowKind::Added => {
+                    if line.new.is_some_and(|i| comparison.moved.of_new(i).is_some()) {
+                        MarkKind::Moved
+                    } else {
+                        MarkKind::Added
+                    }
+                }
+            };
+            if let Some((rows, lane, last)) = marks.last_mut()
+                && *lane == Lane::Full
+                && *last == kind
+                && rows.end == row
+            {
+                rows.end = row + 1;
+            } else {
+                marks.push((row..row + 1, Lane::Full, kind));
+            }
+        }
+        marks
+    })
 }
 
 #[cfg(test)]
