@@ -55,18 +55,18 @@ pub struct Stash {
 }
 
 impl Stash {
-    fn origin_and_message(&self) -> (Option<&str>, &str) {
+    pub(crate) fn origin_and_message(raw: &str) -> (Option<&str>, &str) {
         for prefix in ["On ", "WIP on "] {
-            let Some((branch, message)) = self.message.strip_prefix(prefix).and_then(|rest| rest.split_once(": ")) else { continue };
+            let Some((branch, message)) = raw.strip_prefix(prefix).and_then(|rest| rest.split_once(": ")) else { continue };
             if !branch.is_empty() && (branch == "(no branch)" || !branch.chars().any(char::is_whitespace)) {
                 return (Some(branch), message);
             }
         }
-        (None, &self.message)
+        (None, raw)
     }
 
-    pub fn display_message(&self) -> &str { self.origin_and_message().1 }
-    pub fn source_branch(&self) -> Option<&str> { self.origin_and_message().0 }
+    pub fn display_message(&self) -> &str { Self::origin_and_message(&self.message).1 }
+    pub fn source_branch(&self) -> Option<&str> { Self::origin_and_message(&self.message).0 }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -732,8 +732,36 @@ impl HistoryFilter {
             return Err(tr!("core-system-history-filters-must-be-at-most").into());
         }
         if let Some(author) = self.author.as_deref().filter(|value| !value.is_empty()) {
-            options.extend(["--use-mailmap".into(), "--fixed-strings".into(), "--regexp-ignore-case".into()]);
-            options.extend(author.lines().map(str::trim).filter(|author| !author.is_empty()).map(|author| format!("--author={author}")));
+            options.push("--use-mailmap".into());
+            // Git also applies --regexp-ignore-case to -S and -G. Limit
+            // folding to literal author characters in a combined search.
+            let combined = self.text.as_deref().is_some_and(|text| !text.is_empty());
+            if combined { options.push("--extended-regexp".into()); }
+            else { options.extend(["--fixed-strings".into(), "--regexp-ignore-case".into()]); }
+            for name in author.lines().map(str::trim).filter(|name| !name.is_empty()) {
+                let mut pattern = String::from("--author=");
+                if combined {
+                    for ch in name.chars() {
+                        let lower = ch.to_lowercase().to_string();
+                        let upper = ch.to_uppercase().to_string();
+                        if lower != upper && lower.chars().count() == 1 && upper.chars().count() == 1 {
+                            // In the C locale a bracket expression matches one byte.
+                            // Keep each non-ASCII alternative a complete UTF-8 sequence.
+                            if lower.is_ascii() && upper.is_ascii() {
+                                pattern.push_str(&format!("[{lower}{upper}]"));
+                            } else if lower.starts_with(ch) || upper.starts_with(ch) {
+                                pattern.push_str(&format!("({lower}|{upper})"));
+                            } else {
+                                pattern.push_str(&format!("({lower}|{upper}|{ch})"));
+                            }
+                        } else {
+                            if r"\.*^$[()+?{|".contains(ch) { pattern.push('\\'); }
+                            pattern.push(ch);
+                        }
+                    }
+                } else { pattern.push_str(name); }
+                options.push(pattern);
+            }
         }
         let date = |value: Option<&str>| value.filter(|value| !value.is_empty()).map(|value| {
             chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()

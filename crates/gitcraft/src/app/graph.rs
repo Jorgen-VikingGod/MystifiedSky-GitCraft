@@ -767,16 +767,16 @@ impl App {
         let head_idx = r.index.get(&v.data.head_sha).copied();
         let head_lane = head_idx.and_then(|i| v.graph.rows.get(i)).map_or(0, |row| row.col as usize);
         let lanes = WipLanes::new(wip, self.pinned_ref(&path).is_some(), head_lane, head_idx, commits.len());
+        let stash_of: HashMap<&str, &gitcraft_core::git::Stash> = v.data.stashes.iter().map(|s| (s.sha.as_str(), s)).collect();
         let q = r.ui.search.trim().to_lowercase();
         let matches: Vec<usize> = if q.is_empty() {
             Vec::new()
         } else {
-            commits.iter().enumerate().filter(|(_, c)| c.summary.to_lowercase().contains(&q) || c.author.to_lowercase().contains(&q) || c.sha.starts_with(&q) || c.body.to_lowercase().contains(&q)).map(|(i, _)| i).collect()
+            commits.iter().enumerate().filter(|(_, c)| matches_commit(c, stash_of.get(c.sha.as_str()).copied(), &q)).map(|(i, _)| i).collect()
         };
         let match_set: HashSet<usize> = matches.iter().copied().collect();
         // Stash rows: drawn as a dashed box joined to the commit they were made on by a dashed
         // line, with the stash's menu. (lane, stash row, commit row) for each.
-        let stash_of: HashMap<&str, &gitcraft_core::git::Stash> = v.data.stashes.iter().map(|s| (s.sha.as_str(), s)).collect();
         let stash_lines: Vec<(u16, usize, usize)> = commits
             .iter()
             .enumerate()
@@ -1273,7 +1273,14 @@ impl App {
                 } else if hovered {
                     painter.rect_filled(rect, CornerRadius::ZERO, c.hoverrow);
                 }
-                let resp = commit_row_target(ui, rect, ui.scope_id().with(("row", tab, &commit.sha)), &commit.summary, sel);
+                if commit.sha == v.data.head_sha && v.data.head_branch.is_some() {
+                    if !sel && !hovered {
+                        painter.rect_filled(rect, CornerRadius::ZERO, ACCENT.gamma_multiply(0.13 * fade));
+                    }
+                    painter.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), CornerRadius::ZERO, ACCENT.gamma_multiply(fade));
+                }
+                let summary = stash_of.get(commit.sha.as_str()).map_or(commit.summary.as_str(), |s| s.display_message());
+                let resp = commit_row_target(ui, rect, ui.scope_id().with(("row", tab, &commit.sha)), summary, sel);
                 if resp.clicked() {
                     clicked_row = Some((d, click_modifiers(ui, &resp)));
                 }
@@ -1546,7 +1553,7 @@ impl App {
                 let faded = if sel { 0.5 } else { 0.2 };
                 let text_alpha = if hover_active && !highlighted.contains(&i) { 1.0 - (1.0 - faded) * dim_t } else { 1.0 } * fade;
                 let mut job = egui::text::LayoutJob::default();
-                job.append(&commit.summary, 0.0, egui::TextFormat::simple(FontId::proportional(12.5), c.fg.gamma_multiply(text_alpha)));
+                job.append(summary, 0.0, egui::TextFormat::simple(FontId::proportional(12.5), c.fg.gamma_multiply(text_alpha)));
                 if cols.description && !commit.body.is_empty() {
                     let body = commit.body.split(['\r', '\n']).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ");
                     job.append(&body, 8.0, egui::TextFormat::simple(FontId::proportional(12.5), c.fg3.gamma_multiply(text_alpha)));
@@ -1953,6 +1960,31 @@ impl App {
     }
 }
 
+fn matches_commit(commit: &gitcraft_core::git::Commit, stash: Option<&gitcraft_core::git::Stash>, query: &str) -> bool {
+    commit.summary.to_lowercase().contains(query)
+        || commit.author.to_lowercase().contains(query)
+        || commit.sha.starts_with(query)
+        || commit.body.to_lowercase().contains(query)
+        || stash.is_some_and(|s| s.display_message().to_lowercase().contains(query))
+}
+
+#[cfg(test)]
+#[test]
+fn commit_search_includes_the_renamed_stash_and_original_metadata() {
+    let commit = gitcraft_core::git::Commit {
+        sha: "abc123".into(), parents: vec![], author: "Alice".into(), email: String::new(),
+        time: 0, summary: "Earlier draft".into(), body: "Details".into(),
+    };
+    let stash = gitcraft_core::git::Stash {
+        index: 0, sha: commit.sha.clone(), message: "On main: Review deployment".into(),
+        base: String::new(), author: String::new(), email: String::new(), time: 0,
+    };
+    for query in ["review deployment", "earlier", "details", "alice", "abc"] {
+        assert!(matches_commit(&commit, Some(&stash), query));
+    }
+    assert!(!matches_commit(&commit, None, "deployment"));
+}
+
 #[cfg(test)]
 #[test]
 fn commit_search_traverses_loaded_and_older_matches() {
@@ -2082,6 +2114,9 @@ fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), describe_ref(r, v)));
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         painter.rect_filled(rect, CornerRadius::same(2), fill.gamma_multiply(fade));
+        if head {
+            painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.5, ACCENT.gamma_multiply(fade)), StrokeKind::Inside);
+        }
         let icon = if r.kind == RefKind::Tag { Icon::Tag } else { Icon::GitBranch };
         icons::paint(ui, rect, icon, 12.0_f32.min(w), ink);
         return (rect, resp);
@@ -2093,6 +2128,9 @@ fn ref_label(ui: &mut Ui, painter: &egui::Painter, left_center: Pos2, max_w: f32
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), describe_ref(r, v)));
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.rect_filled(rect, CornerRadius::same(2), fill.gamma_multiply(fade));
+    if head {
+        painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.5, ACCENT.gamma_multiply(fade)), StrokeKind::Inside);
+    }
     let mut x = rect.left() + REF_LABEL_PAD;
     if show_head {
         icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - 6.5), Vec2::splat(13.0)), Icon::Check, 13.0, ink);

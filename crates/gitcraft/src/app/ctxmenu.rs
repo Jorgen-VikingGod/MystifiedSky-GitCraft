@@ -735,7 +735,7 @@ impl App {
     pub(crate) fn stash_menu(&self, tab: u64, st: &Stash) -> Vec<Entry> {
         let (index, sha, message) = (st.index, st.sha.clone(), st.message.clone());
         let (s1, s2, s3, s4, s5) = (sha.clone(), sha.clone(), sha.clone(), sha.clone(), sha.clone());
-        let m = message.clone();
+        let m = st.display_message().to_owned();
         vec![
             item(tr!("commands-apply-stash"), act(tab, Action::StashApply { index, expected: Some(s1), without_index: false })),
             item(tr!("commands-pop-stash"), act(tab, Action::StashPop { index, expected: Some(s2), without_index: false })),

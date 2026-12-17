@@ -58,11 +58,18 @@ pub(crate) fn rename_stash(dir: &Path, index: usize, selected: Option<&str>, mes
     if recorded_oid != Some(expected.stdout.trim().as_bytes()) {
         return Err(tr!("core-system-the-stash-order-changed-refresh-and").into());
     }
+    // Only inspect the prefix. A legacy subject may not be UTF-8, and the
+    // original branch bytes must survive even if they are not UTF-8 either.
+    let old = &record[tab + 1..];
+    let prefix_len = old.windows(2).position(|pair| pair == b": ").map_or(0, |end| {
+        let prefix = String::from_utf8_lossy(&old[..end + 2]);
+        if git::Stash::origin_and_message(&prefix).0.is_some() { end + 2 } else { 0 }
+    });
     let mut output = tempfile::NamedTempFile::new_in(reflog.parent().expect("resolved file has a parent"))
         .map_err(|error| error.to_string())?;
     output.as_file().set_permissions(fs::metadata(&reflog).map_err(|error| error.to_string())?.permissions())
         .map_err(|error| error.to_string())?;
-    output.write_all(&data[..start + tab + 1]).and_then(|_| output.write_all(message.as_bytes()))
+    output.write_all(&data[..start + tab + 1 + prefix_len]).and_then(|_| output.write_all(message.as_bytes()))
         .and_then(|_| output.write_all(&data[start + record.len()..]))
         .and_then(|_| output.as_file().sync_all())
         .map_err(|error| error.to_string())?;
@@ -94,6 +101,11 @@ mod tests {
             fs::write(dir.join("file.txt"), format!("stash data {i}")).unwrap();
             run(&["stash", "push", "-m", &format!("entry {i}")]);
         }
+        let path = dir.join(".git/logs/refs/stash");
+        let mut bytes = fs::read(&path).unwrap();
+        let offset = bytes.windows(7).position(|part| part == b"entry 1").unwrap();
+        bytes[offset] = 0xe9;
+        fs::write(path, bytes).unwrap();
         let before = run(&["stash", "list", "--format=%H"]);
         let old = before.lines().last().unwrap().to_owned();
         let result = Engine::default().perform(dir.to_str().unwrap(), Action::StashRename {
@@ -102,7 +114,7 @@ mod tests {
         assert!(result.ok, "{}", result.message);
         assert_eq!(run(&["stash", "list", "--format=%H"]), before);
         let names = run(&["stash", "list", "--format=%gs"]);
-        assert_eq!(names.lines().collect::<Vec<_>>(), ["On main: entry 3", "On main: entry 2", "renamed oldest"]);
+        assert_eq!(names.lines().collect::<Vec<_>>(), ["On main: entry 3", "On main: entry 2", "On main: renamed oldest"]);
         assert_eq!(run(&["show", "stash@{2}:file.txt"]), "stash data 1");
     }
 }

@@ -2687,6 +2687,24 @@ fn history_filters_use_git_pickaxe_and_survive_paging() {
 }
 
 #[test]
+fn author_filter_does_not_fold_changed_text() {
+    let root = fixture("author-case");
+    let d = root.path();
+    std::fs::write(d.join("file.txt"),"ExactCase ExactCase near miss\n").unwrap();
+    assert!(git::run(d,&["-c","user.name=\u{a9}lodie \u{1c5}uro [Example]","commit","-qam","other author"]).ok);
+    std::fs::write(d.join("file.txt"),"ExactCase\n").unwrap();
+    assert!(git::run(d,&["-c","user.name=\u{c9}lodie \u{1c5}uro [Example]","commit","-qam","text"]).ok);
+    for mode in ["regex","text"] {
+        for (needle, count) in [("exactcase",0),("ExactCase",1)] {
+            let filter = git::HistoryFilter {
+                author: Some("\u{e9}lodie \u{1c5}uro [example]".into()), text: Some(needle.into()), mode: Some(mode.into()), ..Default::default()
+            };
+            assert_eq!(git::history_page(d,&[head(d)],0,10,&filter).unwrap().0.len(),count);
+        }
+    }
+}
+
+#[test]
 fn history_date_and_author_filters_include_boundaries_and_survive_out_of_order_dates() {
     let root = fixture("gitcraft-history-dates-");
     let dir = root.path();

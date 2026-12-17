@@ -4504,7 +4504,7 @@ mod tests {
         fs::write(d.join("e.txt"), "x").unwrap();
         assert!(e.perform(&repo, Action::Stash { message: "first".into() }).ok);
         assert!(e.perform(&repo, Action::StashRename { index: 0, message: "renamed".into(), expected: None }).ok);
-        assert_eq!(git::load(&d, 5).stashes[0].message, "renamed");
+        assert_eq!(git::load(&d, 5).stashes[0].message, "On master: renamed");
         let _ = fs::remove_dir_all(&d);
     }
 
