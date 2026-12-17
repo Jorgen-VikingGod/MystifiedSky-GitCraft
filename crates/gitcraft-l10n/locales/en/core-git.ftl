@@ -486,4 +486,5 @@ core-git-show-whitespace-changes-to-change-parts = Show all whitespace changes t
 core-git-select-paths-first = Select at least one file.
 core-git-resolution-saved-not-staged = Saved { $file } to the working tree, but GitCraft could not stage the resolution. Review the working file and the index. { $message }
 
+core-git-push-reset-upstreams = This branch has several upstream branches. Remove the existing upstream configuration, then set one upstream and push again.
 core-git-pull-upstream-gone = The upstream branch { $upstream } is missing. Fetch to refresh the remote branches or use Set Upstream to choose a different branch.

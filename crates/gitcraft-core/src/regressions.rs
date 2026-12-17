@@ -1336,6 +1336,25 @@ fn first_push_uses_the_configured_remote_and_simple_push_follows_the_upstream() 
     assert_eq!(git::run(fork.path(),&["rev-parse","refs/heads/main"]).stdout.trim(),head(d));
     git::run(d,&["update-ref","-d","refs/remotes/fork/main"]);
     let result = engine.perform(&d.to_string_lossy(),Action::Pull {mode:"merge".into(),autostash:None});
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(git::run(d, &["rev-parse", "refs/remotes/fork/main"]).stdout.trim(), head(d));
+
+    let before = head(d);
+    assert!(git::run(fork.path(), &["update-ref", "refs/heads/other", &before]).ok);
+    assert!(git::run(d, &["config", "--add", "branch.local.merge", "refs/heads/other"]).ok);
+    assert!(git::run(d, &["commit", "--allow-empty", "-qm", "ambiguous"]).ok);
+    assert!(!push().ok);
+    assert!(!engine.perform(&d.to_string_lossy(), Action::PushBranch { branch: "local".into() }).ok);
+    for name in ["refs/heads/main", "refs/heads/other"] {
+        assert_eq!(git::run(fork.path(), &["rev-parse", name]).stdout.trim(), before);
+    }
+    for upstream in ["", "fork/main"] {
+        let reset = engine.perform(&d.to_string_lossy(), Action::SetUpstream { branch: "local".into(), upstream: upstream.into() });
+        assert!(reset.ok, "{}", reset.message);
+    }
+    assert_eq!(git::run(d, &["config", "--get-all", "branch.local.merge"]).stdout.trim(), "refs/heads/main");
+    assert!(git::run(fork.path(), &["update-ref", "-d", "refs/heads/main"]).ok);
+    let result = engine.perform(&d.to_string_lossy(), Action::Pull { mode: "merge".into(), autostash: None });
     assert!(!result.ok && result.message.contains("fork/main"),"{}",result.message);
 }
 

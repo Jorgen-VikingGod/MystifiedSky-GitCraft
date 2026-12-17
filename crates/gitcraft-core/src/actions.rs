@@ -56,11 +56,25 @@ fn first_push_remote(dir: &Path, branch: &str) -> Option<String> {
     remotes.lines().find(|&r| r == "origin").or_else(|| remotes.lines().next()).map(str::to_owned)
 }
 
+// An octopus pull configuration does not identify one push destination.
+// Never reduce it to the last branch returned by config --get.
+fn push_merge_ref(dir: &Path, branch: &str) -> Result<String, String> {
+    let out = git::run(dir, &["config", "--null", "--get-all", &format!("branch.{branch}.merge")]);
+    if !out.ok && !out.stderr.trim().is_empty() {
+        return Err(out.message());
+    }
+    let mut refs = out.stdout.split_terminator('\0');
+    let first = refs.next().unwrap_or_default();
+    if refs.next().is_some() {
+        return Err(tr!("core-git-push-reset-upstreams").into());
+    }
+    Ok(first.to_owned())
+}
+
 // Git's default simple push refuses a differently named upstream. Only
 // supply an explicit refspec for this case, preserving custom push policies.
-fn simple_upstream(dir: &Path, branch: &str) -> Option<(String,String)> {
+fn simple_upstream(dir: &Path, branch: &str, merge: &str) -> Option<(String,String)> {
     let get = |key: &str| config_value(dir, key);
-    let merge = get(&format!("branch.{branch}.merge"));
     if !merge.starts_with("refs/heads/") || merge == format!("refs/heads/{branch}") { return None; }
     let remote = get(&format!("branch.{branch}.remote"));
     if !matches!(get("push.default").as_str(), "" | "simple") || first_push_remote(dir, branch)? != remote
@@ -1763,9 +1777,6 @@ impl Engine {
                 if upstream.ok && upstream.stdout.trim().is_empty() {
                     return done(git::GitOut::failed(tr!("core-git-set-an-upstream-branch-before-pulling")), "");
                 }
-                if upstream.ok && !git::run(dir, &["show-ref", "--verify", "--quiet", upstream.stdout.trim()]).ok {
-                    return done(git::GitOut::failed(&tr!("core-git-pull-upstream-gone", upstream = upstream.stdout.trim())), "");
-                }
                 let (strategy, message) = match mode.as_str() {
                     "ffonly" => ("--ff-only", tr!("core-git-pulled-fast-forward-only")),
                     "rebase" => ("--rebase", tr!("core-git-pulled-rebase")),
@@ -1798,6 +1809,11 @@ impl Engine {
                 if out.ok && conflicted {
                     return ActionResult { ok: false, message: format!("{} {}", gitcraft_l10n::text(PULL_STASH_CONFLICTS), gitcraft_l10n::text(STASH_CONFLICTS)) };
                 }
+                // Pull fetches first. A missing local tracking ref alone does not
+                // tell us whether the branch is still present on the remote.
+                if !out.ok && upstream.ok && out.stderr.contains("no such ref was fetched") {
+                    return done(git::GitOut::failed(&tr!("core-git-pull-upstream-gone", upstream = upstream.stdout.trim())), "");
+                }
                 done(out, message)
             }
             Action::Push { force, review, .. } => {
@@ -1818,9 +1834,13 @@ impl Engine {
                 if branch.is_empty() {
                     return ActionResult { ok: false, message: tr!("core-git-push-is-not-available-when-in").into() };
                 }
+                let merge = match push_merge_ref(dir, &branch) {
+                    Ok(value) => value,
+                    Err(message) => return ActionResult { ok: false, message },
+                };
                 let upstream = git::run(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
                 let o = if upstream.ok {
-                    if let Some((remote, refspec)) = simple_upstream(dir, &branch) {
+                    if let Some((remote, refspec)) = simple_upstream(dir, &branch, &merge) {
                         self.job(repo, "push", dir, &["push", "--progress", "--", &remote, &refspec])
                     } else {
                         self.job(repo, "push", dir, &["push", "--progress"])
@@ -1850,7 +1870,10 @@ impl Engine {
                 if !resolved.ok {
                     return ActionResult { ok: false, message: tr!("core-git-local-branch-no-longer-exists", branch = branch) };
                 }
-                let merge = config_value(dir, &format!("branch.{branch}.merge"));
+                let merge = match push_merge_ref(dir, &branch) {
+                    Ok(value) => value,
+                    Err(message) => return ActionResult { ok: false, message },
+                };
                 let remote = if merge.is_empty() {
                     first_push_remote(dir, &branch)
                 } else {
