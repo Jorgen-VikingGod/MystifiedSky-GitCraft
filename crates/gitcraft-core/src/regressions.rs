@@ -5,6 +5,7 @@ use std::path::Path;
 
 mod branch_deletion;
 mod push_destinations;
+mod gitflow_guards;
 
 #[test]
 fn auto_fetch_shows_remote_main_while_another_branch_is_checked_out() {

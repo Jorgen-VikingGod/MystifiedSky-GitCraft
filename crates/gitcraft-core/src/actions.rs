@@ -2808,16 +2808,8 @@ impl Engine {
                 done(crate::manage::gitflow_start(dir, &kind, &name, &|a: &[&str]| self.git(dir, a)), &tr!("core-git-started", kind = kind, name = name.trim()))
             }
             Action::GitflowFinish { kind, name, keep, tag_message, reviewed } => {
-                if let Some(expected) = reviewed {
-                    let current = match crate::manage::preview_gitflow_finish(dir, &kind, &name) {
-                        Ok(current) => current,
-                        Err(error) => return done(git::GitOut::failed(&error), ""),
-                    };
-                    if expected != current {
-                        return done(git::GitOut::failed(tr!("core-git-a-branch-or-tag-changed-after")), "");
-                    }
-                }
-                done(crate::manage::gitflow_finish(dir, &kind, &name, keep, &tag_message, &|a: &[&str]| self.git(dir, a)), &tr!("core-git-finished", kind = kind, name = name))
+                let result = crate::manage::gitflow_finish_reviewed(dir, &kind, &name, keep, &tag_message, reviewed.as_ref(), &|args| self.git(dir, args));
+                done(result, &tr!("core-git-finished", kind = kind, name = name))
             }
             Action::CreateFixup { target } => {
                 if !matches!(target.len(), 40 | 64) || !target.bytes().all(|byte| byte.is_ascii_hexdigit()) ||

@@ -165,7 +165,7 @@ pub fn gitflow_config(dir: &Path) -> GitflowConfig {
 }
 
 fn exists(dir: &Path, branch: &str) -> bool {
-    git::run(dir, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).ok
+    git::run(dir, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).ok
 }
 
 fn err(msg: impl Into<String>) -> GitOut {
@@ -178,25 +178,47 @@ fn ok() -> GitOut {
 
 /// "Initialize Gitflow": store the branch names and prefixes, and create develop from main if needed.
 pub fn gitflow_init(dir: &Path, cfg: &GitflowConfig, run: &dyn Fn(&[&str]) -> GitOut) -> GitOut {
-    let pairs = [
-        ("gitflow.branch.master", &cfg.master),
-        ("gitflow.branch.develop", &cfg.develop),
-        ("gitflow.prefix.feature", &cfg.feature),
-        ("gitflow.prefix.release", &cfg.release),
-        ("gitflow.prefix.hotfix", &cfg.hotfix),
-        ("gitflow.prefix.versiontag", &cfg.versiontag),
-    ];
-    for (k, v) in pairs {
-        let o = run(&["config", k, v.as_str()]);
-        if !o.ok {
-            return o;
-        }
+    if [&cfg.feature, &cfg.release, &cfg.hotfix].iter().any(|prefix| prefix.trim().is_empty()) {
+        return err(tr!("core-system-gitflow-prefix-required"));
     }
     if !exists(dir, &cfg.master) {
         return err(tr!("core-system-branch-is-required", branch = cfg.master));
     }
+    // Validate both names and create the development branch before marking Gitflow initialized.
+    for name in [&cfg.master, &cfg.develop] {
+        let check = git::run(dir, &["check-ref-format", "--branch", name]);
+        if !check.ok || check.stdout.trim() != name {
+            return err(tr!("core-git-enter-a-valid-name-git-reserves", kind = "branch"));
+        }
+    }
+    let previous = git::run(dir, &["config", "--local", "--null", "--list"]);
+    if !previous.ok { return previous; }
     if !exists(dir, &cfg.develop) {
-        return run(&["branch", &cfg.develop, &cfg.master]);
+        let created = run(&["branch", "--", &cfg.develop, &format!("refs/heads/{}", cfg.master)]);
+        if !created.ok { return created; }
+    }
+    let pairs = [
+        ("gitflow.branch.master", &cfg.master),
+        ("gitflow.prefix.feature", &cfg.feature),
+        ("gitflow.prefix.release", &cfg.release),
+        ("gitflow.prefix.hotfix", &cfg.hotfix),
+        ("gitflow.prefix.versiontag", &cfg.versiontag),
+        ("gitflow.branch.develop", &cfg.develop),
+    ];
+    for (index, (key, value)) in pairs.iter().enumerate() {
+        let result = run(&["config", "--local", key, value]);
+        if !result.ok {
+            // Restore only the keys this action wrote. Never replace the whole Git configuration.
+            for (written, _) in pairs[..index].iter().rev() {
+                let old = previous.stdout.split_terminator('\0').find_map(|item| item.strip_prefix(*written)?.strip_prefix('\n'));
+                let restored = match old {
+                    Some(value) => run(&["config", "--local", written, value]),
+                    None => run(&["config", "--local", "--unset", written]),
+                };
+                if !restored.ok { return err(tr!("core-system-gitflow-config-restore-failed", detail = result.message())); }
+            }
+            return result;
+        }
     }
     ok()
 }
@@ -214,10 +236,15 @@ pub fn gitflow_start(dir: &Path, kind: &str, name: &str, run: &dyn Fn(&[&str]) -
         "hotfix" => (&cfg.hotfix, &cfg.master),
         _ => return err(tr!("core-system-unknown-gitflow-branch-type")),
     };
+    if prefix.trim().is_empty() { return err(tr!("core-system-gitflow-prefix-required")); }
+    if kind != "feature" {
+        let tag = format!("{}{name}", cfg.versiontag);
+        if let Err(error) = validate_gitflow_tag(dir, &tag) { return err(error); }
+    }
     if !exists(dir, from) {
         return err(tr!("core-system-gitflow-branch-required-to-start", branch = from, kind = kind));
     }
-    run(&["checkout", "-q", "-b", &format!("{prefix}{name}"), from])
+    run(&["checkout", "-q", "--no-overwrite-ignore", "-b", &format!("{prefix}{name}"), &format!("refs/heads/{from}"), "--"])
 }
 
 /// Finish: a feature merges into develop; a release or hotfix merges into main (tagged with the
@@ -249,17 +276,25 @@ fn gitflow_checkpoint(dir: &Path) -> std::path::PathBuf {
     dir.join(git::run(dir, &["rev-parse", "--git-path", "gitcraft-gitflow-finish.json"]).stdout.trim())
 }
 
-fn gitflow_checkpoint_matches(checkpoint: &Path, branch: &str, source: &str, tag: &str, commit: &str) -> bool {
-    let saved: serde_json::Value = std::fs::read_to_string(checkpoint).ok()
+fn gitflow_checkpoint_matches(dir: &Path, source: &GitflowTip, production: &GitflowTip, tag: &str, commit: &str) -> bool {
+    let saved: serde_json::Value = std::fs::read_to_string(gitflow_checkpoint(dir)).ok()
         .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    saved["branch"] == branch && saved["source"] == source && saved["tag"] == tag && saved["commit"] == commit
+    saved["branch"] == source.branch && saved["source"] == source.sha && saved["production"] == production.branch
+        && saved["tag"] == tag && saved["commit"] == commit
+        && git::run(dir, &["merge-base", "--is-ancestor", &source.sha, commit]).ok
+        && git::run(dir, &["merge-base", "--is-ancestor", commit, &production.sha]).ok
+}
+
+fn validate_gitflow_tag(dir: &Path, tag: &str) -> Result<(), String> {
+    if tag.starts_with('-') || !git::run(dir, &["check-ref-format", &format!("refs/tags/{tag}")]).ok {
+        return Err(tr!("core-system-the-tag-is-invalid", tag = tag));
+    }
+    Ok(())
 }
 
 fn gitflow_tag_commit(dir: &Path, tag: &str) -> Result<Option<String>, String> {
+    validate_gitflow_tag(dir, tag)?;
     let reference = format!("refs/tags/{tag}");
-    if !git::run(dir, &["check-ref-format", &reference]).ok {
-        return Err(tr!("core-system-the-tag-is-invalid", tag = tag));
-    }
     if !git::run(dir, &["show-ref", "--verify", "--quiet", &reference]).ok {
         return Ok(None);
     }
@@ -271,9 +306,18 @@ fn gitflow_tag_commit(dir: &Path, tag: &str) -> Result<Option<String>, String> {
 }
 
 pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<GitflowFinishPlan, String> {
+    review_gitflow_finish(dir, kind, name, false)
+}
+
+pub fn review_gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool) -> Result<GitflowFinishPlan, String> {
     let config = gitflow_config(dir);
-    let source_name = format!("{}{name}", gitflow_finish_prefix(&config, kind)?);
+    let prefix = gitflow_finish_prefix(&config, kind)?;
+    if prefix.trim().is_empty() { return Err(tr!("core-system-gitflow-prefix-required").into()); }
+    let source_name = format!("{prefix}{name}");
     let tip = |branch: String| -> Result<GitflowTip, String> {
+        if branch.starts_with('-') || !exists(dir, &branch) {
+            return Err(tr!("core-system-gitflow-branch-required-to-finish-this", branch = branch, kind = kind));
+        }
         let reference = format!("refs/heads/{branch}^{{commit}}");
         let oid = git::run(dir, &["rev-parse", "--verify", &reference]);
         if !oid.ok { return Err(tr!("core-system-gitflow-branch-required-to-finish-this", branch = branch, kind = kind)); }
@@ -282,18 +326,20 @@ pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<Gitf
     let source = tip(source_name)?;
     let targets = if kind == "feature" { vec![tip(config.develop)?] }
         else { vec![tip(config.master)?, tip(config.develop)?] };
-    let root = dir.canonicalize().map_err(|error| error.to_string())?;
+    let root = git::repo_root(dir).unwrap_or_else(|| dir.to_path_buf());
     for worktree in git::try_worktrees(dir)? {
-        if targets.iter().any(|target| worktree.has_branch(&target.branch))
-            && Path::new(&worktree.path).canonicalize().ok().as_ref() != Some(&root)
-        {
+        if crate::worktrees::same_path(Path::new(&worktree.path), &root) { continue; }
+        if !keep && worktree.has_branch(&source.branch) {
+            return Err(tr!("core-system-gitflow-source-in-use", branch = source.branch, path = worktree.path));
+        }
+        if targets.iter().any(|target| worktree.has_branch(&target.branch)) {
             return Err(tr!("core-system-the-target-branch-is-checked-out", branch = worktree.branch, path = worktree.path));
         }
     }
     let tag = (kind != "feature").then(|| format!("{}{name}", config.versiontag));
     let existing_tag_commit = tag.as_ref().map(|tag| {
         let Some(commit) = gitflow_tag_commit(dir, tag)? else { return Ok(None); };
-        if !gitflow_checkpoint_matches(&gitflow_checkpoint(dir), &source.branch, &source.sha, tag, &commit) {
+        if !gitflow_checkpoint_matches(dir, &source, &targets[0], tag, &commit) {
             return Err(tr!("core-system-tag-already-exists-and-does-not", tag = tag));
         }
         Ok(Some(commit))
@@ -302,66 +348,56 @@ pub fn preview_gitflow_finish(dir: &Path, kind: &str, name: &str) -> Result<Gitf
 }
 
 pub fn gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool, tag_message: &str, run: &dyn Fn(&[&str]) -> GitOut) -> GitOut {
-    let cfg = gitflow_config(dir);
-    let prefix = match gitflow_finish_prefix(&cfg, kind) {
-        Ok(prefix) => prefix,
+    gitflow_finish_reviewed(dir, kind, name, keep, tag_message, None, run)
+}
+
+pub(crate) fn gitflow_finish_reviewed(
+    dir: &Path, kind: &str, name: &str, keep: bool, tag_message: &str, expected: Option<&GitflowFinishPlan>, run: &dyn Fn(&[&str]) -> GitOut,
+) -> GitOut {
+    let plan = match review_gitflow_finish(dir, kind, name, keep) {
+        Ok(plan) => plan,
         Err(error) => return err(error),
     };
-    let branch = format!("{prefix}{name}");
-    if !exists(dir, &branch) {
-        return err(tr!("core-system-gitflow-nothing-to-finish", kind = kind));
-    }
-    let merge_into = |target: &str| -> GitOut {
-        let o = run(&["checkout", "-q", target]);
-        if !o.ok {
-            return o;
+    let changed = || err(tr!("core-git-a-branch-or-tag-changed-after"));
+    if expected.is_some_and(|review| review != &plan) { return changed(); }
+    let source_ref = format!("refs/heads/{}", plan.source.branch);
+    let current = |reference: &str| git::run(dir, &["rev-parse", "--verify", "--end-of-options", reference]).stdout.trim().to_owned();
+    for (index, target) in plan.targets.iter().enumerate() {
+        if index == 0 && plan.existing_tag_commit.is_some() { continue; }
+        if !exists(dir, &plan.source.branch) { return err(tr!("core-system-gitflow-nothing-to-finish", kind = kind)); }
+        if !exists(dir, &target.branch) {
+            return if kind == "feature" {
+                err(tr!("core-system-branch-is-required-to-finish-feature", branch = target.branch))
+            } else {
+                err(tr!("core-system-gitflow-branch-required-to-finish", branch = target.branch, kind = kind))
+            };
         }
-        let args = crate::extras::merge_args(dir, "merge", &["--no-ff", "--no-edit", &branch]);
-        run(&args.iter().map(String::as_str).collect::<Vec<_>>())
-    };
-    if kind == "feature" {
-        if !exists(dir, &cfg.develop) {
-            return err(tr!("core-system-branch-is-required-to-finish-feature", branch = cfg.develop));
+        let target_ref = format!("refs/heads/{}", target.branch);
+        if current(&source_ref) != plan.source.sha || current(&target_ref) != target.sha { return changed(); }
+        let checkout = run(&["checkout", "-q", "--no-guess", "--no-overwrite-ignore", &target.branch, "--"]);
+        if !checkout.ok { return checkout; }
+        let on_target = || git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim() == target_ref;
+        if !on_target() || current("HEAD") != target.sha || current(&source_ref) != plan.source.sha { return changed(); }
+        let args = crate::extras::merge_args(dir, "merge", &["--no-ff", "--no-edit", "--no-overwrite-ignore", "--", &source_ref]);
+        let merged = run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        if !merged.ok { return merged; }
+        let commit = current("HEAD");
+        if !on_target() || !git::run(dir, &["merge-base", "--is-ancestor", &plan.source.sha, &commit]).ok {
+            return changed();
         }
-        let o = merge_into(&cfg.develop);
-        if !o.ok {
-            return o;
-        }
-    } else {
-        for b in [&cfg.master, &cfg.develop] {
-            if !exists(dir, b) {
-                return err(tr!("core-system-gitflow-branch-required-to-finish", branch = b, kind = kind));
-            }
-        }
-        let tag = format!("{}{name}", cfg.versiontag);
-        let checkpoint = gitflow_checkpoint(dir);
-        let existing = match gitflow_tag_commit(dir, &tag) {
-            Ok(commit) => commit,
-            Err(error) => return err(error),
-        };
-        if let Some(existing) = existing {
-            let branch_sha = git::run(dir, &["rev-parse", &branch]).stdout.trim().to_owned();
-            if !gitflow_checkpoint_matches(&checkpoint, &branch, &branch_sha, &tag, &existing) {
-                return err(tr!("core-system-tag-already-exists-and-does-not", tag = tag));
-            }
-        } else {
-            let o = merge_into(&cfg.master);
-            if !o.ok { return o; }
-            let commit = git::run(dir, &["rev-parse", "HEAD"]).stdout.trim().to_owned();
-            let source = git::run(dir, &["rev-parse", &branch]).stdout.trim().to_owned();
-            let saved = serde_json::json!({ "branch": branch, "source": source, "tag": tag, "commit": commit });
-            if let Err(error) = std::fs::write(&checkpoint, saved.to_string()) { return err(error.to_string()); }
-            let msg = if tag_message.trim().is_empty() { tag.clone() } else { tag_message.trim().to_string() };
-            let o = run(&["tag", "-a", &tag, "-m", &msg]);
-            if !o.ok { return o; }
-        }
-        let o = merge_into(&cfg.develop);
-        if !o.ok {
-            return o;
+        if let Some(tag) = plan.tag.as_ref().filter(|_| index == 0) {
+            let saved = serde_json::json!({
+                "branch": plan.source.branch, "source": plan.source.sha, "production": target.branch, "tag": tag, "commit": commit
+            });
+            if let Err(error) = std::fs::write(gitflow_checkpoint(dir), saved.to_string()) { return err(error.to_string()); }
+            let message = if tag_message.trim().is_empty() { tag.as_str() } else { tag_message.trim() };
+            let tagged = run(&["tag", "-a", "-m", message, "--", tag, &commit]);
+            if !tagged.ok { return tagged; }
         }
     }
     if !keep {
-        return run(&["branch", "-d", &branch]);
+        if current(&source_ref) != plan.source.sha { return changed(); }
+        return run(&["branch", "-d", "--", &plan.source.branch]);
     }
     ok()
 }

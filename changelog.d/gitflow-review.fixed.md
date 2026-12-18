@@ -1,0 +1,1 @@
+Gitflow validates branch names, prefixes and release tags before making changes. Start protects ignored files and uses the configured local branch. Finish checks linked worktrees and the production branch before reusing a release, and merges the reviewed branch even when a tag has the same name. Gitflow rows now follow the sidebar filter.

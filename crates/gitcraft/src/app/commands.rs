@@ -1027,6 +1027,8 @@ impl App {
             .text_value("release", &c.release)
             .text_value("hotfix", &c.hotfix)
             .text_value("versiontag", &c.versiontag)
+            .checked(|values| ["feature", "release", "hotfix"].iter().any(|key| values.text(key).trim().is_empty())
+                .then(|| tr!("core-system-gitflow-prefix-required").into()))
             .choice(title, Kind::Primary, move |app, v| {
                 let config = gitcraft_core::manage::GitflowConfig { master: s(v, "master"), develop: s(v, "develop"), feature: s(v, "feature"), release: s(v, "release"), hotfix: s(v, "hotfix"), versiontag: s(v, "versiontag"), initialized: true };
                 app.act(tab, Action::GitflowInit { config });
@@ -1052,7 +1054,7 @@ impl App {
             let keep = !v.flag("delete");
             let tag_message = s(v, "tag");
             app.spawn(move || {
-                let reviewed = gitcraft_core::manage::preview_gitflow_finish(Path::new(&path), kind, &name);
+                let reviewed = gitcraft_core::manage::review_gitflow_finish(Path::new(&path), kind, &name, keep);
                 super::Msg::Apply(Box::new(move |app: &mut App| {
                     if app.active != tab || app.dialog.is_some() || app.repo(tab).is_none_or(|repo| repo.path != path) {
                         return;

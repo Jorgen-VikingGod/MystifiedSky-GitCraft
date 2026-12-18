@@ -589,7 +589,7 @@ impl App {
                                     if prefix.is_empty() {
                                         continue;
                                     }
-                                    for rr in v.data.refs.iter().filter(|r| r.kind == RefKind::Local && r.name.starts_with(&prefix)) {
+                                    for rr in locals.iter().filter(|r| r.name.starts_with(&prefix)) {
                                         let resp = row(ui, 1, Icon::GitFork, &rr.name, None, false, None).tip(tr!("panels-right-click-to-finish-gitflow", kind = kind));
                                         let name = rr.name[prefix.len()..].to_owned();
                                         let full = rr.name.clone();
@@ -1325,6 +1325,40 @@ mod tests {
         for action in later {
             action(app);
         }
+    }
+
+    #[test]
+    fn gitflow_branch_rows_follow_the_sidebar_filter() {
+        use gitcraft_core::git::{GitRef, RefKind, RepoData};
+        let mut app = sidebar_app(crate::settings::Store::in_memory());
+        let ctx = egui::Context::default();
+        let path = "/sidebar-filter";
+        let mut repo = super::RepoTab::new(path);
+        repo.view = Some(gitcraft_core::session::RepoView {
+            path: path.into(), name: "example".into(), graph: Default::default(), history_cursor: None, undo: Default::default(),
+            data: RepoData { refs: vec![GitRef {
+                name: "feature/login".into(), full: "refs/heads/feature/login".into(), sha: "1".repeat(40), kind: RefKind::Local,
+                upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0,
+            }], ..Default::default() },
+        });
+        repo.side.gitflow = Some(gitcraft_core::manage::GitflowConfig {
+            initialized: true, feature: "feature/".into(), ..Default::default()
+        });
+        toggle_sidebar(&mut app, path, "gitflow");
+        let mut shows_feature = |filter: &str| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 1600.0))), ..Default::default()
+            }, |ui| {
+                let id = ui.scope_id().with(("left_filter", 1u64));
+                ui.data_mut(|data| data.insert_temp(id, filter.to_owned()));
+                app.left_panel(ui, 1, &mut repo, &mut Vec::new());
+            });
+            output.textures_delta.clear();
+            output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "feature/login"))
+        };
+        assert!(shows_feature("LOGIN"));
+        assert!(!shows_feature("zzz"));
+        assert!(shows_feature(""));
     }
 
     #[test]
