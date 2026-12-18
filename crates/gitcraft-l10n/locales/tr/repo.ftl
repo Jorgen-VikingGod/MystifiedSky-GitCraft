@@ -354,7 +354,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Terminali Aç
 repo-local-changes-block-the-pull = Yerel değişiklikler çekmeyi engeller
-repo-temporarily-stash-your-tracked-changes-pull = Takip edilen değişikliklerini geçici olarak sakla, çek ve yeniden uygula. Yeniden uygulama çakışmalara neden olursa, GitCraft çözmek için dosyaları gösterecek ve saklamayı koruyacaktır. Değişikliklerinin hazırlamasını sonradan incele.
 repo-stash-and-pull = Sakla ve Çek
 repo-ssh-found-a-different-key-than = Bu ana bilgisayar için kaydedilen anahtardan farklı bir SSH anahtarı bulundu. Sunucu yöneticisinden yeni parmak izini onaylamasını isteyin. Doğrulandıktan sonra, SSH known_hosts dosyanızdaki ana bilgisayar girdisini güncelleyin ve Git komutunu tekrar deneyin.
 repo-ssh-could-not-verify-the-servers = SSH sunucu kimliğini doğrulayamadı. Beklenen parmak izini konum veya sunucu yöneticinizle kontrol edin. Git komutu terminalde tekrar deneyin ve anahtarı sadece gösterildiği parmak izi ile eşleştiği takdirde kabul edin.

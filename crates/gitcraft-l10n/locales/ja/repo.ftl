@@ -291,7 +291,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = ターミナルを開く
 repo-local-changes-block-the-pull = ローカルの変更がプルをブロック
-repo-temporarily-stash-your-tracked-changes-pull = トラッキングされた変更を一時的にスタッシュし、プルしてから再適用します。再適用が競合を引き起こす場合、GitCraftが解決すべきファイルを表示し、スタッシュを保持します。その後、変更のステージングを確認します。
 repo-stash-and-pull = スタッシュ・アンド・プル
 repo-ssh-found-a-different-key-than = SSH はこのホストに保存されている鍵とは異なる鍵を見つけました。サーバ管理者に新しいフィンガープリントを確認してもらい、確認したら SSH の known_hosts ファイルのホストのエントリを更新して Git コマンドを再試してください。
 repo-ssh-could-not-verify-the-servers = SSH はサーバのアイデンティティを検証できませんでした。ホストまたはサーバ管理者に予想されるフィンガープリントを確認してください。ターミナルで Git コマンドを再試して、表示されたフィンガープレートが一致する場合のみ鍵を受け入れてください。

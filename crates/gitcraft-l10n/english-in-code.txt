@@ -19,6 +19,7 @@ gitcraft/examples/ui_shot.rs: Cannot switch presets with unsaved editor changes
 gitcraft-core/src/actions.rs: No local changes to save
 gitcraft-core/src/actions.rs: WIP on {}
 gitcraft-core/src/actions.rs: Auto stash before discard
+gitcraft-core/src/actions.rs: Auto stash before pull
 gitcraft-core/src/actions.rs: Created autostash:
 gitcraft-core/src/actions.rs: Applied autostash.
 gitcraft-core/src/actions.rs: Auto stash before redo discard

@@ -354,7 +354,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Öppna terminal
 repo-local-changes-block-the-pull = Lokala ändringar blockerar hämta och integrera
-repo-temporarily-stash-your-tracked-changes-pull = Lägg undan dina spårade ändringar temporärt, hämta och applicera dem igen. Om appliceringen orsakar konflikter visar GitCraft filerna att lösa och behåller läggandet. Granska sedan staging av dina ändringar.
 repo-stash-and-pull = Lägg undan och hämta och integrera
 repo-ssh-found-a-different-key-than = SSH hittade en annan nyckel än den som sparats för den här värddatorn. Be serveradministratören att bekräfta det nya fingeravtrycket. När det har verifierats, uppdatera värddatorns post i din SSH-fil known_hosts och försök med Git-kommandot igen.
 repo-ssh-could-not-verify-the-servers = SSH kunde inte verifiera serverns identitet. Kontrollera det förväntade fingeravtrycket med din värd eller serveradministratör. Försök med Git-kommandot igen i en terminal och acceptera nyckeln endast om fingeravtryckets visning stämmer överens.

@@ -534,7 +534,13 @@ pub struct Submodule {
 }
 
 fn submodule_entries(dir: &Path) -> std::collections::BTreeMap<String, (String, String)> {
-    let config = git::run(dir, &["config", "--file", ".gitmodules", "-z", "--get-regexp", "^submodule\\..*\\.(path|url)$"]);
+    submodule_entries_at(dir, None)
+}
+
+pub(crate) fn submodule_entries_at(dir: &Path, tree: Option<&str>) -> std::collections::BTreeMap<String, (String, String)> {
+    let blob = tree.map(|tree| format!("{tree}:.gitmodules"));
+    let (option, source) = blob.as_deref().map_or(("--file", ".gitmodules"), |blob| ("--blob", blob));
+    let config = git::run(dir, &["config", option, source, "-z", "--get-regexp", "^submodule\\..*\\.(path|url)$"]);
     let mut modules: std::collections::BTreeMap<String, (String, String)> = Default::default();
     for record in config.stdout.split('\0') {
         let Some((key, value)) = record.split_once('\n') else { continue };

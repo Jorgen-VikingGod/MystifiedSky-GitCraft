@@ -366,7 +366,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Deschide terminalul
 repo-local-changes-block-the-pull = Modificările locale blochează pull-ul
-repo-temporarily-stash-your-tracked-changes-pull = Stash-uiește temporar modificările urmărite, pull-uiește și le aplică din nou. Dacă aplicarea din nou provoacă conflicte, GitCraft va afișa fișierele pentru rezolvare și va păstra stash-ul. Revizuiește staging-ul modificărilor tale după aceea.
 repo-stash-and-pull = Stash și Pull
 repo-ssh-found-a-different-key-than = SSH a găsit o cheie diferită de cea salvată pentru această gazdă. Cereți administratorului serverului să confirme noua amprentă. Odată verificată, actualizați intrarea gazdei în fișierul dvs. SSH known_hosts și încercați din nou comanda Git.
 repo-ssh-could-not-verify-the-servers = SSH nu a putut verifica identitatea serverului. Verificați amprenta așteptată cu gazda sau administratorul serverului. Reîncercați comanda Git într-un terminal și acceptați cheia numai dacă amprenta afișată se potrivește.

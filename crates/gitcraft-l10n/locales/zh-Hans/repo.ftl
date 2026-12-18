@@ -286,7 +286,6 @@ repo-review-the-servers-reason-and-use =
     { $details }
 repo-open-terminal = 打开终端
 repo-local-changes-block-the-pull = 本地更改阻止了拉取
-repo-temporarily-stash-your-tracked-changes-pull = 临时贮藏已跟踪的更改，拉取后再重新应用。如果重新应用时出现冲突，GitCraft 会显示需要解决的文件并保留贮藏。完成后请检查更改的暂存状态。
 repo-stash-and-pull = 贮藏并拉取
 repo-ssh-found-a-different-key-than = SSH 发现的密钥与此主机已保存的密钥不同。请让服务器管理员确认新的指纹。验证后，更新 SSH known_hosts 文件中该主机的条目，然后重试 Git 命令。
 repo-ssh-could-not-verify-the-servers = SSH 无法验证服务器的身份。请向主机或服务器管理员核对预期的指纹。在终端中重试 Git 命令，仅当显示的指纹一致时才接受密钥。

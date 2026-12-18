@@ -150,6 +150,13 @@ fn merge_config(dir: &Path) -> Vec<String> {
     vec!["-c".into(), "merge.renames=true".into(), "-c".into(), format!("merge.renameLimit={}", rename_limit(dir))]
 }
 
+pub(crate) fn merge_tree_args(dir: &Path, args: &[&str]) -> Vec<String> {
+    let mut out = merge_config(dir);
+    out.extend(["merge-tree", "--write-tree"].map(str::to_owned));
+    out.extend(args.iter().map(|arg| (*arg).to_owned()));
+    out
+}
+
 #[derive(Serialize)]
 pub struct HistoryFetchInfo {
     pub shallow: bool,
@@ -517,10 +524,9 @@ pub fn conflict_check(dir: &Path, target: Option<&str>) -> ConflictCheck {
         return ConflictCheck { target, note: Some(tr!("core-system-git-could-not-resolve-both-commits").into()), ..Default::default() };
     };
     let mut check = ConflictCheck { target, revisions: Some([(*head).into(), (*incoming).into()]), ..Default::default() };
-    let mut args = merge_config(dir);
     // Git 2.38 supports merge-tree. Its default similarity threshold is
     // already 50%, matching the threshold passed explicitly to git merge.
-    args.extend(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--", head, incoming].map(str::to_owned));
+    let args = merge_tree_args(dir, &["--name-only", "--no-messages", "-z", "--", head, incoming]);
     let o = git::run(dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
     // Exit 0 means clean. On conflict, Git emits the tree ID followed by NUL-delimited paths.
     if o.ok {

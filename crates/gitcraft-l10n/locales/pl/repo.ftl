@@ -378,7 +378,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Otwórz terminal
 repo-local-changes-block-the-pull = Zmiany lokalne blokują pull
-repo-temporarily-stash-your-tracked-changes-pull = Tymczasowo odłóż swoje śledzone zmiany, pull, a następnie je ponownie zastosuj. Jeśli ponowne zastosowanie powoduje konflikty, GitCraft pokaże pliki do rozwiązania i zachowa odłożenie. Zweryfikuj staging swoich zmian później.
 repo-stash-and-pull = Odłóż i Pobierz i scal
 repo-ssh-found-a-different-key-than = SSH znalazł inny klucz niż ten zapisany dla tego hosta. Poproś administratora serwera o potwierdzenie nowego odcisków palca. Po weryfikacji zaktualizuj wpis hosta w pliku known_hosts SSH i spróbuj ponownie polecenia Git.
 repo-ssh-could-not-verify-the-servers = SSH nie mógł zweryfikować tożsamości serwera. Sprawdź oczekiwany odcisk palca z swoim hostem lub administratorem serwera. Spróbuj ponownie polecenia Git w terminalu i zaakceptuj klucz tylko wtedy, gdy wyświetlony odcisk palca się zgadza.

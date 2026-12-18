@@ -352,7 +352,6 @@ repo-review-the-servers-reason-and-use =
     { $details }
 repo-open-terminal = Ouvrir un terminal
 repo-local-changes-block-the-pull = Les modifications locales bloquent le pull
-repo-temporarily-stash-your-tracked-changes-pull = Remisez temporairement vos modifications suivies, tirez, puis réappliquez-les. Si la réapplication cause des conflits, GitCraft affichera les fichiers à résoudre et conservera le stash. Vérifiez ensuite l’indexation de vos modifications.
 repo-stash-and-pull = Remiser et tirer
 repo-ssh-found-a-different-key-than = SSH a trouvé une clé différente de celle enregistrée pour cet hôte. Demandez à l’administrateur du serveur de confirmer la nouvelle empreinte. Une fois vérifiée, mettez à jour l’entrée de l’hôte dans votre fichier known_hosts SSH et relancez la commande Git.
 repo-ssh-could-not-verify-the-servers = SSH n’a pas pu vérifier l’identité du serveur. Vérifiez l’empreinte attendue auprès de votre hôte ou de l’administrateur du serveur. Relancez la commande Git dans un terminal et acceptez la clé seulement si l’empreinte affichée correspond.

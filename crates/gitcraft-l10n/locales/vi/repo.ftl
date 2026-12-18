@@ -291,7 +291,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Mở Terminal
 repo-local-changes-block-the-pull = Thay đổi cục bộ chặn pull
-repo-temporarily-stash-your-tracked-changes-pull = Tạm thời cất tạm các thay đổi đã theo dõi, pull và áp dụng lại chúng. Nếu áp dụng lại gây xung đột, GitCraft sẽ hiển thị các tệp cần giải quyết và giữ lại stash. Xem lại việc staged các thay đổi của bạn sau đó.
 repo-stash-and-pull = Stash và Pull
 repo-ssh-found-a-different-key-than = SSH tìm thấy khóa khác với khóa đã lưu cho máy chủ này. Yêu cầu quản trị viên máy chủ xác nhận dấu vân tay mới. Sau khi xác minh, cập nhật mục nhập máy chủ trong tệp known_hosts SSH của bạn và thử lại lệnh Git.
 repo-ssh-could-not-verify-the-servers = SSH không thể xác thực danh tính của máy phục vụ. Kiểm tra dấu vân tay mong đợi với người quản trị máy hoặc máy phục vụ của bạn. Thử lại lệnh Git trong một đầu cuối và chỉ chấp nhận chìa khóa nếu dấu ván tay hiển thị của nó trùng khớp.

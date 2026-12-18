@@ -638,7 +638,7 @@ impl RepoTab {
     }
 
     fn queue_action(&mut self, action: Action, quiet: bool, busy: bool, dialog_token: Option<u64>) -> bool {
-        if busy && matches!(&action, Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } | Action::Pull { .. }) {
+        if busy && matches!(&action, Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } | Action::Pull { .. } | Action::StashAndPull { .. }) {
             return false;
         }
         self.queue.push_back((action, quiet, dialog_token));
@@ -791,6 +791,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::SetUpstream { .. } => tr!("repo-set-upstream"),
         Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } => tr!("repo-fetch-2"),
         Action::Pull { .. } | Action::PullBranch { .. } => tr!("repo-pull"),
+        Action::StashAndPull { .. } => tr!("repo-stash-and-pull"),
         Action::Push { .. } | Action::PushBranch { .. } | Action::ForcePushBranch { .. } | Action::PushTag { .. } => tr!("repo-push"),
         Action::Merge { .. } | Action::MergeSquash { .. } => tr!("repo-merge"),
         Action::AbortMerge { .. } => tr!("repo-abort-merge"),
@@ -817,7 +818,7 @@ fn busy_label(a: &Action) -> &'static str {
         Action::Patch { .. } => tr!("repo-updating"),
         Action::Fetch => tr!("repo-fetching"),
         Action::FetchHistory { .. } => tr!("repo-fetching-history"),
-        Action::Pull { .. } => tr!("repo-pulling"),
+        Action::Pull { .. } | Action::StashAndPull { .. } => tr!("repo-pulling"),
         Action::Push { .. } | Action::PushBranch { .. } | Action::ForcePushBranch { .. } => tr!("repo-pushing"),
         Action::PushTag { .. } => tr!("repo-pushing-tag"),
         Action::DeleteRemoteTag { .. } => tr!("repo-deleting-remote-tag"),
@@ -836,7 +837,7 @@ fn busy_label(a: &Action) -> &'static str {
 fn spin_for(a: &Action) -> Option<&'static str> {
     match a {
         Action::Fetch | Action::FetchRemote { .. } | Action::FetchHistory { .. } => Some("fetch"),
-        Action::Pull { .. } => Some("pull"),
+        Action::Pull { .. } | Action::StashAndPull { .. } => Some("pull"),
         Action::Push { .. } => Some("push"),
         Action::Stash { .. } | Action::StashTracked { .. } | Action::StashKeepIndex { .. } | Action::StashUntracked { .. } => Some("stash"),
         Action::StashPop { .. } => Some("pop"),
@@ -851,6 +852,7 @@ fn headless_fetch_and_pull_toolbar_spinners_are_distinct() {
     assert_eq!(spin_for(&Action::FetchRemote { remote: "origin".into() }), Some("fetch"));
     assert_eq!(spin_for(&Action::FetchHistory { remote: "origin".into(), mode: "deepen".into() }), Some("fetch"));
     assert_eq!(spin_for(&Action::Pull { mode: "ff".into(), autostash: None }), Some("pull"));
+    assert_eq!(spin_for(&Action::StashAndPull { mode: "ff".into(), initialize_submodules: false }), Some("pull"));
     assert_eq!(spin_for(&Action::Undo), None);
 }
 
@@ -869,6 +871,9 @@ pub fn ssh_host_key_problem(message: &str) -> Option<bool> {
 fn pull_blocked_by_local_changes(message: &str) -> bool {
     message.lines().any(|line| matches!(line.trim(),
         "error: Your local changes to the following files would be overwritten by merge:"
+        | "error: The following untracked working tree files would be overwritten by merge:"
+        | "error: The following untracked working tree files would be overwritten by checkout:"
+        | "error: Updating the following directories would lose untracked files in them:"
         | "error: cannot pull with rebase: You have unstaged changes."
         | "error: cannot pull with rebase: Your index contains uncommitted changes."
     ))
@@ -879,7 +884,7 @@ fn widgets_kind_primary() -> super::widgets::Kind {
 }
 
 fn network(a: &Action) -> bool {
-    matches!(a, Action::Fetch | Action::Pull { .. } | Action::PullBranch { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::ForcePushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::DeleteBranchAndRemote { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
+    matches!(a, Action::Fetch | Action::Pull { .. } | Action::StashAndPull { .. } | Action::PullBranch { .. } | Action::Push { .. } | Action::PushBranch { .. } | Action::ForcePushBranch { .. } | Action::PushTag { .. } | Action::DeleteRemoteTag { .. } | Action::DeleteBranchAndRemote { .. } | Action::FetchRemote { .. } | Action::FetchHistory { .. })
 }
 
 impl App {
@@ -1530,7 +1535,7 @@ impl App {
         if self.offer_force_worktree_removal(tab, action, result) {
             return true;
         }
-        if result.needs_stash_resolution() && matches!(action, Action::StashPop { .. } | Action::StashApply { .. } | Action::StashBranch { .. } | Action::Pull { .. }) {
+        if result.needs_stash_resolution() && matches!(action, Action::StashPop { .. } | Action::StashApply { .. } | Action::StashBranch { .. } | Action::Pull { .. } | Action::StashAndPull { .. }) {
             if let Some(r) = self.repo_mut(tab) {
                 r.ui.select(Selection::Wip);
                 r.work.tab = super::right::WorkTab::Commit;
@@ -1628,18 +1633,12 @@ impl App {
                 }
                 true
             }
-            Action::Pull { .. } if !quiet && gitcraft_l10n::is_message!(msg, "core-git-set-an-upstream-branch-before-pulling") => {
+            Action::Pull { .. } | Action::StashAndPull { .. } if !quiet && gitcraft_l10n::is_message!(msg, "core-git-set-an-upstream-branch-before-pulling") => {
                 self.prompt_upstream(tab);
                 true
             }
-            Action::Pull { mode, autostash } if !quiet && *autostash != Some(true) && pull_blocked_by_local_changes(msg) => {
-                self.dialog = Some(Dialog::confirm(
-                    tr!("repo-local-changes-block-the-pull"),
-                    tr!("repo-temporarily-stash-your-tracked-changes-pull"),
-                    tr!("repo-stash-and-pull"),
-                    false,
-                    super::dialogs::Then::Act(tab, Action::Pull { mode: mode.clone(), autostash: Some(true) }),
-                ));
+            Action::Pull { mode, .. } if !quiet && pull_blocked_by_local_changes(msg) => {
+                self.offer_stash_and_pull(tab, mode.clone(), false);
                 true
             }
             _ if network(action) && !quiet && ssh_host_key_problem(msg).is_some() => {
@@ -1660,6 +1659,27 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    fn offer_stash_and_pull(&mut self, tab: u64, mode: String, waiting: bool) {
+        let mut dialog = super::dialogs::Dialog::confirm_with(
+            tr!("repo-local-changes-block-the-pull"),
+            tr!("repo-confirm-stash-and-pull"),
+            tr!("repo-stash-and-pull"),
+            false,
+            move |app, _| {
+                if app.repo(tab).is_some_and(|repo| app.repo_pull_busy(&repo.path)) {
+                    app.offer_stash_and_pull(tab, mode, true);
+                } else {
+                    let initialize_submodules = app.repo(tab).is_some_and(|repo| app.auto_update_submodules(&repo.path));
+                    app.act(tab, Action::StashAndPull { mode, initialize_submodules });
+                }
+            },
+        );
+        if waiting {
+            dialog.error = Some(tr!("repo-try-stash-and-pull-when-repository-is-ready").into());
+        }
+        self.dialog = Some(dialog);
     }
 
     pub(crate) fn update_busy(&mut self) {
@@ -1698,12 +1718,16 @@ impl App {
         })
     }
 
+    fn auto_update_submodules(&self, path: &str) -> bool {
+        self.update_submodules_override(path).unwrap_or_else(|| self.settings.flag("autoUpdateSubmodules", true))
+    }
+
     /// Update configured submodules after a pull or checkout when the effective preference is enabled.
     pub(crate) fn update_submodules_after(&mut self, tab: u64) {
-        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
-        let on = self.update_submodules_override(&path).unwrap_or_else(|| self.settings.flag("autoUpdateSubmodules", true));
-        if on && std::path::Path::new(&path).join(".gitmodules").is_file() {
-            self.act_quiet(tab, Action::SubmoduleUpdate { paths: Vec::new() }, true);
+        let Some(repo) = self.repo(tab) else { return };
+        let path = repo.path.clone();
+        if self.auto_update_submodules(&path) && std::path::Path::new(repo.root()).join(".gitmodules").is_file() {
+            self.act_quiet(tab, Action::AutoUpdateSubmodules, true);
         }
     }
 
@@ -1891,6 +1915,40 @@ fn headless_dropped_actions_offer_checkout_changes_choices() {
 
 #[cfg(test)]
 #[test]
+fn headless_stash_and_pull_is_offered_when_untracked_files_block_a_pull() {
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx);
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let mut repo = RepoTab::new("/repo");
+    repo.running = Some("test".into());
+    app.repos.insert(7, repo);
+    for (diagnostic, initialize_submodules) in [
+        ("error: The following untracked working tree files would be overwritten by merge:", true),
+        ("error: Updating the following directories would lose untracked files in them:", false),
+    ] {
+        app.settings.set("autoUpdateSubmodules", initialize_submodules);
+        let blocked = ActionResult { ok: false, message: format!("{diagnostic}\n\tcollision\nAborting") };
+        let pull = Action::Pull { mode: "ffonly".into(), autostash: Some(true) };
+        assert!(app.after_action(7, &pull, &blocked, false));
+        app.busy_repos.push("/repo".into());
+        let mut dialog = app.dialog.take().expect("stash confirmation");
+        let confirm = dialog.choices.pop().expect("Stash and Pull");
+        (confirm.then)(&mut app, &dialog.values);
+        assert!(app.dialog.as_ref().unwrap().error.is_some());
+        assert!(app.repo(7).unwrap().queue.is_empty());
+        app.busy_repos.clear();
+        let mut dialog = app.dialog.take().expect("stash confirmation");
+        let confirm = dialog.choices.pop().expect("Stash and Pull");
+        (confirm.then)(&mut app, &dialog.values);
+        let (action, _, _) = app.repo_mut(7).unwrap().queue.pop_back().expect("queued pull");
+        assert!(matches!(&action, Action::StashAndPull { mode, initialize_submodules: initialize }
+            if mode == "ffonly" && *initialize == initialize_submodules));
+        assert!(!app.after_action(7, &action, &blocked, false));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn headless_squash_preference_applies_to_targeted_merges() {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx);
@@ -1909,7 +1967,7 @@ fn headless_squash_preference_applies_to_targeted_merges() {
 fn headless_busy_pull_fetch_dispatch_is_rejected() {
     for running in ["pull", "fetch"] {
         for quiet in [false, true] {
-            for action in [Action::Fetch, Action::Pull { mode: "ff".into(), autostash: None }] {
+            for action in [Action::Fetch, Action::Pull { mode: "ff".into(), autostash: None }, Action::StashAndPull { mode: "ff".into(), initialize_submodules: false }] {
                 let mut repo = RepoTab::new("/repo");
                 repo.running = Some(running.into());
                 let busy = pull_busy(repo.running.is_some(), &[], &repo.path);

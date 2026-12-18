@@ -3770,6 +3770,29 @@ mod review_tests {
     }
 
     #[test]
+    fn headless_stash_and_pull_expires_open_pull_requests_only_after_integration() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().to_string_lossy().into_owned();
+        let tab = app.repo_tab_id(&path);
+        for integrated in [false, true] {
+            app.hosted_mut(tab).open = Some(OpenPrCache::Loading { request: 1, previous: None });
+            let result = gitcraft_core::actions::ActionResult { ok: false, message: "Test pull result".into() };
+            let result = if integrated {
+                gitcraft_core::actions::DesktopActionResult::PullIntegrated(result)
+            } else {
+                gitcraft_core::actions::DesktopActionResult::Performed(result)
+            };
+            app.handle(super::super::Msg::Acted {
+                tab, path: path.clone(), action: Box::new(Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false }),
+                quiet: false, dialog_token: None, result,
+            });
+            assert_eq!(app.hosted_mut(tab).open.is_none(), integrated);
+        }
+    }
+
+    #[test]
     fn open_pr_cache_ignores_invalidated_requests() {
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());

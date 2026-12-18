@@ -291,7 +291,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Buka Terminal
 repo-local-changes-block-the-pull = Perubahan lokal menghalangi pull
-repo-temporarily-stash-your-tracked-changes-pull = Stash sementara perubahan yang dilacak, pull, dan terapkan kembali. Jika penerapan kembali menyebabkan konflik, GitCraft akan menampilkan berkas untuk diselesaikan dan menyimpan stash. Tinjau penyiapan perubahan Anda setelahnya.
 repo-stash-and-pull = Stash dan Pull
 repo-ssh-found-a-different-key-than = SSH menemukan kunci yang berbeda dari yang disimpan untuk host ini. Minta administrator server untuk mengonfirmasi fingerprint baru. Setelah diverifikasi, perbarui entri host di file known_hosts SSH Anda dan coba lagi perintah Git.
 repo-ssh-could-not-verify-the-servers = SSH tidak dapat memverifikasi identitas server. Periksa sidik jari yang diharapkan dengan administrator host atau server Anda. Coba lagi perintah Git di terminal dan terima kunci hanya jika sidik jarinya yang ditampilkan cocok.

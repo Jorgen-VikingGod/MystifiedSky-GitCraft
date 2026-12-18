@@ -18,9 +18,17 @@ pub type Listener = Arc<dyn Fn(&str, &str, Option<u32>) + Send + Sync>;
 #[derive(Default)]
 pub struct Jobs {
     tabs: Mutex<HashMap<std::path::PathBuf, Arc<tab_cache::TabCache>>>,
-    running: Mutex<HashMap<String, Option<Arc<Running>>>>,
+    running: Mutex<HashMap<String, JobSlot>>,
     listener: Mutex<Option<Listener>>,
     desktop_askpass: std::sync::OnceLock<std::path::PathBuf>,
+}
+
+#[derive(Default)]
+struct JobSlot {
+    child: Option<Arc<Running>>,
+    phase_active: bool,
+    sequence: bool,
+    cancelled: bool,
 }
 
 // Reserve the ID across spawn and the final progress event, without
@@ -32,7 +40,32 @@ struct Reservation<'a> {
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        self.jobs.running.lock().unwrap_or_else(|e| e.into_inner()).remove(self.id);
+        let mut running = self.jobs.running.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = running.get_mut(self.id).filter(|slot| slot.sequence) {
+            slot.child = None;
+            slot.phase_active = false;
+        } else {
+            running.remove(self.id);
+        }
+    }
+}
+
+pub(crate) struct JobSequence<'a> {
+    jobs: &'a Jobs,
+    id: String,
+}
+
+impl JobSequence<'_> {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.jobs.running.lock().unwrap_or_else(|e| e.into_inner()).get(&self.id).is_some_and(|slot| slot.cancelled)
+    }
+}
+
+impl Drop for JobSequence<'_> {
+    fn drop(&mut self) {
+        let listener = self.jobs.listener.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(listener) = listener { listener(&self.id, "", None); }
+        self.jobs.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
     }
 }
 
@@ -180,12 +213,16 @@ fn client_origins(dir: Option<&Path>, args: &[&str]) -> String {
 }
 
 fn client_prompt(cmd: &mut std::process::Command, args: &[&str], program: &Path) -> String {
-    if !matches!(git::command_args(args), ["fetch" | "pull" | "push" | "clone" | "ls-remote", ..]) {
+    let command = git::command_args(args);
+    let updates_submodules = matches!(command, ["submodule", "update", ..]);
+    if !updates_submodules && !matches!(command, ["fetch" | "pull" | "push" | "clone" | "ls-remote", ..]) {
         return String::new();
     }
     // Git tries SSH_ASKPASS after credential helpers, GIT_ASKPASS and core.askPass.
     // OpenSSH handles host verification and updates known_hosts itself.
-    let origins = client_origins(cmd.get_current_dir(), args);
+    // Recursive updates can contact several remotes from .gitmodules.
+    // Provide SSH prompts without lending the parent tab's HTTPS credentials.
+    let origins = if updates_submodules { String::new() } else { client_origins(cmd.get_current_dir(), args) };
     cmd.env(ASKPASS_ORIGINS, &origins).env("SSH_ASKPASS", program)
         .env(ASKPASS_LANGUAGE, gitcraft_l10n::language().code());
     if std::env::var_os("SSH_ASKPASS_REQUIRE").is_none() {
@@ -193,7 +230,7 @@ fn client_prompt(cmd: &mut std::process::Command, args: &[&str], program: &Path)
     }
     // Clone runs in its destination's parent. Never borrow a tab that happens
     // to be open there, even if it uses the same hosting service.
-    if git::command_args(args).first() == Some(&"clone") { String::new() } else { origins }
+    if command.first() == Some(&"clone") { String::new() } else { origins }
 }
 
 impl Jobs {
@@ -208,19 +245,43 @@ impl Jobs {
         *self.listener.lock().unwrap_or_else(|error| error.into_inner()) = Some(l);
     }
 
+    pub(crate) fn begin_sequence(&self, id: String, preparing: &str) -> Option<JobSequence<'_>> {
+        {
+            let mut jobs = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if jobs.contains_key(&id) { return None; }
+            jobs.insert(id.clone(), JobSlot { sequence: true, ..Default::default() });
+        }
+        let listener = self.listener.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(listener) = listener { listener(&id, preparing, None); }
+        Some(JobSequence { jobs: self, id })
+    }
+
     /// Runs git, reporting each progress line as (job id, text, percent). Can be cancelled by id.
     pub fn run(&self, id: &str, dir: &Path, args: &[&str]) -> GitOut {
-        let _reservation = {
+        self.run_scoped(id, dir, args, args)
+    }
+
+    pub(crate) fn run_pull_integration(&self, id: &str, dir: &Path, args: &[&str], remote: &str) -> GitOut {
+        debug_assert!(matches!(git::command_args(args), ["merge" | "rebase", ..]));
+        self.run_scoped(id, dir, args, &["pull", "--", remote])
+    }
+
+    fn run_scoped(&self, id: &str, dir: &Path, args: &[&str], credential_scope: &[&str]) -> GitOut {
+        let (_reservation, sequence) = {
             let mut jobs = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            if jobs.contains_key(id) {
+            let slot = jobs.entry(id.to_owned()).or_default();
+            if slot.phase_active {
                 return GitOut::failed(tr!("core-system-duplicate-job"));
             }
-            jobs.insert(id.to_owned(), None);
-            Reservation { jobs: self, id }
+            if slot.cancelled {
+                return GitOut::failed(tr!("core-git-cancelled"));
+            }
+            slot.phase_active = true;
+            (Reservation { jobs: self, id }, slot.sequence)
         };
-        let mut cmd = git::git_command(dir, args);
+        let mut cmd = git::git_command_with_scope(dir, args, credential_scope);
         if let Some(program) = self.desktop_askpass.get() {
-            let origins = client_prompt(&mut cmd, args, program);
+            let origins = client_prompt(&mut cmd, credential_scope, program);
             self.tab_credentials(&mut cmd, dir, &origins);
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -232,7 +293,16 @@ impl Jobs {
         };
         let spawned = Instant::now();
         let running = Arc::new(Running { tree, cancelled: AtomicBool::new(false), pending_progress: AtomicBool::new(false) });
-        self.running.lock().unwrap_or_else(|error| error.into_inner()).insert(id.to_string(), Some(running.clone()));
+        let cancelled_during_spawn = {
+            let mut jobs = self.running.lock().unwrap_or_else(|error| error.into_inner());
+            let slot = jobs.get_mut(id).expect("reserved job");
+            slot.child = Some(running.clone());
+            slot.cancelled
+        };
+        if cancelled_during_spawn {
+            running.cancelled.store(true, Ordering::Release);
+            running.tree.kill();
+        }
         let mut err_pipe = child.stderr.take().expect("stderr");
         let mut out_pipe = child.stdout.take().expect("stdout");
         let (out_tx, out_rx) = mpsc::sync_channel(1);
@@ -279,7 +349,7 @@ impl Jobs {
             }
         };
         let exited = Instant::now();
-        if let Some(slot) = self.running.lock().unwrap_or_else(|error| error.into_inner()).get_mut(id) { *slot = None; }
+        if let Some(slot) = self.running.lock().unwrap_or_else(|error| error.into_inner()).get_mut(id) { slot.child = None; }
         let stdout = out_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
         let cancelled = running.cancelled.load(Ordering::Acquire);
         if cancelled { stderr = tr!("core-git-cancelled").into(); }
@@ -287,24 +357,31 @@ impl Jobs {
         if crate::read_jobs::trace::enabled() {
             crate::read_jobs::trace::record(&cmd, crate::read_jobs::trace::Timing { queued: Duration::ZERO, spawn: spawned - started, run: exited - spawned, drain: exited.elapsed(), stdout: out_bytes.load(Ordering::Relaxed), ok });
         }
-        if let Some(l) = &listener {
-            l(id, "", None); // finished
+        if !sequence {
+            if let Some(l) = &listener { l(id, "", None); }
         }
         GitOut { ok, stdout, stderr }
     }
 
     /// At most one progress event per running job can await renderer delivery.
     pub fn acknowledge(&self, id: &str) {
-        if let Some(Some(job)) = self.running.lock().unwrap_or_else(|error| error.into_inner()).get(id) { job.pending_progress.store(false, Ordering::Release); }
+        let jobs = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(job) = jobs.get(id).and_then(|slot| slot.child.as_ref()) { job.pending_progress.store(false, Ordering::Release); }
     }
 
-    /// Stop a running job. Returns false if it already finished.
+    /// Stop a running job or prevent the next child of a job sequence.
     pub fn cancel(&self, id: &str) -> bool {
-        let job = self.running.lock().unwrap_or_else(|error| error.into_inner()).get(id).cloned().flatten();
-        match job {
+        let (sequence, child) = {
+            let mut jobs = self.running.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(slot) = jobs.get_mut(id) else { return false; };
+            if slot.sequence { slot.cancelled = true; }
+            (slot.sequence, slot.child.clone())
+        };
+        let stopped = match child {
             Some(job) => { job.cancelled.store(true, Ordering::Release); job.tree.kill() },
             None => false,
-        }
+        };
+        sequence || stopped
     }
 }
 
@@ -328,6 +405,27 @@ mod tests {
         let result = handle.join().unwrap();
         assert!(!duplicate.ok && cancelled && !result.ok);
         assert!(jobs.run("shared", &std::env::temp_dir(), &["--version"]).ok);
+    }
+
+    #[test]
+    fn cancelling_between_pull_steps_prevents_the_next_process_and_finishes_once() {
+        let jobs = Jobs::default();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let capture = seen.clone();
+        jobs.set_listener(Arc::new(move |_, message, _| capture.lock().unwrap().push(message.into())));
+        let dir = tempfile::tempdir().unwrap();
+        let sequence = jobs.begin_sequence("pull".into(), "Preparing").unwrap();
+        assert!(jobs.run("pull", dir.path(), &["--version"]).ok);
+        assert!(seen.lock().unwrap().iter().all(|message| !message.is_empty()));
+        assert!(jobs.cancel("pull"));
+        assert!(sequence.cancelled());
+        let next = jobs.run("pull", dir.path(), &["init", "-q"]);
+        assert!(!next.ok && next.message().contains("Cancelled"), "{}", next.message());
+        assert!(!dir.path().join(".git").exists());
+        drop(sequence);
+        assert_eq!(seen.lock().unwrap().iter().filter(|message| message.is_empty()).count(), 1);
+        assert!(!jobs.cancel("pull"));
+        assert!(jobs.run("pull", dir.path(), &["--version"]).ok);
     }
 
     #[test]
@@ -416,6 +514,24 @@ mod tests {
         let args = ["clone", "--", "https://fixture.invalid/example", "example"];
         assert!(client_prompt(&mut cmd, &args, Path::new("gitcraft")).is_empty());
         assert!(cmd.get_envs().any(|(key, value)| key == ASKPASS_ORIGINS && value == Some("https://fixture.invalid".as_ref())));
+    }
+
+    #[test]
+    fn recursive_submodule_updates_prompt_for_ssh_without_borrowing_the_parent_https_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert!(git::run(dir, &["init", "-q"]).ok);
+        assert!(git::run(dir, &["remote", "add", "origin", "https://parent.invalid/repo"]).ok);
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(dir);
+        let program = Path::new("gitcraft");
+        assert!(client_prompt(&mut cmd, &["submodule", "update", "--init", "--recursive"], program).is_empty());
+        assert!(cmd.get_envs().any(|(key, value)| key == "SSH_ASKPASS" && value == Some(program.as_os_str())));
+        assert!(cmd.get_envs().any(|(key, value)| key == ASKPASS_ORIGINS && value == Some("".as_ref())));
+
+        let mut status = std::process::Command::new("git");
+        client_prompt(&mut status, &["submodule", "status"], program);
+        assert!(status.get_envs().all(|(key, _)| key != "SSH_ASKPASS"));
     }
 
     #[test]

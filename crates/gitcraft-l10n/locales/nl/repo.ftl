@@ -354,7 +354,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Open de Terminal
 repo-local-changes-block-the-pull = Lokale wijzigingen blokkeren de pull
-repo-temporarily-stash-your-tracked-changes-pull = Staking van je bijgehouden wijzigingen, pull en pas ze opnieuw toe. Als het opnieuw toepassen conflicten veroorzaakt, zal GitCraft de bestanden laten zien om op te lossen en de stash te behouden.
 repo-stash-and-pull = Stash en Pull
 repo-ssh-found-a-different-key-than = SSH vond een andere sleutel dan die is opgeslagen voor deze host. Vraag de serverbeheerder om de nieuwe fingerprint te bevestigen. Nadat dit is geverifieerd, updateer de invoer van de host in uw SSH known_hosts bestand en probeer de Git-commando opnieuw.
 repo-ssh-could-not-verify-the-servers = SSH kon de identiteit van de server niet verifiëren. Controleer de verwachte vingerafdruk bij uw host- of serverbeheerder. Probeer het Git-commando opnieuw in een terminal en accepteer de sleutel alleen als de weergegeven vingerafdruck overeenkomt.

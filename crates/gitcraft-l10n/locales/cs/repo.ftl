@@ -366,7 +366,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Otevřete Terminál
 repo-local-changes-block-the-pull = Lokální změny blokují pull
-repo-temporarily-stash-your-tracked-changes-pull = Dočasně odložte své sledované změny, pull a aplikujte je znovu. Pokud aplikování způsobí konflikty, GitCraft zobrazí soubory k řešení a zachová odložení. Zkontrolujte následně připravené soubory vašich změn.
 repo-stash-and-pull = Stash a Pull
 repo-ssh-found-a-different-key-than = SSH našel jiný klíč než ten uložený pro tento host. Požádejte administrátora serveru o potvrzení nového odtisku. Po ověření aktualizujte záznam hosta ve svém souboru known_hosts SSH a pokuste se o Git příkaz znovu.
 repo-ssh-could-not-verify-the-servers = SSH nemohlo ověřit identitu serveru. Zkontrolujte očekávaný otisk u svého hostitele nebo správce serveru. Opakujte příkaz Git v terminálu a přijměte klíč pouze v případě, že se zobrazený otisk shoduje.

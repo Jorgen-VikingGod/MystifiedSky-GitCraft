@@ -291,7 +291,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = 터미널 열기
 repo-local-changes-block-the-pull = 로컬 변경 사항이 풀을 차단합니다
-repo-temporarily-stash-your-tracked-changes-pull = 추적 중인 변경 사항을 임시로 스태시하고, Pull한 다음 다시 적용합니다. 다시 적용 시 충돌이 발생하면 GitCraft가 해결할 파일을 표시하고 스태시를 유지합니다. 변경 사항의 스테이징을 나중에 검토합니다.
 repo-stash-and-pull = 스태시 후 풀
 repo-ssh-found-a-different-key-than = SSH가 이 호스트에 저장된 키와 다른 키를 발견했다. 서버 관리자에게 새 지문을 확인해 달라고 요청한다. 확인이 끝나면 SSH known_hosts 파일에 있는 호스터 항목을 업데이트하고 Git 명령을 다시 실행한다.
 repo-ssh-could-not-verify-the-servers = SSH가 서버의 신원을 확인할 수 없습니다. 호스트 또는 서버 관리자에게 예상되는 지문(fingerprint)을 확인하세요. 터미널에서 Git 명령을 다시 시도하고 표시된 지문이 일치하는 경우에만 키를 수락하세요.

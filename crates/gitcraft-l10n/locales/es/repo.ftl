@@ -328,7 +328,6 @@ repo-review-the-servers-reason-and-use =
     { $details }
 repo-open-terminal = Abrir terminal
 repo-local-changes-block-the-pull = Hay cambios locales que impiden traer
-repo-temporarily-stash-your-tracked-changes-pull = Guarda temporalmente en un stash tus cambios con seguimiento, trae y vuelve a aplicarlos. Si al volver a aplicarlos hay conflictos, GitCraft mostrará los archivos que hay que resolver y conservará el stash. Revisa después qué cambios quedan preparados.
 repo-stash-and-pull = Guardar en un stash y traer
 repo-ssh-found-a-different-key-than = SSH encontró una clave distinta de la guardada para este servidor. Pide al administrador del servidor que confirme la nueva huella. Una vez verificada, actualiza la entrada del servidor en tu archivo known_hosts de SSH y vuelve a ejecutar el comando de Git.
 repo-ssh-could-not-verify-the-servers = SSH no pudo verificar la identidad del servidor. Comprueba la huella esperada con tu proveedor o con el administrador del servidor. Vuelve a ejecutar el comando de Git en una terminal y acepta la clave solo si la huella que muestra coincide.

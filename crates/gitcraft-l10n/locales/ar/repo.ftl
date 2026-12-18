@@ -402,7 +402,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = فتح الطرفية
 repo-local-changes-block-the-pull = التغييرات المحلية تمنع السحب
-repo-temporarily-stash-your-tracked-changes-pull = قم بحفظ التغييرات المتتبعة مؤقتًا، ثم اسحب وأعد تطبيقها. إذا تسبب إعادة التطبيق في تعارضات، سيعرض GitCraft الملفات لحلها ويحتفظ بالحفظ المؤقت. راجع تجهيز تغييراتك بعد ذلك.
 repo-stash-and-pull = حفظ مؤقت وسحب
 repo-ssh-found-a-different-key-than = وجدت SSH مفتاحًا مختلفًا عن المفتاح الذي تم حفظه لهذا المضيف. اسأل مدير الخادم للتأكد من البصمة الجديدة. بمجرد التحقق، قم بتحديث مدخل المضيف في ملف SSH known_hosts الخاص بك وحاول أمر Git مرة أخرى.
 repo-ssh-could-not-verify-the-servers = لم يتمكن SSH من التحقق من هوية الخادم. تحقق من البصمة المتوقعة مع المضيف أو مدير الخادم. حاول مرة أخرى أمر Git في محطة طرفية وقبول المفتاح فقط إذا كان البصمة المعروضة مطابقة.

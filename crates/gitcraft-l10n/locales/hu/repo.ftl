@@ -354,7 +354,6 @@ repo-review-the-servers-reason-and-use =
 
 repo-open-terminal = Nyissa meg a Terminalt
 repo-local-changes-block-the-pull = Lokális változások blokkolják a pull-t
-repo-temporarily-stash-your-tracked-changes-pull = Stash-old temporárisan a követett változásaidat, Pull-eld, és alkalmazd újra. Ha az újraalkalmazás konfliktusokat okoz, a GitCraft bemutatja a fájlokat a megoldáshoz és megőrzi a stash-t. Vizsgáld meg a változások előkészítését utána.
 repo-stash-and-pull = Stash és Pull
 repo-ssh-found-a-different-key-than = Az SSH talált egy más kulcsot, mint ahogy ez a host számára mentve van. Kérje a szerver adminisztrátort, hogy erősítse meg a jobb új fingerprótot. Megerősítés után frissítse fel a host bejegyzését a SSH known_hosts fájlban ésmételje meg a Git parancsot.
 repo-ssh-could-not-verify-the-servers = Az SSH nem tudta ellenőrizni a szerver identitását. Ellenőrizze a várt ujjlenyomatot a gazdagép vagy a szerver rendszergazdájánál. Próbálja meg újra a Git parancsot egy terminálon, és csak akkor fogadja el a kulcsot, ha a megjelenített ujjlenyomat megegyezik.

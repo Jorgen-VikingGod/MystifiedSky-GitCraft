@@ -655,11 +655,17 @@ fn wsl_read_command(dir: &Path, args: &[&str]) -> Option<Command> {
 }
 
 pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
+    git_command_with_scope(dir, args, args)
+}
+
+/// A guarded pull runs its already-fetched integration as a separate Git
+/// process. Its filters have the same credential scope as a native pull.
+pub(crate) fn git_command_with_scope(dir: &Path, args: &[&str], credential_scope: &[&str]) -> Command {
     #[cfg(windows)]
     if let Some(command) = wsl_read_command(dir, args) { return command; }
     let mut command = git_cmd(dir);
     command.args(args);
-    if uses_network_credentials(args) {
+    if uses_network_credentials(credential_scope) {
         let tokens = HOST_TOKENS.read().unwrap_or_else(|error| error.into_inner());
         command.envs(credential_env(&tokens));
     }
