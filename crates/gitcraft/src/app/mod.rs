@@ -1281,9 +1281,17 @@ impl App {
             Msg::Acted { tab, path, action, quiet, dialog_token, result } => {
                 self.finish_busy_repo(&path);
                 let pull_integrated = matches!(&result, DesktopActionResult::PullIntegrated(_))
-                    || matches!((&*action, &result), (Action::StashAndPull { .. }, DesktopActionResult::StashConflicts { .. }));
+                    || matches!((&*action, &result), (Action::Pull { .. } | Action::StashAndPull { .. }, DesktopActionResult::StashConflicts { .. }));
                 let (result, removed_worktree, prompt_handled) = match result {
                     DesktopActionResult::Performed(result) | DesktopActionResult::PullIntegrated(result) => (result, false, false),
+                    DesktopActionResult::PullReview { result, review } => {
+                        let handled = if !quiet && let Action::Pull { mode, .. } = &*action
+                            && self.repo(tab).is_some_and(|repo| same_folder(&repo.path, &path)) {
+                            self.offer_stash_and_pull(tab, mode.clone(), review, false);
+                            true
+                        } else { false };
+                        (result, false, handled)
+                    }
                     DesktopActionResult::CheckoutReview { result, snapshot } => {
                         let handled = !quiet && self.checkout_changes_dialog(tab, &action, &result.message, Some(snapshot));
                         (result, false, handled)
@@ -1836,7 +1844,7 @@ mod tests {
             let result = gitcraft_core::actions::ActionResult { ok: false, message: "Test pull result".into() };
             let result = if integrated { DesktopActionResult::PullIntegrated(result) } else { DesktopActionResult::Performed(result) };
             app.handle(Msg::Acted {
-                tab, path: path.clone(), action: Box::new(Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false }),
+                tab, path: path.clone(), action: Box::new(Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false, review: None }),
                 quiet: false, dialog_token: None, result,
             });
             assert!(!app.busy_repos.contains(&path));

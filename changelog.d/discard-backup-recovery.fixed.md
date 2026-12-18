@@ -1,0 +1,1 @@
+Discard All handles deleted folders and warns before skipping a changed submodule. Undo and Restore Discard Backup check for untracked files in the way and recover edited renames and staged deletions with replacement files.

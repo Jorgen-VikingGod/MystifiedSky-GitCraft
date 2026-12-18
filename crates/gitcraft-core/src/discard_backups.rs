@@ -102,7 +102,56 @@ pub fn restore(dir: &Path, reference: &str) -> git::GitOut {
     if let Some((FILE_RESTORE_SUBJECT, files)) = metadata.stdout.split_once('\n') {
         return restore_files(dir, oid, files);
     }
-    git::run(dir, &["stash", "apply", "--index", "-q", oid])
+    apply(dir, oid)
+}
+
+/// Check every untracked destination before Git can merge any tracked edit.
+/// Both the undo stack and backups restored after restart use this path.
+pub(crate) fn apply(dir: &Path, oid: &str) -> git::GitOut {
+    let root = git::repo_root(dir).unwrap_or_else(|| dir.to_path_buf());
+    let dir = root.as_path();
+    let selected = match without_duplicate_files(dir, oid) {
+        Ok(selected) => selected,
+        Err(error) => return git::GitOut::failed(&error),
+    };
+    if let Err(error) = crate::actions::Engine::check_restore_paths(dir, &selected, None) {
+        return error;
+    }
+    git::run(dir, &["stash", "apply", "--index", "-q", &selected])
+}
+
+// For a staged deletion with a same-name untracked replacement, Git
+// can put the replacement in both the working tree and third parent.
+// Keep its working copy and staged deletion, omitting only the redundant
+// untracked blob from a temporary stash. Never alter the saved backup.
+fn without_duplicate_files(dir: &Path, oid: &str) -> Result<String, String> {
+    let checked = |out: git::GitOut| if out.ok { Ok(out.stdout.trim().to_owned()) } else { Err(out.message()) };
+    let parents = checked(git::run(dir, &["show", "-s", "--format=%P", oid]))?;
+    let parents: Vec<_> = parents.split_whitespace().collect();
+    let [base, index, extra] = parents.as_slice() else { return Ok(oid.into()); };
+    let additions = git::run_utf8(dir, &["diff-tree", "-r", "--no-commit-id", "--no-renames", "--diff-filter=A",
+        "--name-only", "-z", index, oid])?;
+    if additions.is_empty() { return Ok(oid.into()); }
+    let untracked = git::run_utf8(dir, &["ls-tree", "-rz", "--name-only", extra])?;
+    let paths: std::collections::HashSet<_> = untracked.split_terminator('\0').collect();
+    let overlap: Vec<_> = additions.split_terminator('\0').filter(|path| paths.contains(path)).collect();
+    if overlap.is_empty() { return Ok(oid.into()); }
+    let mut compare = vec!["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", oid, extra, "--"];
+    compare.extend_from_slice(&overlap);
+    if !git::run(dir, &compare).ok {
+        return Err(tr!("core-system-this-discard-backup-is-no-longer").into());
+    }
+    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let file = temp.path().join("index");
+    let env = [("GIT_INDEX_FILE", file.to_str().ok_or(tr!("core-system-the-temporary-index-path-is-not"))?)];
+    checked(git::run_env(dir, &["read-tree", extra], &env))?;
+    let mut remove = vec!["--literal-pathspecs", "update-index", "--force-remove", "--"];
+    remove.extend_from_slice(&overlap);
+    checked(git::run_env(dir, &remove, &env))?;
+    let tree = checked(git::run_env(dir, &["write-tree"], &env))?;
+    let rest = checked(git::run(dir, &["commit-tree", "--no-gpg-sign", &tree, "-m", "Auto stash before discard"]))?;
+    checked(git::run(dir, &["commit-tree", "--no-gpg-sign", &format!("{oid}^{{tree}}"),
+        "-p", base, "-p", index, "-p", &rest, "-m", "Auto stash before discard"]))
 }
 
 fn restore_files(dir: &Path, reference: &str, files: &str) -> git::GitOut {
@@ -128,9 +177,15 @@ fn restore_files(dir: &Path, reference: &str, files: &str) -> git::GitOut {
         return git::GitOut::failed(tr!("core-system-the-files-have-changed-since-the"));
     };
     // Untracked files must not be in the recovered index. Read their paths before changing it.
-    let others = run(&["ls-tree", "-r", "-z", "--name-only", &untracked]);
-    if !others.ok { return others; }
-    let untracked_paths: Vec<_> = others.stdout.split('\0').filter(|path| !path.is_empty()).collect();
+    // A selected rename has only the base and index parents.
+    let parents = git::run(dir, &["show", "-s", "--format=%P", &stash]);
+    if !parents.ok { return parents; }
+    let others = if parents.stdout.split_whitespace().nth(2).is_some() {
+        let output = run(&["ls-tree", "-r", "-z", "--name-only", &untracked]);
+        if !output.ok { return output; }
+        output.stdout
+    } else { String::new() };
+    let untracked_paths: Vec<_> = others.split_terminator('\0').collect();
     // If the historical checkout has already been undone, a new untracked file could be
     // where the backup needs to write. Refuse before updating any of the files.
     let tracked = run(&["ls-files", "-z"]);

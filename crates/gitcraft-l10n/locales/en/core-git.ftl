@@ -445,6 +445,10 @@ core-git-reapply-git-hit-conflicts-look-in = Reapply · Git hit conflicts. Look 
 core-git-reapply-git-restored-the-local-changes = Reapply · Git restored the local changes.
 core-git-reapply-git-did-not-report-a = Reapply · Git did not report a completed restore.
 core-git-pull = Pull · { $branch }
+core-git-pop-kept-index = Applied the working changes and kept the stash because Git could not restore the staged changes.
+core-git-pull-review-changed = The branch, commit, upstream or staging area changed. Review the checkout and pull again.
+core-git-rebase-pull-needs-clean-checkout = Commit or stash your changes before pulling with rebase.
+core-git-preparing-pull = Preparing to pull.
 core-git-preparing-stash-and-pull = Preparing to stash local changes and pull.
 core-git-pull-submodule-update-failed = Submodule update failed. { $detail }
 core-git-pull-could-not-verify-the-stash = Could not verify the stash Git created. Review Stashes before trying to pull again.
@@ -452,7 +456,7 @@ core-git-pull-could-not-check-fetched-paths = Could not check whether the incomi
 core-git-pull-could-not-check-submodule-paths = Could not verify whether the submodule updates would overwrite ignored files. The update stopped before changing their checkouts.
 core-git-submodule-init-path-has-files = The submodule folder { $path } already contains local files. Move them somewhere safe before initializing the submodule.
 core-git-submodule-checkout-changed = The checked-out branch or commit changed before submodules could be updated. Review the current checkout and try again.
-core-git-pull-ignored-path-collision = The pull would overwrite the ignored local path { $file }. Move it somewhere safe before trying again.
+core-git-ignored-path-collision = This operation would overwrite the ignored local path { $file }. Move it somewhere safe before trying again.
 core-git-pull-could-not-check-rebase-directory-rename = A directory rename during the rebase could overwrite the ignored local path { $file }. Move it somewhere safe before trying again.
 core-git-pull-rebase-multiple-heads = A rebase pull needs one upstream branch. Review this branch's upstream settings before trying again.
 core-git-pull-checkout-changed-during-fetch = The checked-out branch or commit changed during the fetch. Refresh the repository and try again.
@@ -462,11 +466,12 @@ core-git-pull-local-changes-kept-in-stash =
     Your local changes are saved in Stashes. Use Review Stash in Activity Log to open them.
 
     { $detail }
-core-git-pull-stashed-local-and-untracked = Stash · Saved local changes, including untracked files.
+core-git-pull-saved-backup = Stash · Saved a backup of local changes.
 core-git-pull-reapplied-local-and-kept-backup = Reapply · Restored the local changes and kept a copy in Stashes.
 core-git-pull-reapply-left-stash = Reapply · Kept the saved changes in Stashes for review.
 core-git-commit-or-unstage-your-staged-changes-2 = Commit or unstage your staged changes before restoring this stashed rename.
 core-git-stash-path-collision = Move or rename { $file } before restoring this stash. Its untracked file would overwrite an existing path.
+core-git-discard-submodule-revision = Discard cannot change the checked-out revision in submodule { $path }. Update the submodule or discard the other files separately.
 core-git-discard-needs-history = Discard requires an initial commit so GitCraft can back up your files. Create a commit first.
 core-git-resolve-the-existing-conflicts-before-restoring = Resolve the existing conflicts before restoring another stash.
 core-git-the-stash-list-changed-select-the = The stash list changed. Select the stash again before restoring it.
@@ -506,6 +511,8 @@ core-git-saved-tag-target-invalid = The saved tag target is invalid. The tag was
 core-git-persistent-undo-unavailable = Could not load persistent Undo at { $path }: { $error }. The existing files are preserved. Fix the storage and restart GitCraft before saving history.
 # Shown when staging, discarding, stashing or reverting part of a diff that leaves whitespace changes out.
 core-git-show-whitespace-changes-to-change-parts = Show all whitespace changes to stage, discard, stash or revert part of this diff.
+core-git-rename-intent-to-add = This rename uses intent-to-add. Stage the rename before stashing it, or undo intent-to-add before discarding both paths.
+core-git-selected-stash-index-changed = The staging area changed while saving the stash. Review the selected files and the saved copy in Stashes.
 core-git-select-paths-first = Select at least one file.
 core-git-resolution-saved-not-staged = Saved { $file } to the working tree, but GitCraft could not stage the resolution. Review the working file and the index. { $message }
 

@@ -2956,7 +2956,7 @@ fn stash_and_pull_keeps_colliding_untracked_files_in_the_saved_stash() {
         assert_eq!(head(dir), old_head);
 
         std::fs::write(dir.join("file.txt"), "local tracked edit\n").unwrap();
-        let outcome = engine.perform_for_desktop(path, Action::StashAndPull { mode: mode.into(), initialize_submodules: false });
+        let outcome = engine.perform_for_desktop(path, Action::StashAndPull { mode: mode.into(), initialize_submodules: false, review: None });
         let crate::actions::DesktopActionResult::PullIntegrated(result) = outcome else { panic!("Expected integration with a retained stash") };
         assert!(!result.ok && result.message.contains(local_file), "{mode}: {}", result.message);
         assert_eq!(head(dir), head(remote.path()));
@@ -3020,7 +3020,7 @@ fn stash_and_pull_reapplies_untracked_files_and_staging_after_a_clean_integratio
         std::fs::write(dir.join("nested/local.txt"), "embedded repository data\n").unwrap();
 
         let engine = Engine::default();
-        let result = engine.perform(dir.to_str().unwrap(), Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false });
+        let result = engine.perform(dir.to_str().unwrap(), Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false, review: None });
         assert_eq!(result.ok, !fail_fetch, "{}", result.message);
         let expected = if fail_fetch { old_head } else { head(remote.path()) };
         assert_eq!(head(dir), expected);
@@ -3072,7 +3072,7 @@ fn stash_and_pull_refuses_to_overwrite_ignored_files_in_each_strategy() {
         git(remote.path(), &["commit", "-qm", "incoming"]);
 
         let engine = Engine::default();
-        let action = || Action::StashAndPull { mode: mode.into(), initialize_submodules: false };
+        let action = || Action::StashAndPull { mode: mode.into(), initialize_submodules: false, review: None };
         let result = engine.perform(dir.to_str().unwrap(), action());
         assert!(!result.ok && result.message.contains("private"), "{mode}/{divergent}: {}", result.message);
         assert_eq!(head(dir), start);
@@ -3116,7 +3116,7 @@ fn stash_and_pull_protects_ignored_files_during_stash_cleanup() {
     let original = git(dir, &["status", "--porcelain=v1", "--ignored"]);
 
     let result = Engine::default().perform(dir.to_str().unwrap(), Action::StashAndPull {
-        mode: "ffonly".into(), initialize_submodules: false,
+        mode: "ffonly".into(), initialize_submodules: false, review: None,
     });
     assert!(!result.ok && result.message.contains("cache"), "{}", result.message);
     assert_eq!(git(dir, &["status", "--porcelain=v1", "--ignored"]), original);
@@ -3147,7 +3147,7 @@ fn stash_and_pull_does_not_integrate_an_upstream_excluded_by_its_fetch_refspec()
     std::fs::write(dir.join("scratch"), "keep local work\n").unwrap();
 
     let result = Engine::default().perform(dir.to_str().unwrap(), Action::StashAndPull {
-        mode: "ffonly".into(), initialize_submodules: false,
+        mode: "ffonly".into(), initialize_submodules: false, review: None,
     });
     assert!(!result.ok, "{}", result.message);
     assert_eq!(head(dir), before);
@@ -3161,7 +3161,7 @@ fn stash_and_pull_does_not_integrate_an_upstream_excluded_by_its_fetch_refspec()
     git(dir, &["config", "--add", "remote.origin.fetch", "^refs/heads/excluded"]);
     git(dir, &["config", "--add", "branch.main.merge", "refs/heads/excluded"]);
     let result = Engine::default().perform(dir.to_str().unwrap(), Action::StashAndPull {
-        mode: "merge".into(), initialize_submodules: false,
+        mode: "merge".into(), initialize_submodules: false, review: None,
     });
     assert!(!result.ok && result.message.contains("refs/heads/excluded"), "{}", result.message);
     assert_eq!(head(dir), before);
@@ -3209,7 +3209,7 @@ fn stash_and_pull_uses_its_upstream_and_checks_the_merged_tree() {
     git(remote.path(), &["add", "incoming"]);
     git(remote.path(), &["commit", "-qm", "new on main"]);
 
-    let result = Engine::default().perform(dir.to_str().unwrap(), Action::StashAndPull { mode: "ff".into(), initialize_submodules: false });
+    let result = Engine::default().perform(dir.to_str().unwrap(), Action::StashAndPull { mode: "ff".into(), initialize_submodules: false, review: None });
     assert!(result.ok, "{}", result.message);
     assert_eq!(git(dir, &["rev-parse", "HEAD^1"]), before);
     assert_eq!(git(dir, &["rev-parse", "HEAD^2"]), head(remote.path()));
@@ -3268,12 +3268,12 @@ fn stash_and_pull_protects_ignored_intermediate_and_relocated_rebase_paths_from_
         std::fs::write(dir.join("scratch.txt"), "untracked local content\n").unwrap();
         let engine = Engine::default();
         if destination.is_none() {
-            let result = engine.perform(dir.join("old").to_str().unwrap(), Action::StashAndPull { mode: "rebase".into(), initialize_submodules: false });
+            let result = engine.perform(dir.join("old").to_str().unwrap(), Action::StashAndPull { mode: "rebase".into(), initialize_submodules: false, review: None });
             assert!(result.ok, "An already-integrated upstream needs no replay: {}", result.message);
             git(remote.path(), &["commit", "--allow-empty", "-qm", "diverge upstream"]);
         }
 
-        let result = engine.perform(dir.join("old").to_str().unwrap(), Action::StashAndPull { mode: "rebase".into(), initialize_submodules: false });
+        let result = engine.perform(dir.join("old").to_str().unwrap(), Action::StashAndPull { mode: "rebase".into(), initialize_submodules: false, review: None });
         if rename_detection {
             assert!(!result.ok && (result.message.contains("private.txt") || result.message.contains("new/")), "{}", result.message);
             assert_eq!(head(dir), before);
@@ -3314,7 +3314,7 @@ fn stash_and_pull_rebases_a_root_file_move_with_unrelated_ignored_files() {
     git(remote.path(), &["commit", "-qm", "move a root file"]);
 
     let result = Engine::default().perform(dir.to_str().unwrap(), Action::StashAndPull {
-        mode: "rebase".into(), initialize_submodules: false,
+        mode: "rebase".into(), initialize_submodules: false, review: None,
     });
     assert!(result.ok, "{}", result.message);
     assert_eq!(git::run(dir, &["rev-parse", "HEAD^"]).stdout.trim(), head(remote.path()));
@@ -3361,7 +3361,7 @@ fn stash_and_pull_restores_local_changes_when_a_submodule_checkout_lags() {
 
     let engine = Engine::default();
     let repo = dir.to_str().unwrap();
-    let result = engine.perform(repo, Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false });
+    let result = engine.perform(repo, Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false, review: None });
     assert!(result.ok, "{}", result.message);
     assert_eq!(head(dir), head(remote.path()));
     assert_eq!(head(&dir.join("module")), module_before);
@@ -3397,7 +3397,7 @@ fn stash_and_pull_restores_local_changes_when_a_submodule_checkout_lags() {
     git(dir, &["config", "submodule.module.update", "none"]);
     git(remote.path(), &["-c", "protocol.file.allow=always", "submodule", "add", source_url.as_str(), "new-module"]);
     git(remote.path(), &["commit", "-qm", "add another submodule"]);
-    let result = engine.perform(repo, Action::StashAndPull { mode: "rebase".into(), initialize_submodules: false });
+    let result = engine.perform(repo, Action::StashAndPull { mode: "rebase".into(), initialize_submodules: false, review: None });
     assert!(result.ok, "{}", result.message);
     assert_eq!(git(&module, &["rev-parse", "HEAD^"]), module_after);
     assert_eq!(std::fs::read_to_string(module.join("local.txt")).unwrap(), "local commit\n");
@@ -3409,7 +3409,7 @@ fn stash_and_pull_restores_local_changes_when_a_submodule_checkout_lags() {
     std::fs::create_dir_all(&new_module).unwrap();
     let local_file = new_module.join("local-file.txt");
     std::fs::write(&local_file, "keep this file\n").unwrap();
-    let blocked = engine.perform(repo, Action::StashAndPull { mode: "rebase".into(), initialize_submodules: true });
+    let blocked = engine.perform(repo, Action::StashAndPull { mode: "rebase".into(), initialize_submodules: true, review: None });
     assert!(!blocked.ok && blocked.message.contains("new-module"), "{}", blocked.message);
     assert_eq!(std::fs::read_to_string(&local_file).unwrap(), "keep this file\n");
     assert!(!new_module.join(".git").exists());
@@ -3423,7 +3423,7 @@ fn stash_and_pull_restores_local_changes_when_a_submodule_checkout_lags() {
     git(dir, &["submodule", "deinit", "--", "new-module"]);
     assert!(!new_module.join(".git").exists());
 
-    let result = engine.perform(repo, Action::StashAndPull { mode: "rebase".into(), initialize_submodules: true });
+    let result = engine.perform(repo, Action::StashAndPull { mode: "rebase".into(), initialize_submodules: true, review: None });
     assert!(result.ok, "{}", result.message);
     assert_eq!(head(&new_module), module_after);
     assert_eq!(head(&module), rebased_module);
@@ -4230,3 +4230,5 @@ mod patch_edges {
 #[path = "regressions/operation_guards.rs"]
 mod operation_guards;
 mod reviewed_work;
+
+mod stash_safety;

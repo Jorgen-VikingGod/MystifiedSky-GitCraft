@@ -8,15 +8,26 @@ fn cannot_check() -> git::GitOut {
 }
 
 pub(super) fn protect_stash_cleanup(dir: &Path, head: &str) -> Result<(), git::GitOut> {
-    let ignored = IgnoredPaths::read(dir)?;
-    if ignored.is_empty() {
-        return Ok(());
-    }
     // Creating a stash restores tracked paths from HEAD. A deleted file can
     // already have been replaced by an ignored directory in the working tree.
     let restored = files::run_bytes(dir, &["diff", "--no-ext-diff", "--no-renames", "--diff-filter=DT",
         "--ignore-submodules=dirty", "--name-only", "-z", head, "--"]).ok_or_else(cannot_check)?;
-    ignored.check(dir, &restored)
+    if restored.is_empty() { return Ok(()); }
+    IgnoredPaths::read(dir)?.check(dir, &restored)?;
+    // ls-files --directory can omit an ignored directory whose exact
+    // name is still tracked as a file. Check only those replacements
+    // without collapsing directories, avoiding a scan of all ignored files.
+    for path in records(&restored) {
+        if !occupied(dir, path)? { continue; }
+        let path = std::str::from_utf8(path).map_err(|_| cannot_check())?;
+        let ignored = files::run_bytes(dir, &["--literal-pathspecs", "ls-files", "--others", "--ignored",
+            "--exclude-standard", "-z", "--", path]).ok_or_else(cannot_check)?;
+        let collision = records(&ignored).next();
+        if let Some(file) = collision {
+            return Err(collision_error(file));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn protect_integration(
@@ -182,7 +193,7 @@ fn parent(path: &[u8]) -> &[u8] {
 }
 
 fn collision_error(path: &[u8]) -> git::GitOut {
-    git::GitOut::failed(&tr!("core-git-pull-ignored-path-collision", file = String::from_utf8_lossy(path)))
+    git::GitOut::failed(&tr!("core-git-ignored-path-collision", file = String::from_utf8_lossy(path)))
 }
 
 fn occupied(dir: &Path, path: &[u8]) -> Result<bool, git::GitOut> {

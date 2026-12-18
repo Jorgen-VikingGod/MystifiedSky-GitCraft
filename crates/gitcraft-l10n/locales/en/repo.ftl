@@ -346,7 +346,7 @@ repo-review-the-servers-reason-and-use =
     { $details }
 repo-open-terminal = Open Terminal
 repo-local-changes-block-the-pull = Local changes block the pull
-repo-confirm-stash-and-pull = Save your local changes, including untracked files, then pull and try to reapply them. GitCraft keeps a copy in Stashes when it saves untracked files or reapplying causes conflicts. Use Review Stash in Activity Log to open the saved copy. Review staging afterward because restored changes may be unstaged.
+repo-confirm-protected-stash-and-pull = Save your local changes, including untracked files, then pull and try to reapply them. GitCraft keeps a copy in Stashes when it saves staged changes or untracked files, or when reapplying causes conflicts. Use Review Stash in Activity Log to open the saved copy. Review staging afterward because restored changes may be unstaged.
 repo-try-stash-and-pull-when-repository-is-ready = This repository is busy. Confirm again when the current operation finishes.
 repo-stash-and-pull = Stash and Pull
 repo-ssh-found-a-different-key-than = SSH found a different key than the one saved for this host. Ask the server administrator to confirm the new fingerprint. Once verified, update the host's entry in your SSH known_hosts file and retry the Git command.

@@ -1,0 +1,1 @@
+Pull protects ignored files and checks that Stash and Pull still targets the branch you reviewed. Stash and Discard All stop before replacing ignored directories. Pull and Pop Stash keep a recoverable copy of staged edits when Git cannot restore the index.

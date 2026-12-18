@@ -3785,7 +3785,7 @@ mod review_tests {
                 gitcraft_core::actions::DesktopActionResult::Performed(result)
             };
             app.handle(super::super::Msg::Acted {
-                tab, path: path.clone(), action: Box::new(Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false }),
+                tab, path: path.clone(), action: Box::new(Action::StashAndPull { mode: "ffonly".into(), initialize_submodules: false, review: None }),
                 quiet: false, dialog_token: None, result,
             });
             assert_eq!(app.hosted_mut(tab).open.is_none(), integrated);

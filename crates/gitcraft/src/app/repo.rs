@@ -852,7 +852,7 @@ fn headless_fetch_and_pull_toolbar_spinners_are_distinct() {
     assert_eq!(spin_for(&Action::FetchRemote { remote: "origin".into() }), Some("fetch"));
     assert_eq!(spin_for(&Action::FetchHistory { remote: "origin".into(), mode: "deepen".into() }), Some("fetch"));
     assert_eq!(spin_for(&Action::Pull { mode: "ff".into(), autostash: None }), Some("pull"));
-    assert_eq!(spin_for(&Action::StashAndPull { mode: "ff".into(), initialize_submodules: false }), Some("pull"));
+    assert_eq!(spin_for(&Action::StashAndPull { mode: "ff".into(), initialize_submodules: false, review: None }), Some("pull"));
     assert_eq!(spin_for(&Action::Undo), None);
 }
 
@@ -866,17 +866,6 @@ pub fn ssh_host_key_problem(message: &str) -> Option<bool> {
         return Some(false);
     }
     None
-}
-
-fn pull_blocked_by_local_changes(message: &str) -> bool {
-    message.lines().any(|line| matches!(line.trim(),
-        "error: Your local changes to the following files would be overwritten by merge:"
-        | "error: The following untracked working tree files would be overwritten by merge:"
-        | "error: The following untracked working tree files would be overwritten by checkout:"
-        | "error: Updating the following directories would lose untracked files in them:"
-        | "error: cannot pull with rebase: You have unstaged changes."
-        | "error: cannot pull with rebase: Your index contains uncommitted changes."
-    ))
 }
 
 fn widgets_kind_primary() -> super::widgets::Kind {
@@ -1641,10 +1630,6 @@ impl App {
                 self.prompt_upstream(tab);
                 true
             }
-            Action::Pull { mode, .. } if !quiet && pull_blocked_by_local_changes(msg) => {
-                self.offer_stash_and_pull(tab, mode.clone(), false);
-                true
-            }
             _ if network(action) && !quiet && ssh_host_key_problem(msg).is_some() => {
                 let changed = ssh_host_key_problem(msg) == Some(true);
                 let instructions = if changed {
@@ -1665,18 +1650,18 @@ impl App {
         }
     }
 
-    fn offer_stash_and_pull(&mut self, tab: u64, mode: String, waiting: bool) {
+    pub(super) fn offer_stash_and_pull(&mut self, tab: u64, mode: String, review: gitcraft_core::actions::PullReview, waiting: bool) {
         let mut dialog = super::dialogs::Dialog::confirm_with(
             tr!("repo-local-changes-block-the-pull"),
-            tr!("repo-confirm-stash-and-pull"),
+            tr!("repo-confirm-protected-stash-and-pull"),
             tr!("repo-stash-and-pull"),
             false,
             move |app, _| {
                 if app.repo(tab).is_some_and(|repo| app.repo_pull_busy(&repo.path)) {
-                    app.offer_stash_and_pull(tab, mode, true);
+                    app.offer_stash_and_pull(tab, mode, review, true);
                 } else {
                     let initialize_submodules = app.repo(tab).is_some_and(|repo| app.auto_update_submodules(&repo.path));
-                    app.act(tab, Action::StashAndPull { mode, initialize_submodules });
+                    app.act(tab, Action::StashAndPull { mode, initialize_submodules, review: Some(review) });
                 }
             },
         );
@@ -1970,7 +1955,14 @@ fn headless_stash_and_pull_is_offered_when_untracked_files_block_a_pull() {
         app.settings.set("autoUpdateSubmodules", initialize_submodules);
         let blocked = ActionResult { ok: false, message: format!("{diagnostic}\n\tcollision\nAborting") };
         let pull = Action::Pull { mode: "ffonly".into(), autostash: Some(true) };
-        assert!(app.after_action(7, &pull, &blocked, false));
+        let review = gitcraft_core::actions::PullReview {
+            branch: "refs/heads/main".into(), head: "abc".into(), upstream: "refs/remotes/origin/main".into(),
+        };
+        app.handle(super::Msg::Acted {
+            tab: 7, path: "/repo".into(), action: Box::new(pull), quiet: false, dialog_token: None,
+            result: gitcraft_core::actions::DesktopActionResult::PullReview { result: blocked.clone(), review: review.clone() },
+        });
+        app.repo_mut(7).unwrap().running = Some("test".into());
         app.busy_repos.push("/repo".into());
         let mut dialog = app.dialog.take().expect("stash confirmation");
         let confirm = dialog.choices.pop().expect("Stash and Pull");
@@ -1982,8 +1974,8 @@ fn headless_stash_and_pull_is_offered_when_untracked_files_block_a_pull() {
         let confirm = dialog.choices.pop().expect("Stash and Pull");
         (confirm.then)(&mut app, &dialog.values);
         let (action, _, _) = app.repo_mut(7).unwrap().queue.pop_back().expect("queued pull");
-        assert!(matches!(&action, Action::StashAndPull { mode, initialize_submodules: initialize }
-            if mode == "ffonly" && *initialize == initialize_submodules));
+        assert!(matches!(&action, Action::StashAndPull { mode, initialize_submodules: initialize, review: Some(selected) }
+            if selected == &review && mode == "ffonly" && *initialize == initialize_submodules));
         assert!(!app.after_action(7, &action, &blocked, false));
     }
 }
@@ -2008,7 +2000,7 @@ fn headless_squash_preference_applies_to_targeted_merges() {
 fn headless_busy_pull_fetch_dispatch_is_rejected() {
     for running in ["pull", "fetch"] {
         for quiet in [false, true] {
-            for action in [Action::Fetch, Action::Pull { mode: "ff".into(), autostash: None }, Action::StashAndPull { mode: "ff".into(), initialize_submodules: false }] {
+            for action in [Action::Fetch, Action::Pull { mode: "ff".into(), autostash: None }, Action::StashAndPull { mode: "ff".into(), initialize_submodules: false, review: None }] {
                 let mut repo = RepoTab::new("/repo");
                 repo.running = Some(running.into());
                 let busy = pull_busy(repo.running.is_some(), &[], &repo.path);

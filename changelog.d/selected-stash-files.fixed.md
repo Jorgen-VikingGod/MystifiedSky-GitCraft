@@ -1,0 +1,1 @@
+Stash file leaves unrelated staged changes out of the stash. Stash and Discard handle edited renames with custom diff prefixes and explain how to resolve intent-to-add renames. Deleting a duplicate stash now targets the selected row.

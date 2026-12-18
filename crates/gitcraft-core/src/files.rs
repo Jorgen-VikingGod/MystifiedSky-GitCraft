@@ -681,7 +681,8 @@ pub(crate) fn stash_renamed_file(dir: &Path, original: &str, file: &str, keep_in
         let patch = folder.join("rename.patch");
         let Some(patch) = patch.to_str() else { return git::GitOut::failed(tr!("core-system-could-not-open-a-temporary-rename")); };
         let output = format!("--output={patch}");
-        let cached = git::run(dir, &["--literal-pathspecs", "diff", "--cached", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", &output, head, "--", original, file]);
+        let cached = git::run(dir, &["--literal-pathspecs", "-c", "diff.noprefix=false", "diff", "--src-prefix=a/", "--dst-prefix=b/",
+            "--cached", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", &output, head, "--", original, file]);
         if !cached.ok { return cached; }
         let patched = git::run_env(dir, &["apply", "--cached", "--whitespace=nowarn", patch], &env);
         if !patched.ok { return patched; }
@@ -726,6 +727,38 @@ pub(crate) fn stash_renamed_file(dir: &Path, original: &str, file: &str, keep_in
         return git::GitOut::failed(&tr!("core-system-git-kept-the-snapshot-in-stashes", message = restore.message()));
     }
     saved
+}
+
+/// A path-limited stash still copies the entire live index. Seed a
+/// temporary index with only the selected entries and let Git clean up
+/// the selected working files. Other staged files remain untouched.
+pub(crate) fn stash_selected_files(dir: &Path, paths: &[String], stash: &[&str]) -> git::GitOut {
+    let staged = git::run(dir, &["write-tree"]);
+    if !staged.ok { return staged; }
+    let staged = staged.stdout.trim();
+    with_head_index(dir, |_, index| {
+        let env = [("GIT_INDEX_FILE", index)];
+        let mut reset = vec!["--literal-pathspecs", "reset", "-q", staged, "--"];
+        reset.extend(paths.iter().map(String::as_str));
+        let prepared = git::run_env(dir, &reset, &env);
+        if !prepared.ok { return prepared; }
+        let saved = git::run_env(dir, stash, &env);
+        if !saved.ok { return saved; }
+        if saved.stdout.lines().any(|line| line.trim() == crate::actions::STASH_NOTHING) {
+            return git::GitOut::failed(tr!("core-git-no-local-changes-to-save"));
+        }
+        let mut verify = vec!["--literal-pathspecs", "diff", "--cached", "--quiet", "--no-ext-diff", staged, "--"];
+        verify.extend(paths.iter().map(String::as_str));
+        if !git::run(dir, &verify).ok {
+            return git::GitOut::failed(tr!("core-git-selected-stash-index-changed"));
+        }
+        reset[3] = "HEAD";
+        let cleaned = git::run(dir, &reset);
+        if !cleaned.ok {
+            return git::GitOut::failed(&tr!("core-system-git-kept-the-snapshot-in-stashes", message = cleaned.message()));
+        }
+        saved
+    })
 }
 
 pub fn stash_untracked(dir: &Path, message: &str) -> git::GitOut {
