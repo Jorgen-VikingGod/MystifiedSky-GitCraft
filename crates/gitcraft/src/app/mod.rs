@@ -1325,6 +1325,11 @@ impl App {
                 if pull_integrated && self.repo(tab).is_some_and(|repo| same_folder(&repo.path, &path)) {
                     self.invalidate_open_prs(tab);
                 }
+                if matches!(*action, Action::LfsInstall | Action::LfsTrack { .. } | Action::LfsUntrack { .. })
+                    && let Some(p) = self.prefs.as_mut()
+                {
+                    p.lfs = None;
+                }
                 // The submodule list in Preferences is read again only after the change is in place, so a frame drawn
                 // meanwhile can't fill the cache with the old list.
                 if matches!(*action, Action::SubmoduleAdd { .. } | Action::SubmoduleSetUrl { .. } | Action::SubmoduleUpdate { .. } | Action::AutoUpdateSubmodules | Action::SubmoduleRemove { .. })

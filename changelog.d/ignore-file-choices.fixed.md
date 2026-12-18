@@ -1,0 +1,1 @@
+Ignoring a file respects later exceptions, and GitCraft checks whether it can stop tracking the selection before changing .gitignore. The extension shortcut explains that only the selected file leaves the index.

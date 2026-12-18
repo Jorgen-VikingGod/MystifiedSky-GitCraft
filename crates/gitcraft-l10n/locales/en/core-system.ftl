@@ -228,6 +228,8 @@ core-system-resolve-the-linked-submodule-folder-before = Resolve the linked subm
 core-system-gitmodules-changed-since-this-review-open = .gitmodules changed since this review. Open the submodule details again.
 # "git lfs install" is a command; keep it as is.
 core-system-this-revision-uses-git-lfs = This revision uses Git LFS. Install Git LFS, run git lfs install, then retry checkout.
+core-system-lfs-rule-unavailable = GitCraft cannot identify a single .gitattributes rule for { $pattern }. Refresh the patterns or edit the source file directly.
+core-system-lfs-rule-still-present = Git LFS still lists { $pattern }. Check its source .gitattributes file.
 core-system-git-lfs-version-check-timed-out = Git LFS version check timed out.
 core-system-could-not-check-the-target-tree = Could not check the target tree for Git LFS attributes.
 core-system-could-not-read-the-target-trees = Could not read the target tree's Git LFS attributes.
@@ -242,6 +244,7 @@ core-system-the-git-lfs-lock-server-did = The Git LFS lock server did not respon
 core-system-the-git-lfs-server-did-not = The Git LFS server did not return verified lock ownership.
 core-system-missing-git-lfs-lock-id = Missing Git LFS lock ID.
 core-system-missing-git-lfs-lock-path = Missing Git LFS lock path.
+core-system-ignore-overridden = Added { $pattern } to .gitignore, but Git still reports the path as visible. Check for exceptions in nested .gitignore files.
 core-system-an-ignore-rule-must-be-a = An ignore rule must be a single text line.
 core-system-could-not-read-gitignore-its-contents = Could not read .gitignore; its contents were kept: { $error }
 core-system-this-gitignore-contains-binary-or-unsupported = This .gitignore contains binary or unsupported encoded data. Its contents were kept.

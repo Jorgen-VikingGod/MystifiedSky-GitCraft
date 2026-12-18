@@ -470,6 +470,7 @@ commands-discard = Discard
 commands-discard-changes-2 = Discard changes?
 commands-ignore-this-file = Ignore this file
 commands-ignore-all-files-in = Ignore all files in "{ $folder }"
+commands-ignore-extension-untrack-selected = Ignore new { $extension } files and stop tracking only this file
 commands-ignore-all-files-with-extension = Ignore all files with extension { $extension }
 commands-ignore = Ignore
 commands-ignore-and-stop-tracking = Ignore and stop tracking

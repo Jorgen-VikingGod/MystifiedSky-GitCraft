@@ -1,0 +1,1 @@
+Git LFS extension shortcuts treat brackets and other pattern characters literally. Untrack updates the original .gitattributes file, including nested and lockable rules, and checks that the rule was removed.

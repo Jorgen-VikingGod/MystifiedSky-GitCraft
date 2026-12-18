@@ -2321,7 +2321,6 @@ impl App {
                         ui.label(egui::RichText::new(tr!("prefs-initialized-for-this-repository")).size(13.0).color(GOOD));
                     } else if pbutton(ui, tr!("prefs-initialize-lfs"), Kind::Primary, true) {
                         self.act(tab, Action::LfsInstall);
-                        pui.lfs = None;
                     }
                 });
                 row(ui, tr!("prefs-tracked-patterns"), "", None, None, true, |ui| {
@@ -2334,7 +2333,6 @@ impl App {
                                 ui.label(egui::RichText::new(pat).monospace().size(12.5).color(c.fg));
                                 if pbutton(ui, tr!("prefs-untrack"), Kind::Default, true) {
                                     self.act(tab, Action::LfsUntrack { pattern: pat.clone() });
-                                    pui.lfs = None;
                                 }
                             });
                         }
@@ -2348,7 +2346,6 @@ impl App {
                         let pattern = buf.trim().to_owned();
                         pui.buffers.remove("lfs_track");
                         self.act(tab, Action::LfsTrack { pattern, lockable: false });
-                        pui.lfs = None;
                     }
                 });
                 row(ui, tr!("prefs-lfs-files"), "", None, None, false, |ui| {

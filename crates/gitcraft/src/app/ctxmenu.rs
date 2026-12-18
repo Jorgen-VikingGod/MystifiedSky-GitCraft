@@ -803,11 +803,16 @@ impl App {
             ign.push(item(tr!("commands-ignore-all-files-in", folder = dir), ignore(literal_ignore_path(&dir), vec![dir.clone()])));
         }
         if let Some(ext) = &ext {
-            ign.push(item(tr!("commands-ignore-all-files-with-extension", extension = ext), ignore(extension_ignore_pattern(ext), vec![f.clone()])));
+            let label = if tracked {
+                tr!("commands-ignore-extension-untrack-selected", extension = ext)
+            } else {
+                tr!("commands-ignore-all-files-with-extension", extension = ext)
+            };
+            ign.push(item(label, ignore(extension_ignore_pattern(ext), vec![f.clone()])));
         }
         items.push(sub(if tracked { tr!("commands-ignore-and-stop-tracking") } else { tr!("commands-ignore") }, ign));
         if let Some(ext) = &ext {
-            items.push(item(tr!("commands-track-files-with-git-lfs", extension = ext), act(tab, Action::LfsTrack { pattern: format!("*{ext}"), lockable: false })));
+            items.push(item(tr!("commands-track-files-with-git-lfs", extension = ext), act(tab, Action::LfsTrack { pattern: lfs_extension_pattern(ext), lockable: false })));
         }
         if !in_commit {
             let untracked = !staged && !tracked;
@@ -824,7 +829,7 @@ impl App {
                 item(tr!("commands-unlock-file"), act(tab, Action::LfsUnlock { path: f.clone(), force: false })),
             ];
             if let Some(ext) = &ext {
-                lfs.push(item(tr!("commands-track-this-extension-and-require-a"), act(tab, Action::LfsTrack { pattern: format!("*{ext}"), lockable: true })));
+                lfs.push(item(tr!("commands-track-this-extension-and-require-a"), act(tab, Action::LfsTrack { pattern: lfs_extension_pattern(ext), lockable: true })));
             }
             items.push(sub(tr!("commands-git-lfs"), lfs));
             let tool = self.settings.string("diffTool", "");
@@ -946,6 +951,20 @@ pub fn literal_ignore_path(path: &str) -> String {
     ignore_pattern("/", path)
 }
 
+// LFS converts backslashes to slashes on Windows. A one-character
+// bracket expression keeps each glob metacharacter literal on every OS.
+fn lfs_extension_pattern(extension: &str) -> String {
+    let mut pattern = String::from("*");
+    for ch in extension.chars() {
+        if matches!(ch, '[' | ']' | '*' | '?') {
+            pattern.extend(['[', ch, ']']);
+        } else {
+            pattern.push(ch);
+        }
+    }
+    pattern
+}
+
 fn extension_ignore_pattern(extension: &str) -> String {
     ignore_pattern("*", extension)
 }
@@ -964,6 +983,27 @@ fn ignore_pattern(prefix: &str, literal: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lfs_extension_shortcuts_only_match_the_literal_extension() {
+        assert_eq!(lfs_extension_pattern(".a?*"), "*.a[?][*]");
+        let folder = tempfile::tempdir().unwrap();
+        let d = folder.path();
+        let git = |args: &[&str]| gitcraft_core::git::run(d, args);
+        assert!(git(&["init", "-q"]).ok);
+        if !git(&["lfs", "version"]).ok { return; }
+        for lockable in [false, true] {
+            let result = gitcraft_core::actions::Engine::default().perform(&d.to_string_lossy(),
+                Action::LfsTrack { pattern: lfs_extension_pattern(".[ab]"), lockable });
+            assert!(result.ok, "{}", result.message);
+            let attrs = git(&["check-attr", "filter", "lockable", "--", "x.[ab]", "x.a", "x.b"]);
+            assert!(attrs.stdout.contains("x.[ab]: filter: lfs"), "{}", attrs.stdout);
+            assert_eq!(attrs.stdout.contains("x.[ab]: lockable: set"), lockable);
+            assert!(attrs.stdout.contains("x.a: filter: unspecified"));
+            assert!(attrs.stdout.contains("x.b: filter: unspecified"));
+            std::fs::remove_file(d.join(".gitattributes")).unwrap();
+        }
+    }
 
     #[test]
     fn ignore_patterns_are_literal() {
