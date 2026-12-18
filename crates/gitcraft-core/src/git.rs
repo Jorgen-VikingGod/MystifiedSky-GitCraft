@@ -128,6 +128,22 @@ pub fn try_worktrees(dir: &Path) -> Result<Vec<Worktree>, String> {
     Ok(parse_worktrees(&out.stdout))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagTarget { Commit, Blob, Tree, Unknown }
+
+#[derive(Clone, Debug)]
+pub struct TagDetails {
+    /// Identity of the tag itself, even when a new annotation points at the same commit.
+    pub object_id: String,
+    pub target: TagTarget,
+}
+
+impl RepoData {
+    pub fn points_to_commit(&self, reference: &GitRef) -> bool {
+        self.tags.get(&reference.full).is_none_or(|tag| tag.target == TagTarget::Commit)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RepoData {
     #[serde(skip)]
@@ -137,6 +153,8 @@ pub struct RepoData {
     pub history_date_order: bool,
     pub commits: Vec<Commit>,
     pub refs: Vec<GitRef>,
+    #[serde(skip)]
+    pub tags: HashMap<String, TagDetails>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<String>,
@@ -838,8 +856,9 @@ pub fn smart_refs(dir: &Path) -> Vec<String> {
             v.push(up);
         }
     }
-    if let Some(t) = crate::extras::default_target(dir) {
-        v.push(t);
+    if let Some(target) = crate::extras::default_target(dir) {
+        let prefix = if target.contains('/') { "refs/remotes/" } else { "refs/heads/" };
+        v.push(format!("{prefix}{target}"));
     }
     v.dedup();
     v
@@ -850,10 +869,13 @@ pub fn smart_refs(dir: &Path) -> Vec<String> {
 /// the history view keeps (see load_view).
 pub fn walkable_refs(dir: &Path) -> Vec<String> {
     // Names only: asking for object types makes for-each-ref stop at a ref whose object is missing.
-    let names: Vec<String> = run(dir, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"])
+    let names: Vec<String> = run(dir, &["for-each-ref", "--format=%(refname)%1f%(symref)", "refs/heads", "refs/remotes", "refs/tags"])
         .stdout
         .lines()
-        .map(|l| l.trim().to_string())
+        .filter_map(|line| {
+            let (name, target) = line.split_once('\x1f')?;
+            (!remote_head_pointer(name, target)).then(|| name.to_owned())
+        })
         .filter(|l| !l.is_empty())
         .collect();
     if names.is_empty() {
@@ -868,8 +890,41 @@ pub fn walkable_refs(dir: &Path) -> Vec<String> {
     names.into_iter().zip(answers.lines()).filter(|(_, a)| !a.ends_with(" missing") && !a.trim().is_empty()).map(|(n, _)| n).collect()
 }
 
-/// Leaves the remotes' HEAD pointers (origin/HEAD...) out of `git log --remotes`.
-pub const REMOTE_HEAD_EXCLUDE: &str = "--exclude=*/HEAD";
+fn remote_head_pointer(name: &str, target: &str) -> bool {
+    !target.is_empty() && name.starts_with("refs/remotes/") && name.ends_with("/HEAD")
+}
+
+fn history_tips(dir: &Path, view: &RefView, requested: &[String]) -> GitOut {
+    if !view.solo.is_empty() {
+        // rev-parse --revs-only stops at the first stale ref. cat-file
+        // answers every request, including those after a missing upstream.
+        let input: String = requested.iter().filter(|r| !r.contains(['\0', '\r', '\n']))
+            .map(|r| format!("{r}^{{commit}}\n")).collect();
+        let command = git_command(dir, &["cat-file", "--batch-check=%(objectname)"]);
+        let result = crate::read_jobs::run(command, 64 * 1024 * 1024, Some(input.into_bytes()));
+        if !result.ok { return result; }
+        return GitOut::with(result.stdout.lines()
+            .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .collect::<Vec<_>>().join("\n"));
+    }
+    // A symbolic alias must not bring back a hidden tip. Without hidden
+    // remote branches, duplicate tips are harmless and no extra read is needed.
+    let mut aliases = Vec::new();
+    if view.hidden.iter().any(|r| r.starts_with("refs/remotes/")) {
+        let refs = run(dir, &["for-each-ref", "--format=%(refname)%1f%(symref)", "refs/remotes"]);
+        for (name, target) in refs.stdout.lines().filter_map(|line| line.split_once('\x1f')) {
+            if remote_head_pointer(name, target) {
+                aliases.push(format!("--exclude={}", name.trim_start_matches("refs/remotes/")));
+            }
+        }
+    }
+    let mut args = vec!["rev-parse", "--revs-only"];
+    for revision in requested {
+        if revision == "--remotes" { args.extend(aliases.iter().map(String::as_str)); }
+        args.push(revision);
+    }
+    run(dir, &args)
+}
 
 /// Arguments for `git log` that select the commits the graph should show.
 pub fn log_revs(view: &RefView) -> Vec<String> {
@@ -883,12 +938,6 @@ pub fn log_revs(view: &RefView) -> Vec<String> {
             if let Some(short) = h.strip_prefix(prefix) {
                 out.push(format!("--exclude={short}"));
             }
-        }
-        // A remote's HEAD only points at one of its branches (already listed, and never shown as a label). When it
-        // points nowhere (an empty or stale refs/remotes/origin/HEAD), `git log --remotes` stops with
-        // "fatal: bad object origin/HEAD" and the graph came up empty, so leave it out.
-        if flag == "--remotes" {
-            out.push(REMOTE_HEAD_EXCLUDE.to_string());
         }
         out.push(flag.to_string());
     }
@@ -929,14 +978,12 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
     // branches first) and the status take longest, so they start first.
     let ((revs, log, mut date_order), refs, head, head_sha, st, wt, sm, remotes, work, gitdir) = std::thread::scope(|s| {
         let log = s.spawn(crate::read_jobs::inherit(|| {
-            let mut resolve_args = vec!["rev-parse", "--revs-only"];
-            resolve_args.extend(requested_revs.iter().map(String::as_str));
             // Where the history is slow to read and unfiltered, what else it depends on is read
             // alongside the branch tips, so an unchanged first page can be reused.
             let common = files.common.as_deref().filter(|_| filters.is_empty() && path.is_none());
             let (resolved, state) = std::thread::scope(|inner| {
                 let state = common.filter(|_| history_is_slow(dir)).map(|common| inner.spawn(crate::read_jobs::inherit(move || history_state(dir, common))));
-                let resolved = run(dir, &resolve_args);
+                let resolved = history_tips(dir, view, &requested_revs);
                 (resolved, state.and_then(|state| state.join().ok().flatten()))
             });
             if resolved.ok {
@@ -985,7 +1032,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
                 dir,
                 &[
                     "for-each-ref",
-                    "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(symref)",
+                    "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(symref)%1f%(objecttype)%1f%(*objecttype)",
                     "refs/heads",
                     "refs/remotes",
                     "refs/tags",
@@ -1010,6 +1057,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
     // Refs that point at another ref (`refs/heads/alias` -> `refs/heads/main`): HEAD on one of them is
     // left to Git, which follows the chain to the branch it ends at.
     let mut symbolic: Vec<String> = Vec::new();
+    let mut nested_tags = Vec::new();
     for line in refs.stdout.lines() {
         let f: Vec<&str> = line.split('\x1f').collect();
         if f.len() < 5 {
@@ -1023,17 +1071,49 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
         let (kind, name) = if let Some(n) = full.strip_prefix("refs/heads/") {
             (RefKind::Local, n.to_string())
         } else if let Some(n) = full.strip_prefix("refs/remotes/") {
-            if n.ends_with("/HEAD") {
-                continue;
-            }
+            if remote_head_pointer(&full, f.get(5).copied().unwrap_or_default()) { continue; }
             (RefKind::Remote, n.to_string())
         } else if let Some(n) = full.strip_prefix("refs/tags/") {
+            let target_type = f.get(if f[2].is_empty() { 6 } else { 7 }).copied();
+            let target = match target_type {
+                Some("commit") => TagTarget::Commit,
+                Some("blob") => TagTarget::Blob,
+                Some("tree") => TagTarget::Tree,
+                Some("tag") => {
+                    nested_tags.push(d.refs.len());
+                    TagTarget::Unknown
+                }
+                _ => TagTarget::Unknown,
+            };
+            d.tags.insert(full.clone(), TagDetails { object_id: f[1].to_owned(), target });
             (RefKind::Tag, n.to_string())
         } else {
             continue;
         };
         let (ahead, behind) = parse_track(f[4]);
         d.refs.push(GitRef { name, full, sha, kind, upstream: f[3].to_string(), upstream_gone: f[4] == "[gone]", ahead, behind });
+    }
+
+    // for-each-ref peels only one layer. Resolve nested tags in one batch
+    // using immutable object ids from the same listing.
+    if !nested_tags.is_empty() {
+        let input: String = nested_tags.iter().map(|&i| format!("{}^{{}}\n", d.refs[i].sha)).collect();
+        let command = git_command(dir, &["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+        let out = crate::read_jobs::run(command, 64 * 1024 * 1024, Some(input.into_bytes()));
+        if out.ok {
+            for (index, line) in nested_tags.into_iter().zip(out.stdout.lines()) {
+                let Some((sha, kind)) = line.split_once(' ') else { continue };
+                let reference = &mut d.refs[index];
+                let Some(tag) = d.tags.get_mut(&reference.full) else { continue };
+                tag.target = match kind {
+                    "commit" => TagTarget::Commit,
+                    "tree" => TagTarget::Tree,
+                    "blob" => TagTarget::Blob,
+                    _ => continue,
+                };
+                reference.sha = sha.to_owned();
+            }
+        }
     }
 
     // The branch and commit HEAD names, from HEAD's file and the refs just listed when those

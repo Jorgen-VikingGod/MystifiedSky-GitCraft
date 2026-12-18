@@ -632,6 +632,7 @@ impl App {
                 if let Some(v) = self.repo(tab).and_then(|r| r.view.as_ref()) {
                     let source = pal.pair_source.as_ref().and_then(|full| v.data.refs.iter().find(|reference| &reference.full == full));
                     for reference in &v.data.refs {
+                        if !v.data.points_to_commit(reference) { continue; }
                         let action = match (pal.mode, source) {
                             (Picker::BranchSource, _) if reference.kind != RefKind::Tag => PaletteAction::BranchSource(reference.full.clone()),
                             (Picker::BranchTarget, Some(source)) if reference.full != source.full
@@ -693,7 +694,7 @@ impl App {
         {
             fallback = true;
             let query = q.trim().to_lowercase();
-            for reference in view.data.refs.iter().filter(|r| r.name.to_lowercase().contains(&query)) {
+            for reference in view.data.refs.iter().filter(|r| view.data.points_to_commit(r) && r.name.to_lowercase().contains(&query)) {
                 use gitcraft_core::git::RefKind;
                 let (group, action, priority) = match reference.kind {
                     RefKind::Tag => ("", PaletteAction::Reveal(reference.sha.clone()), 4_000),

@@ -506,7 +506,12 @@ impl App {
         }
         let full = r.full.clone();
         let solo = self.solo_refs(&repo.path).contains(&full);
-        items.push(item(if solo { tr!("commands-stop-solo") } else { tr!("commands-solo") }, move |app| app.toggle_ref_list(tab, "solo", &full)));
+        let commit = repo.data.points_to_commit(r);
+        if !commit {
+            items = items.into_iter().map(|entry| off(entry, false)).collect();
+        }
+        items.push(off(item(if solo { tr!("commands-stop-solo") } else { tr!("commands-solo") },
+            move |app| app.toggle_ref_list(tab, "solo", &full)), commit || solo));
         let (path, full, tag) = (repo.path.clone(), r.full.clone(), name.clone());
         items.push(item(tr!("commands-show-annotation"), move |app| {
             app.spawn(move || {
@@ -533,9 +538,11 @@ impl App {
             items.push(Entry::Separator);
         }
         items.push(danger(tr!("commands-delete-locally", name = name), act(tab, Action::DeleteTag { name: name.clone() })));
-        let hidden = self.hidden_refs(&repo.path).contains(&r.full);
-        let full = r.full.clone();
-        items.push(item(if hidden { tr!("commands-show-in-the-graph") } else { tr!("commands-hide-in-the-graph") }, move |app| app.toggle_ref_list(tab, "hidden", &full)));
+        if commit {
+            let hidden = self.hidden_refs(&repo.path).contains(&r.full);
+            let full = r.full.clone();
+            items.push(item(if hidden { tr!("commands-show-in-the-graph") } else { tr!("commands-hide-in-the-graph") }, move |app| app.toggle_ref_list(tab, "hidden", &full)));
+        }
         items.push(Entry::Separator);
         let n = name.clone();
         items.push(item(tr!("commands-copy-tag-name"), move |app| app.copy(&n)));
@@ -1197,6 +1204,28 @@ mod tests {
         render(&mut app, vec![egui::Event::PointerMoved(action), click(true)]);
         render(&mut app, vec![click(false)]);
         assert_eq!(app.dialog.as_ref().unwrap().title, "Action selected");
+    }
+
+    #[test]
+    fn noncommit_tags_disable_history_actions_but_keep_management() {
+        use gitcraft_core::git::{RepoData, TagDetails, TagTarget};
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        let tag = GitRef { name: "document".into(), full: "refs/tags/document".into(), sha: "abc1234".into(),
+            kind: RefKind::Tag, upstream: String::new(), upstream_gone: false, ahead: 0, behind: 0 };
+        let mut data = RepoData { head_branch: Some("main".into()), ..Default::default() };
+        data.tags.insert(tag.full.clone(), TagDetails { object_id: tag.sha.clone(), target: TagTarget::Blob });
+        let view = RepoView { path: "repo".into(), name: String::new(), data, graph: Default::default(),
+            history_cursor: None, undo: Default::default() };
+        let menu = app.tag_menu(1, &view, &tag);
+        let enabled = |matches: fn(&str) -> bool| menu.iter().find_map(|entry| match entry {
+            Entry::Item { label, enabled, .. } if matches(label) => Some(*enabled),
+            _ => None,
+        });
+        assert_eq!(enabled(|s| gitcraft_l10n::mentions!(s, "commands-checkout-the-commit-at", name)), Some(false));
+        assert_eq!(enabled(|s| gitcraft_l10n::is_message!(s, "commands-solo")), Some(false));
+        assert_eq!(enabled(|s| gitcraft_l10n::is_message!(s, "commands-show-annotation")), Some(true));
+        assert_eq!(enabled(|s| gitcraft_l10n::mentions!(s, "commands-delete-locally", name)), Some(true));
     }
 
     #[test]

@@ -1,0 +1,1 @@
+Tags that point to files or trees show their target type and keep tag management available. Recreated tags show their new annotations. Smart Branch Visibility and Solo keep valid branches after a missing ref, and real remote branches ending in /HEAD stay visible.

@@ -755,22 +755,34 @@ impl App {
                     }
                     SidebarSection::Tags => {
                         if !tags.is_empty() {
-                            let tag_full: Vec<GitRef> = tags.iter().map(|r| (*r).clone()).collect();
+                            let tag_full: Vec<GitRef> = tags.iter().filter(|r| v.data.points_to_commit(r)).map(|r| (*r).clone()).collect();
                             let resp = section(ui, tr!("panels-tags-heading"), Icon::Tag, Some(tags.len()), expansion.section("tags"), None, &mut |_| {});
                             if resp.0 {
                                 toggled = Some("tags");
                             }
-                            self.hide_all_menu(&resp.1, tab, v, &tag_full, "tag", later);
+                            if !tag_full.is_empty() {
+                                self.hide_all_menu(&resp.1, tab, v, &tag_full, "tag", later);
+                            }
                             if expansion.section("tags") {
                                 for t in &tags {
                                     let id = egui::Id::unique(("ref", &t.full));
                                     let selected = selected_row == Some(id);
-                                    let resp = selectable_row(ui, 1, Icon::Tag, &t.name, None, false, None, selected);
-                                    // An annotated tag shows its message under the pointer.
-                                    let resp = if resp.hovered() && let Some(note) = tag_annotation(ui.ctx(), &v.path, &t.full) { resp.on_hover_text(note) } else { resp };
+                                    use gitcraft_core::git::TagTarget;
+                                    let tag = v.data.tags.get(&t.full);
+                                    let target = match tag.map(|tag| tag.target) {
+                                        Some(TagTarget::Tree) => Some(tr!("panels-tag-target-tree")),
+                                        Some(TagTarget::Blob) => Some(tr!("panels-tag-target-file")),
+                                        Some(TagTarget::Unknown) => Some(tr!("panels-tag-target-unknown")),
+                                        _ => None,
+                                    };
+                                    let resp = selectable_row(ui, 1, Icon::Tag, &t.name, target, false, None, selected);
+                                    let resp = if resp.hovered()
+                                        && let Some(tag) = tag.filter(|tag| tag.object_id != t.sha)
+                                        && let Some(note) = tag_annotation(ui.ctx(), &v.path, &tag.object_id)
+                                    { resp.on_hover_text(note) } else { resp };
                                     if resp.clicked() {
                                         selected_row = Some(id);
-                                        select_sha = Some(t.sha.clone());
+                                        if v.data.points_to_commit(t) { select_sha = Some(t.sha.clone()); }
                                     }
                                     let t2 = (*t).clone();
                                     ctxmenu::attach_row(ui, &resp, selected, later, || self.branch_menu(tab, v, &t2));
@@ -1037,14 +1049,14 @@ impl App {
     }
 }
 
-/// The message of an annotated tag (`refs/tags/…`), read once in the background; `None` while it is read and for a
-/// lightweight tag.
-pub(crate) fn tag_annotation(ctx: &egui::Context, repo: &str, full: &str) -> Option<String> {
+/// Cache by immutable tag object, since names and even the peeled
+/// commit can stay the same when an annotation changes.
+pub(crate) fn tag_annotation(ctx: &egui::Context, repo: &str, object: &str) -> Option<String> {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
     type Notes = Mutex<HashMap<(String, String), Option<Option<String>>>>;
     static NOTES: LazyLock<Notes> = LazyLock::new(Default::default);
-    let key = (repo.to_owned(), full.to_owned());
+    let key = (repo.to_owned(), object.to_owned());
     let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
     match notes.get(&key) {
         Some(Some(note)) => return note.clone(),
@@ -1054,7 +1066,9 @@ pub(crate) fn tag_annotation(ctx: &egui::Context, repo: &str, full: &str) -> Opt
     notes.insert(key.clone(), None);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let note = read_tag_annotation(&key.0, &key.1);
+        let out = gitcraft_core::git::run(std::path::Path::new(&key.0), &["cat-file", "tag", &key.1]);
+        let note = out.stdout.split_once("\n\n").filter(|_| out.ok)
+            .map(|(_, text)| text.trim().to_owned()).filter(|text| !text.is_empty());
         NOTES.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Some(note));
         ctx.request_repaint();
     });
@@ -1713,6 +1727,36 @@ mod tests {
         assert!(compact_upstream_badge(110.0, 85.0));
         assert!(!compact_upstream_badge(200.0, 85.0));
         assert!(compact_upstream_badge(200.0, 160.0));
+    }
+
+    #[test]
+    fn tag_hover_follows_annotation_identity_on_the_same_commit() {
+        let folder = tempfile::tempdir().unwrap();
+        let d = folder.path();
+        let run = |args: &[&str]| {
+            let out = gitcraft_core::git::run(d, args);
+            assert!(out.ok, "{}", out.message());
+            out.stdout
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        run(&["commit", "--allow-empty", "-qm", "initial"]);
+        let ctx = egui::Context::default();
+        for message in ["first notes", "updated notes"] {
+            run(&["tag", "-fa", "release", "-m", message]);
+            let object = run(&["rev-parse", "refs/tags/release"]);
+            let start = std::time::Instant::now();
+            loop {
+                if let Some(note) = super::tag_annotation(&ctx, &d.to_string_lossy(), object.trim()) {
+                    assert_eq!(note, message);
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 10, "annotation read timed out");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
     }
 
     #[test]

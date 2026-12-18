@@ -99,6 +99,9 @@ panels-compare = Compare
 panels-compare-with = Compare { $file } with { $target }
 panels-compare-2 = Compare { $file }
 # A section heading in the left panel.
+panels-tag-target-tree = Tree
+panels-tag-target-file = File
+panels-tag-target-unknown = Unavailable
 panels-tags-heading = TAGS
 panels-add-submodule = Add Submodule
 # A section heading in the left panel.
