@@ -669,3 +669,6 @@ prefs-ai-custom-url = URL tùy chỉnh
 prefs-ai-server-help = Dùng bất kỳ máy chủ tương thích với OpenAI nào hoặc chọn một cấu hình có sẵn. Mỗi tùy chọn lưu URL, khóa và các mô hình riêng.
 prefs-ai-custom-url-help = Nhập địa chỉ máy chủ, địa chỉ cơ sở API /v1 hoặc URL đầy đủ của /chat/completions.
 prefs-ai-preset-url-help = Để trống để dùng { $url } hoặc nhập địa chỉ máy chủ của bạn.
+prefs-profile-multiple-authors = Git có nhiều giá trị cho { $key }. Hãy chọn một giá trị trước khi chuyển hồ sơ.
+prefs-profile-save-pending = Tùy chọn đang ở chế độ chỉ đọc. GitCraft sẽ thử lưu lại việc chuyển hồ sơ và các chỉnh sửa của bạn khi có thể ghi trở lại.
+prefs-profile-changed-retry = Tùy chọn đã thay đổi trong cửa sổ khác. Hãy kiểm tra hồ sơ hiện tại rồi thử lại.

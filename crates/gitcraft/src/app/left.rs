@@ -30,6 +30,12 @@ pub struct SideData {
     pub remotes: Vec<gitcraft_core::manage::Remote>,
 }
 
+impl SideData {
+    fn conflict_count(&self) -> usize {
+        self.conflicts.as_ref().map_or(0, |(check, _)| check.files.len())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct SideRequest {
     generation: u64,
@@ -118,6 +124,54 @@ impl FocusSection {
     }
 }
 
+// Section keys are stable across languages. A colon separates a remote name (which
+// can contain slashes) from a folder path, since Git ref names cannot contain it.
+struct SidebarExpansion<'a> {
+    saved: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    filtering: bool,
+    focus: Option<FocusSection>,
+    conflicts: bool,
+    change: Option<(String, Option<bool>)>,
+}
+
+impl<'a> SidebarExpansion<'a> {
+    fn read(settings: &'a crate::settings::Store, path: &str, filtering: bool, focus: Option<FocusSection>, conflicts: bool) -> Self {
+        let saved = settings.sidebar_expansion(path);
+        Self { saved, filtering, focus, conflicts, change: None }
+    }
+
+    fn section(&self, key: &str) -> bool {
+        if let Some(section) = self.focus {
+            return section.key() == key;
+        }
+        self.filtering || self.saved.and_then(|s| s.get(key)?.as_bool()).unwrap_or(key == "teams" && self.conflicts)
+    }
+
+    fn toggle_section(&mut self, key: &str) {
+        if !self.filtering && self.focus.is_none() {
+            self.change = Some((key.to_owned(), Some(!self.section(key))));
+        }
+    }
+
+    fn expanded(&self, key: &str) -> bool {
+        self.filtering || self.saved.and_then(|s| s.get(key)?.as_bool()).unwrap_or(true)
+    }
+
+    fn toggle_tree(&mut self, key: &str) {
+        if !self.filtering {
+            // Remotes and folders default to expanded. Keep only collapsed ones.
+            self.change = Some((key.to_owned(), self.expanded(key).then_some(false)));
+        }
+    }
+
+    fn save(self, profile: &str, path: String, later: &mut Vec<Later>) {
+        if let Some((key, value)) = self.change {
+            let profile = profile.to_owned();
+            later.push(Box::new(move |app| app.settings.set_sidebar_expansion(profile, path, key, value)));
+        }
+    }
+}
+
 fn section_contents(ui: &mut Ui, scope: FocusSection, focus: Option<FocusSection>, height: f32, add: impl FnOnce(&mut Ui)) {
     if focus == Some(scope) {
         egui::ScrollArea::vertical().id_salt(("focused-sidebar", scope)).max_height(height).auto_shrink([false, true]).show(ui, add);
@@ -130,7 +184,7 @@ impl App {
     fn visible_sidebar_sections(&self, tab: Option<u64>, repo: Option<&RepoTab>) -> Vec<SidebarSection> {
         let hosted = tab.and_then(|tab| self.hosted.get(&tab));
         SidebarLayout::read(&self.settings).visible(|section| match section {
-            SidebarSection::Teams => repo.and_then(|repo| repo.side.conflicts.as_ref()).is_some_and(|(check, _)| !check.files.is_empty()),
+            SidebarSection::Teams => repo.is_some_and(|repo| repo.side.conflict_count() > 0),
             SidebarSection::PullRequests => hosted.is_some_and(|hosted| hosted.prs.error.is_some()),
             SidebarSection::Issues => hosted.is_some_and(|hosted| hosted.issues.error.is_some()),
             _ => false,
@@ -341,21 +395,16 @@ impl App {
         ui.add_space(12.0);
         let f = filter.trim().to_lowercase();
         let matches = |n: &str| f.is_empty() || n.to_lowercase().contains(&f);
-        let open_id = ui.scope_id().with(("left_open", tab));
         let focus_id = ui.scope_id().with(("left_focus", tab));
         let selection_id = ui.scope_id().with(("left_selection", tab));
-        // Read outside the scrolling sections, whose scope changes when one of them is focused.
-        let remote_open_id = ui.scope_id().with(("remote_open", tab));
         let mut selected_row: Option<egui::Id> = ui.data(|data| data.get_temp(selection_id));
         let sections = self.visible_sidebar_sections(Some(tab), Some(r));
         let focus: Option<FocusSection> = ui.data(|d| d.get_temp(focus_id))
             .filter(|focus| sections.iter().any(|section| section.focus() == Some(*focus)));
         let mut next_focus = focus;
-        let mut open: std::collections::HashMap<String, bool> = ui.data(|d| d.get_temp(open_id)).unwrap_or_default();
-        let is_open = |k: &str, open: &std::collections::HashMap<String, bool>| {
-            focus.map_or_else(|| !f.is_empty() || open.get(k).copied().unwrap_or(false), |section| section.key() == k)
-        };
-        let mut toggled: Option<String> = None;
+        let conflict_count = r.side.conflict_count();
+        let mut expansion = SidebarExpansion::read(&self.settings, &path, !f.is_empty(), focus, conflict_count > 0);
+        let mut toggled = None;
         let locals: Vec<&GitRef> = v.data.refs.iter().filter(|r| r.kind == RefKind::Local && matches(&r.name)).collect();
         let remotes: Vec<&GitRef> = v.data.refs.iter().filter(|r| r.kind == RefKind::Remote && matches(&r.name)).collect();
         let mut tags: Vec<&GitRef> = v.data.refs.iter().filter(|r| r.kind == RefKind::Tag && matches(&r.name)).collect();
@@ -394,19 +443,19 @@ impl App {
                 match sidebar {
                     SidebarSection::Local => {
                         let local_full: Vec<GitRef> = locals.iter().map(|r| (*r).clone()).collect();
-                        let resp = section_inner(ui, tr!("panels-local-heading"), Icon::Laptop, Some(locals.len()), is_open("local", &open), Some((Icon::Brush, tr!("panels-clean-up-local-branches"))), &mut |_| later.push(Box::new(move |app| app.cleanup_dialog(tab))), Some(focus == Some(FocusSection::Local)));
+                        let resp = section_inner(ui, tr!("panels-local-heading"), Icon::Laptop, Some(locals.len()), expansion.section("local"), Some((Icon::Brush, tr!("panels-clean-up-local-branches"))), &mut |_| later.push(Box::new(move |app| app.cleanup_dialog(tab))), Some(focus == Some(FocusSection::Local)));
                         if resp.2 {
                             next_focus = (focus != Some(FocusSection::Local)).then_some(FocusSection::Local);
                         }
                         if resp.0 {
-                            toggled = Some("local".into());
+                            toggled = Some("local");
                         }
                         self.hide_all_menu(&resp.1, tab, v, &local_full, "local", later);
-                        if is_open("local", &open) {
+                        if expansion.section("local") {
                             let tree = BranchFolder::from_refs(locals.iter().map(|r| (r.name.as_str(), *r)));
                             section_contents(ui, FocusSection::Local, focus, focus_height, |ui| {
                                 ui.push_id("local_branches", |ui| {
-                                    tree.draw(ui, 1, !f.is_empty(), &mut |ui, depth, label, branch| {
+                                    tree.draw(ui, 1, &mut expansion, &mut String::from("local:"), &mut |ui, depth, label, branch| {
                                         self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha, &mut selected_row);
                                     });
                                 });
@@ -416,19 +465,18 @@ impl App {
                     }
                     SidebarSection::Remote => {
                         let remote_full: Vec<GitRef> = by_remote.iter().flat_map(|(_, l)| l.iter().map(|r| (*r).clone())).collect();
-                        let resp = section_inner(ui, tr!("panels-remote-heading"), Icon::Cloud, Some(remotes.len()), is_open("remote", &open), Some((Icon::Plus, tr!("panels-add-a-remote"))), &mut |_| later.push(Box::new(move |app| app.add_remote(tab))), Some(focus == Some(FocusSection::Remote)));
+                        let resp = section_inner(ui, tr!("panels-remote-heading"), Icon::Cloud, Some(remotes.len()), expansion.section("remote"), Some((Icon::Plus, tr!("panels-add-a-remote"))), &mut |_| later.push(Box::new(move |app| app.add_remote(tab))), Some(focus == Some(FocusSection::Remote)));
                         if resp.2 {
                             next_focus = (focus != Some(FocusSection::Remote)).then_some(FocusSection::Remote);
                         }
                         if resp.0 {
-                            toggled = Some("remote".into());
+                            toggled = Some("remote");
                         }
                         self.hide_all_menu(&resp.1, tab, v, &remote_full, "remote", later);
-                        if is_open("remote", &open) {
+                        if expansion.section("remote") {
                             section_contents(ui, FocusSection::Remote, focus, focus_height, |ui| for (rem, refs) in &by_remote {
-                                let id = remote_open_id.with(rem);
-                                let expanded = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
-                                let open = expanded || !f.is_empty();
+                                let mut key = format!("remote:{rem}");
+                                let open = expansion.expanded(&key);
                                 let remote_url = remote_urls.get(rem).map(String::as_str).unwrap_or("");
                                 let parsed = gitcraft_core::hosting::parse_remote(remote_url, &gitlab_host);
                                 let icon = match parsed.as_ref().map(|r| &r.provider) {
@@ -438,8 +486,8 @@ impl App {
                                 };
                                 let picture = if avatars_on { parsed.as_ref().and_then(|remote| super::avatars::repository_texture(ui.ctx(), remote)) } else { None };
                                 let rr = remote_row(ui, 1, open, rem, icon, picture.as_ref());
-                                if rr.clicked() && f.is_empty() {
-                                    ui.data_mut(|d| d.insert_temp(id, !expanded));
+                                if rr.clicked() {
+                                    expansion.toggle_tree(&key);
                                 }
                                 let (rem2, refs2): (String, Vec<GitRef>) = (rem.clone(), refs.iter().map(|r| (*r).clone()).collect());
                                 ctxmenu::attach_row(ui, &rr, false, later, || {
@@ -465,7 +513,8 @@ impl App {
                                     let prefix = format!("{rem}/");
                                     let tree = BranchFolder::from_refs(refs.iter().map(|r| (r.name.strip_prefix(&prefix).unwrap_or(&r.name), *r)));
                                     ui.push_id(("remote_branches", rem), |ui| {
-                                        tree.draw(ui, 2, !f.is_empty(), &mut |ui, depth, label, branch| {
+                                        key.push(':');
+                                        tree.draw(ui, 2, &mut expansion, &mut key, &mut |ui, depth, label, branch| {
                                             self.branch_row(ui, tab, v, branch, depth, label, &hidden, &solo, head.as_deref(), later, &mut select_sha, &mut selected_row);
                                         });
                                     });
@@ -475,14 +524,14 @@ impl App {
                         }
                     }
                     SidebarSection::Worktrees => {
-                        let resp = section_inner(ui, tr!("panels-worktrees-heading"), Icon::Network, Some(worktrees.len()), is_open("worktrees", &open), Some((Icon::Plus, tr!("panels-add-a-new-worktree"))), &mut |_| later.push(Box::new(move |app| app.add_worktree(tab, None))), Some(focus == Some(FocusSection::Worktrees)));
+                        let resp = section_inner(ui, tr!("panels-worktrees-heading"), Icon::Network, Some(worktrees.len()), expansion.section("worktrees"), Some((Icon::Plus, tr!("panels-add-a-new-worktree"))), &mut |_| later.push(Box::new(move |app| app.add_worktree(tab, None))), Some(focus == Some(FocusSection::Worktrees)));
                         if resp.2 {
                             next_focus = (focus != Some(FocusSection::Worktrees)).then_some(FocusSection::Worktrees);
                         }
                         if resp.0 {
-                            toggled = Some("worktrees".into());
+                            toggled = Some("worktrees");
                         }
-                        if is_open("worktrees", &open) {
+                        if expansion.section("worktrees") {
                             let main = v.data.worktrees.first().map(|w| w.path.clone());
                             section_contents(ui, FocusSection::Worktrees, focus, focus_height, |ui| for w in &worktrees {
                                 let is_main = Some(&w.path) == main.as_ref();
@@ -521,11 +570,11 @@ impl App {
                     }
                     SidebarSection::Gitflow => {
                         if let Some(gf) = r.side.gitflow.as_ref().filter(|g| g.initialized) {
-                            let resp = section(ui, "GITFLOW", Icon::GitFork, None, is_open("gitflow", &open), Some((Icon::Plus, tr!("panels-gitflow-settings"))), &mut |_| later.push(Box::new(move |app| app.init_gitflow(tab))));
+                            let resp = section(ui, "GITFLOW", Icon::GitFork, None, expansion.section("gitflow"), Some((Icon::Plus, tr!("panels-gitflow-settings"))), &mut |_| later.push(Box::new(move |app| app.init_gitflow(tab))));
                             if resp.0 {
-                                toggled = Some("gitflow".into());
+                                toggled = Some("gitflow");
                             }
-                            if is_open("gitflow", &open) {
+                            if expansion.section("gitflow") {
                                 ui.horizontal(|ui| {
                                     ui.add_space(28.0);
                                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -552,14 +601,17 @@ impl App {
                     }
                     SidebarSection::Lfs => {
                         if let Some(lfs) = r.side.lfs.as_ref().filter(|l| l.available && (l.enabled || !l.patterns.is_empty())) {
-                            let resp = section(ui, "LFS", Icon::Package, Some(lfs.patterns.len()), is_open("lfs", &open), None, &mut |_| {});
+                            let resp = section(ui, "LFS", Icon::Package, Some(lfs.patterns.len()), expansion.section("lfs"), None, &mut |_| {});
                             if resp.0 {
-                                toggled = Some("lfs".into());
-                                if !is_open("lfs", &open) {
+                                toggled = Some("lfs");
+                                if !expansion.section("lfs") {
                                     later.push(Box::new(move |app| app.want_lfs_locks(tab)));
                                 }
                             }
-                            if is_open("lfs", &open) {
+                            if expansion.section("lfs") {
+                                if f.is_empty() && r.side.locks.is_none() && !r.side.locks_loading {
+                                    later.push(Box::new(move |app| app.want_lfs_locks(tab)));
+                                }
                                 for pat in &lfs.patterns {
                                     let resp = row(ui, 1, Icon::Package, pat, None, false, None);
                                     let p2 = pat.clone();
@@ -592,11 +644,11 @@ impl App {
                     }
                     SidebarSection::Stashes => {
                         if !v.data.stashes.is_empty() {
-                            let resp = section(ui, tr!("panels-stashes-heading"), Icon::Archive, Some(stashes.len()), is_open("stashes", &open), None, &mut |_| {});
+                            let resp = section(ui, tr!("panels-stashes-heading"), Icon::Archive, Some(stashes.len()), expansion.section("stashes"), None, &mut |_| {});
                             if resp.0 {
-                                toggled = Some("stashes".into());
+                                toggled = Some("stashes");
                             }
-                            if is_open("stashes", &open) {
+                            if expansion.section("stashes") {
                                 for st in &stashes {
                                     let id = egui::Id::unique(("stash", &st.sha, st.index));
                                     let selected = selected_row == Some(id);
@@ -616,11 +668,11 @@ impl App {
                         }
                     }
                     SidebarSection::Patches => {
-                        let resp = section(ui, tr!("panels-patches-heading"), Icon::CloudCog, None, is_open("patches", &open), None, &mut |_| {});
+                        let resp = section(ui, tr!("panels-patches-heading"), Icon::CloudCog, None, expansion.section("patches"), None, &mut |_| {});
                         if resp.0 {
-                            toggled = Some("patches".into());
+                            toggled = Some("patches");
                         }
-                        if is_open("patches", &open) {
+                        if expansion.section("patches") {
                             ui.horizontal(|ui| {
                                 ui.add_space(44.0);
                                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -646,30 +698,20 @@ impl App {
                         }
                     }
                     SidebarSection::PullRequests | SidebarSection::Issues => {
-                        if focus.is_some() {
-                            let mut headers = std::collections::HashMap::new();
-                            self.hosted_section(sidebar == SidebarSection::Issues, ui, tab, &*r, &mut headers, "", later);
-                            if let Some((section, _)) = headers.into_iter().find(|(_, is_open)| *is_open) {
-                                toggled = Some(section);
-                            }
-                        } else {
-                            self.hosted_section(sidebar == SidebarSection::Issues, ui, tab, &*r, &mut open, &f, later);
+                        let issues = sidebar == SidebarSection::Issues;
+                        let key = if issues { "issues" } else { "prs" };
+                        if self.hosted_section(issues, ui, tab, r, expansion.section(key), &f, later) {
+                            toggled = Some(key);
                         }
                     }
                     SidebarSection::Teams => {
-                        let conflicts = r.side.conflicts.as_ref();
-                        let n = conflicts.map_or(0, |(check, _)| check.files.len());
-                        let teams_open = focus.is_none() && (is_open("teams", &open) || (n > 0 && !open.contains_key("teams")));
-                        let resp = section(ui, tr!("panels-teams-heading"), Icon::Users, (n > 0).then_some(n), teams_open, None, &mut |_| {});
+                        let teams_open = expansion.section("teams");
+                        let resp = section(ui, tr!("panels-teams-heading"), Icon::Users, (conflict_count > 0).then_some(conflict_count), teams_open, None, &mut |_| {});
                         if resp.0 {
-                            if focus.is_some() {
-                                toggled = Some("teams".into());
-                            } else {
-                                open.insert("teams".into(), !teams_open);
-                            }
+                            toggled = Some("teams");
                         }
                         if teams_open {
-                            match conflicts {
+                            match &r.side.conflicts {
                                 None => {
                                     // Off for this repository, or the check hasn't finished yet.
                                     let detecting = self.settings.flag("conflictDetection", true) && self.repo_pref(&r.path, "conflictDetection").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -683,7 +725,7 @@ impl App {
                                     }
                                     if let Some(reason) = check.note.as_deref() {
                                         note(ui, reason);
-                                    } else if check.files.is_empty() {
+                                    } else if conflict_count == 0 {
                                         note(ui, tr!("panels-no-conflicts-in-the-committed-changes"));
                                     } else {
                                         note(ui, tr!("panels-potential-conflicts-in-committed-changes-pick"));
@@ -714,12 +756,12 @@ impl App {
                     SidebarSection::Tags => {
                         if !tags.is_empty() {
                             let tag_full: Vec<GitRef> = tags.iter().map(|r| (*r).clone()).collect();
-                            let resp = section(ui, tr!("panels-tags-heading"), Icon::Tag, Some(tags.len()), is_open("tags", &open), None, &mut |_| {});
+                            let resp = section(ui, tr!("panels-tags-heading"), Icon::Tag, Some(tags.len()), expansion.section("tags"), None, &mut |_| {});
                             if resp.0 {
-                                toggled = Some("tags".into());
+                                toggled = Some("tags");
                             }
                             self.hide_all_menu(&resp.1, tab, v, &tag_full, "tag", later);
-                            if is_open("tags", &open) {
+                            if expansion.section("tags") {
                                 for t in &tags {
                                     let id = egui::Id::unique(("ref", &t.full));
                                     let selected = selected_row == Some(id);
@@ -738,11 +780,11 @@ impl App {
                     }
                     SidebarSection::Submodules => {
                         if !v.data.submodules.is_empty() {
-                            let resp = section(ui, tr!("panels-submodules-heading"), Icon::Package, Some(v.data.submodules.len()), is_open("submodules", &open), Some((Icon::Plus, tr!("panels-add-submodule"))), &mut |_| later.push(Box::new(move |app| app.add_submodule(tab))));
+                            let resp = section(ui, tr!("panels-submodules-heading"), Icon::Package, Some(v.data.submodules.len()), expansion.section("submodules"), Some((Icon::Plus, tr!("panels-add-submodule"))), &mut |_| later.push(Box::new(move |app| app.add_submodule(tab))));
                             if resp.0 {
-                                toggled = Some("submodules".into());
+                                toggled = Some("submodules");
                             }
-                            if is_open("submodules", &open) {
+                            if expansion.section("submodules") {
                                 let list: Vec<gitcraft_core::manage::Submodule> = r.side.submodules.clone().unwrap_or_else(|| v.data.submodules.iter().map(|p| gitcraft_core::manage::Submodule { path: p.clone(), sha: String::new(), state: "in-sync".into(), url: String::new() }).collect());
                                 for s in list {
                                     let (color, tip) = match s.state.as_str() {
@@ -782,19 +824,12 @@ impl App {
             }
             ui.add_space(16.0);
         });
-        if let Some(k) = toggled {
-            if let Some(section) = focus {
-                next_focus = None;
-                if section.key() != k {
-                    open.insert(k, true);
-                }
-            } else {
-                let now = open.get(&k).copied().unwrap_or(false);
-                open.insert(k, !now);
-            }
+        if let Some(key) = toggled {
+            next_focus = None;
+            expansion.toggle_section(key);
         }
+        expansion.save(self.settings.active_profile_id(), path, later);
         ui.data_mut(|d| {
-            d.insert_temp(open_id, open);
             if let Some(row) = selected_row {
                 d.insert_temp(selection_id, row);
             }
@@ -1052,19 +1087,21 @@ impl<'a> BranchFolder<'a> {
         root
     }
 
-    fn draw(&self, ui: &mut Ui, indent: usize, filtering: bool, leaf: &mut impl FnMut(&mut Ui, usize, &str, &GitRef)) {
+    fn draw(&self, ui: &mut Ui, indent: usize, expansion: &mut SidebarExpansion<'_>, key: &mut String, leaf: &mut impl FnMut(&mut Ui, usize, &str, &GitRef)) {
+        let prefix = key.len();
         for (&name, folder) in &self.children {
             ui.push_id(name, |ui| {
-                let id = ui.scope_id().with("expanded");
-                let expanded = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
-                let open = filtering || expanded;
+                key.push_str(name);
+                let open = expansion.expanded(key);
                 let icon = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-                if row(ui, indent, icon, name, None, false, None).clicked() && !filtering {
-                    ui.data_mut(|d| d.insert_temp(id, !expanded));
+                if row(ui, indent, icon, name, None, false, None).clicked() {
+                    expansion.toggle_tree(key);
                 }
                 if open {
-                    folder.draw(ui, indent + 1, filtering, leaf);
+                    key.push('/');
+                    folder.draw(ui, indent + 1, expansion, key, leaf);
                 }
+                key.truncate(prefix);
             });
         }
         for (name, branch) in &self.branches {
@@ -1270,6 +1307,286 @@ fn compact_upstream_badge(available: f32, text_width: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn sidebar_app(settings: crate::settings::Store) -> super::App {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let opts = crate::app::StartOptions { screenshot: Some(Default::default()), ..Default::default() };
+        super::App::new(&cc, opts, settings)
+    }
+
+    fn toggle_sidebar(app: &mut super::App, path: &str, key: &str) {
+        let mut state = super::SidebarExpansion::read(&app.settings, path, false, None, false);
+        if key.contains(':') {
+            state.toggle_tree(key);
+        } else {
+            state.toggle_section(key);
+        }
+        let mut later = Vec::new();
+        state.save(app.settings.active_profile_id(), path.into(), &mut later);
+        for action in later {
+            action(app);
+        }
+    }
+
+    #[test]
+    fn sidebar_expansion_survives_restart_per_repository_and_profile() {
+        use super::SidebarExpansion;
+        use crate::settings::Store;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut app = sidebar_app(Store::open_at(file.clone()));
+        assert_eq!(app.settings.active_profile_id(), "default");
+        app.settings.set_root("profiles", serde_json::json!([{"id":"default"}, {"id":"other"}]));
+        for key in ["local", "remote", "local:feature/ui", "remote:team/origin", "remote:origin:feature/ui"] {
+            toggle_sidebar(&mut app, "/a", key);
+        }
+        toggle_sidebar(&mut app, "/b", "tags");
+        app.settings.flush().unwrap();
+        app.settings = Store::open_at(file.clone());
+        fn read<'a>(settings: &'a Store, path: &str) -> SidebarExpansion<'a> {
+            SidebarExpansion::read(settings, path, false, None, false)
+        }
+        let state = read(&app.settings, "/a");
+        assert!(state.section("local") && state.section("remote"));
+        assert!(!state.section("tags"));
+        assert!(!state.expanded("local:feature/ui"));
+        assert!(!state.expanded("remote:team/origin"));
+        assert!(!state.expanded("remote:origin:feature/ui"));
+        assert!(state.expanded("remote:team:origin"));
+        assert!(state.expanded("remote:other:feature/ui"));
+        let other = read(&app.settings, "/b");
+        assert!(other.section("tags"));
+        assert!(!other.section("local"));
+        assert!(other.expanded("local:feature/ui"));
+
+        app.settings.set_root("activeProfile", "other");
+        assert!(!read(&app.settings, "/a").section("local"));
+        app.settings.set_root("activeProfile", "default");
+        toggle_sidebar(&mut app, "/a", "local:feature/ui");
+        toggle_sidebar(&mut app, "/a", "remote");
+        app.settings.flush().unwrap();
+        let settings = Store::open_at(file);
+        let state = read(&settings, "/a");
+        assert!(state.expanded("local:feature/ui"));
+        assert!(!state.section("remote"));
+        assert!(state.section("local"));
+    }
+
+    #[test]
+    fn filtering_and_focus_do_not_replace_sidebar_choices() {
+        use super::{FocusSection, SidebarExpansion};
+        let mut settings = crate::settings::Store::in_memory();
+        settings.set_root("sidebarExpansion", serde_json::json!({"default": {"/a": {"local": true, "remote:origin": false}}}));
+        let mut filtered = SidebarExpansion::read(&settings, "/a", true, None, false);
+        assert!(filtered.section("remote") && filtered.expanded("remote:origin"));
+        filtered.toggle_section("remote");
+        filtered.toggle_tree("remote:origin");
+        assert!(filtered.change.is_none());
+
+        let mut focused = SidebarExpansion::read(&settings, "/a", false, Some(FocusSection::Remote), false);
+        assert!(!focused.section("local") && focused.section("remote"));
+        assert!(!focused.expanded("remote:origin"));
+        focused.toggle_section("local");
+        assert!(focused.change.is_none());
+        focused.toggle_section("remote");
+        assert!(focused.change.is_none());
+
+        let normal = SidebarExpansion::read(&settings, "/a", false, None, true);
+        assert!(normal.section("local") && !normal.section("remote"));
+        assert!(!normal.expanded("remote:origin"));
+        assert!(normal.section("teams"));
+    }
+
+    #[test]
+    fn sidebar_and_review_edits_follow_the_visible_profile_after_concurrent_deletion() {
+        use super::SidebarExpansion;
+        use crate::settings::Store;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut initial = Store::open_at(file.clone());
+        initial.set("integrations", serde_json::json!({"tracker":"first"}));
+        initial.set_root("profiles", serde_json::json!([
+            {"id":"p1", "name":"First"},
+            {"id":"p2", "name":"Second", "settings":{"keepGitconfigUpdated":false, "integrations":{"tracker":"second"}}}
+        ]));
+        initial.set_root("activeProfile", "p1");
+        initial.flush().unwrap();
+        let window = || sidebar_app(Store::open_at(file.clone()));
+        let mut first = window();
+        let mut second = window();
+        first.switch_profile(1);
+        assert_eq!(first.settings.active_profile_id(), "p2");
+        second.remove_profile(1);
+        first.settings.flush().unwrap();
+
+        // Edits made before the deletion reaches this window still belong to Second.
+        toggle_sidebar(&mut first, "/a", "remote");
+        first.settings.set_reviewed(first.settings.active_profile_id().into(), "old".into(), true);
+        first.settings.set("integrations", serde_json::json!({"tracker":"late"}));
+        first.settings.set("recents", serde_json::json!(["/new"]));
+        second.settings.flush().unwrap();
+        first.settings.flush().unwrap();
+
+        let mut reopened = window();
+        assert_eq!(reopened.settings.active_profile().0, "First");
+        assert_eq!(reopened.settings.settings_value()["recents"][0], "/new");
+        assert_eq!(reopened.settings.settings_value()["integrations"]["tracker"], "first");
+        assert_eq!(reopened.settings.get_root::<String>("activeProfile").as_deref(), Some("p1"));
+        assert!(reopened.settings.get_root::<serde_json::Value>("sidebarExpansion").is_none());
+        assert!(reopened.settings.get_root::<serde_json::Value>("reviewedFiles").is_none());
+        toggle_sidebar(&mut reopened, "/a", "local");
+        reopened.settings.set_reviewed(reopened.settings.active_profile_id().into(), "new".into(), true);
+        let check = |settings: &Store| {
+            let state = SidebarExpansion::read(settings, "/a", false, None, false);
+            assert!(state.section("local"));
+            assert!(!state.section("remote"));
+            assert_eq!(settings.active_profile_id(), "p1");
+            let marks = settings.reviewed_files().unwrap();
+            assert!(marks.contains_key("new") && !marks.contains_key("old"));
+        };
+        check(&reopened.settings);
+        reopened.settings.flush().unwrap();
+        check(&Store::open_at(file));
+    }
+
+    #[test]
+    fn a_session_only_store_never_claims_to_install_an_author() {
+        let mut store = crate::settings::Store::in_memory();
+        let result = store.commit_profile_switch(vec![], serde_json::json!("b"), serde_json::json!({}), true,
+            || panic!("session-only install"), || panic!("session-only rollback"));
+        assert!(result.is_err());
+        assert_eq!(store.active_profile_id(), "default");
+    }
+
+    #[test]
+    fn stale_profile_switch_without_author_sync_preserves_newer_tracker() {
+        use crate::settings::Store;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut writer = Store::open_at(file.clone());
+        let profiles = |tracker: &str| json!([{"id":"a"}, {"id":"b","settings":{"keepGitconfigUpdated":false,"tracker":tracker}}]);
+        writer.set_root("profiles", profiles("old"));
+        writer.set_root("activeProfile", "a");
+        writer.flush().unwrap();
+        let mut stale = sidebar_app(Store::open_at(file.clone()));
+        writer.set_root("profiles", profiles("new"));
+        writer.flush().unwrap();
+        stale.switch_profile(1);
+        stale.settings.flush().unwrap();
+        let saved = Store::open_at(file);
+        assert_eq!(saved.active_profile_id(), "a");
+        assert_eq!(saved.get_root::<serde_json::Value>("profiles").unwrap()[1]["settings"]["tracker"], "new");
+    }
+
+    #[test]
+    fn failed_identity_install_restores_the_profile_document() {
+        use crate::settings::Store;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut store = Store::open_at(file.clone());
+        store.set_root("profiles", json!([{"id":"a"}, {"id":"b"}]));
+        store.set_root("activeProfile", "a");
+        store.flush().unwrap();
+        let profiles = store.get_root("profiles").unwrap();
+        assert!(store.commit_profile_switch(profiles, json!("b"), json!({}), true, || Err("test".into()), || Ok(())).is_err());
+        assert_eq!(store.active_profile_id(), "a");
+        assert_eq!(Store::open_at(file).active_profile_id(), "a");
+    }
+
+    #[test]
+    fn sidebar_reopen_repairs_a_retired_tracker_before_first_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let old = serde_json::json!({
+            "profiles":[{"id":"a","settings":{"integrations":{"tracker":"current"}}}],
+            "activeProfile":"b", "settings":{"integrations":{"tracker":"old"}},
+            "sidebarExpansion":{"a":{"/repo":{"issues":true}}}
+        });
+        std::fs::write(&file, old.to_string()).unwrap();
+        let saved = crate::settings::Store::open_at(file);
+        assert_eq!(saved.settings_value()["integrations"]["tracker"], "current");
+        assert_eq!(saved.sidebar_expansion("/repo").unwrap()["issues"], true);
+    }
+
+    #[test]
+    fn stale_profile_switch_never_installs_a_deleted_git_author() {
+        use crate::settings::Store;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut writer = Store::open_at(file.clone());
+        writer.set_root("profiles", json!([{"id":"a"}, {"id":"b"}]));
+        writer.set_root("activeProfile", "a");
+        writer.flush().unwrap();
+        let mut stale = Store::open_at(file.clone());
+        writer.set_root("profiles", json!([{"id":"a"}]));
+        writer.flush().unwrap();
+        let profiles = stale.get_root("profiles").unwrap();
+        let result = stale.commit_profile_switch(profiles, json!("b"), json!({}), true, || panic!("stale author"), || panic!("stale rollback"));
+        assert!(result.is_err());
+        // Older writers could queue just the active id and settings.
+        stale.set_root("activeProfile", "b");
+        stale.replace_settings(json!({"integrations":{"tracker":"deleted"}}));
+        stale.flush().unwrap();
+        let saved = Store::open_at(file);
+        assert_eq!(saved.get_root::<String>("activeProfile").as_deref(), Some("a"));
+        assert!(saved.value("integrations").is_none());
+    }
+
+    #[test]
+    fn stale_profile_rename_keeps_another_windows_new_sidebar() {
+        use crate::settings::Store;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut first = Store::open_at(file.clone());
+        first.set_root("profiles", json!([{"id":"a"}]));
+        first.flush().unwrap();
+        let mut second = Store::open_at(file.clone());
+        first.set_root("profiles", json!([{"id":"a"}, {"id":"b"}]));
+        first.set_sidebar_expansion("b".into(), "/a".into(), "issues".into(), Some(true));
+        first.flush().unwrap();
+        second.set_root("profiles", json!([{"id":"a", "name":"Renamed"}]));
+        second.flush().unwrap();
+
+        let mut saved = Store::open_at(file);
+        saved.set_root("activeProfile", "b");
+        assert_eq!(saved.active_profile_id(), "b");
+        assert_eq!(saved.sidebar_expansion("/a").unwrap()["issues"], true);
+        assert_eq!(saved.get_root::<serde_json::Value>("profiles").unwrap()[0]["name"], "Renamed");
+    }
+
+    #[test]
+    fn pending_sidebar_changes_merge_across_windows_and_profile_switches() {
+        use super::SidebarExpansion;
+        use crate::settings::Store;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut first = Store::open_at(file.clone());
+        first.set_root("profiles", serde_json::json!([{"id":"default"}, {"id":"b"}]));
+        first.flush().unwrap();
+        let mut second = Store::open_at(file.clone());
+        let mut switcher = Store::open_at(file.clone());
+        first.set_sidebar_expansion("default".into(), "/a".into(), "local".into(), Some(true));
+        second.set_sidebar_expansion("default".into(), "/a".into(), "remote".into(), Some(true));
+        first.flush().unwrap();
+        switcher.set_root("activeProfile", "b");
+        switcher.replace_settings(serde_json::json!({}));
+        switcher.flush().unwrap();
+        second.flush().unwrap();
+
+        let mut saved = Store::open_at(file);
+        assert!(saved.sidebar_expansion("/a").is_none());
+        saved.set_root("activeProfile", "default");
+        let state = SidebarExpansion::read(&saved, "/a", false, None, false);
+        assert!(state.section("local") && state.section("remote"));
+    }
+
     #[test]
     fn missing_upstream_leaves_room_for_the_branch_name() {
         use super::compact_upstream_badge;
@@ -1283,6 +1600,33 @@ mod tests {
         let mut v = vec!["v1.9", "v1.10", "v1.2"];
         v.sort_by(|a, b| super::natural_cmp(b, a));
         assert_eq!(v, ["v1.10", "v1.9", "v1.2"]);
+    }
+
+    #[test]
+    fn conflicts_reveal_teams_but_respect_a_saved_collapse() {
+        use super::{App, RepoTab, SidebarExpansion, SidebarLayout, SidebarSection};
+        use gitcraft_core::extras::ConflictCheck;
+
+        let mut app = sidebar_app(crate::settings::Store::in_memory());
+        app.settings.set("sidebarSectionLayout", SidebarLayout {
+            hidden: vec![SidebarSection::Teams],
+            ..Default::default()
+        });
+        let mut repo = RepoTab::new("/a");
+        let teams = |app: &App, repo: &RepoTab| {
+            let count = repo.side.conflict_count();
+            let visible = app.visible_sidebar_sections(None, Some(repo)).contains(&SidebarSection::Teams);
+            let expansion = SidebarExpansion::read(&app.settings, &repo.path, false, None, count > 0);
+            (count, visible, expansion.section("teams"))
+        };
+
+        assert_eq!(teams(&app, &repo), (0, false, false));
+        repo.side.conflicts = Some((ConflictCheck::default(), 0));
+        assert_eq!(teams(&app, &repo), (0, false, false));
+        repo.side.conflicts = Some((ConflictCheck { files: vec!["a".into(), "b".into()], ..Default::default() }, 0));
+        assert_eq!(teams(&app, &repo), (2, true, true));
+        app.settings.set_sidebar_expansion("default".into(), repo.path.clone(), "teams".into(), Some(false));
+        assert_eq!(teams(&app, &repo), (2, true, false));
     }
 
     #[test]

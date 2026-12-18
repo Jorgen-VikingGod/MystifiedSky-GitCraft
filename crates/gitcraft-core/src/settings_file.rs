@@ -4,7 +4,10 @@ use std::{fs, io::{self, Write}, path::Path, sync::{Mutex, MutexGuard}, time::{D
 static ACCESS: Mutex<()> = Mutex::new(());
 
 fn parse(bytes: &[u8]) -> Option<Value> {
-    serde_json::from_slice::<Value>(bytes).ok().filter(Value::is_object)
+    let mut doc = serde_json::from_slice::<Value>(bytes).ok()?;
+    // Older writers could leave a deleted profile's effective settings behind.
+    restore_missing_profile(doc.as_object_mut()?);
+    Some(doc)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -29,6 +32,47 @@ pub fn with_current_ai(path: &Path, expected: &Value, apply: impl FnOnce() -> Re
         return Err(tr!("prefs-ai-concurrent-edit").into());
     }
     apply()
+}
+
+/// Verify the switch against the same document the picker displayed. No
+/// other GitCraft writer can retire the target between validation and the
+/// identity handoff. Publish only after Git accepts both author fields.
+/// Returns false only for a verified, read-only session switch without Git writes.
+pub fn commit_profile_switch(path: &Path, expected: &Value, next: &Value, sync_author: bool,
+    install: impl FnOnce() -> Result<(), String>, rollback: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+    let deadline = Some(Instant::now() + Duration::from_millis(50));
+    let _guard = access_within(deadline)?;
+    let read_current = || {
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        if parse(&bytes).as_ref() != Some(expected) {
+            return Err(tr!("prefs-profile-changed-retry").to_owned());
+        }
+        Ok(bytes)
+    };
+    let session_only = |e: &io::Error| !sync_author && matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem);
+    let lock = match open_lock(path) {
+        Ok(lock) => lock,
+        Err(e) if session_only(&e) => { read_current()?; return Ok(false); }
+        Err(e) => return Err(e.to_string()),
+    };
+    file_lock_within(&lock, deadline)?;
+    let bytes = read_current()?;
+    let update = serde_json::to_vec_pretty(next).map_err(|e| e.to_string())?;
+    if let Err(e) = write_atomic(&path.with_extension("json.bak"), &bytes) {
+        return if session_only(&e) { Ok(false) } else { Err(e.to_string()) };
+    }
+    if !sync_author {
+        return match write_atomic(path, &update) {
+            Ok(()) => Ok(true),
+            Err(e) if session_only(&e) => Ok(false),
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    if let Err(error) = install().and_then(|()| write_atomic(path, &update).map_err(|e| e.to_string())) {
+        rollback().map_err(|e| format!("{error} ({e})"))?;
+        return Err(error);
+    }
+    Ok(true)
 }
 
 pub fn load(path: &Path) -> Result<Value, String> {
@@ -86,6 +130,14 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
         },
         Err(error) => Err(error),
     }
+}
+
+/// Global author edits from Preferences must also wait for profile publication
+/// and any rollback, including when they come from another GitCraft process.
+pub(crate) fn lock_for_author_edit() -> Result<fs::File, String> {
+    let lock = open_lock(&crate::paths::config_dir().join("settings.json")).map_err(|e| e.to_string())?;
+    file_lock_within(&lock, Some(Instant::now() + Duration::from_secs(3)))?;
+    Ok(lock)
 }
 
 fn open_lock(path: &Path) -> io::Result<fs::File> {
@@ -157,24 +209,49 @@ pub fn save(path: &Path, settings: &Value) -> Result<(), String> {
 
 pub const MAX_REVIEW_MARKS: usize = 2_000;
 
-/// Review marks live outside settings snapshots, grouped by stable profile ID.
-/// Merge individual changes and apply the limit to the result under the save lock.
-fn merge_review_marks(root: &mut serde_json::Map<String, Value>, changes: &Changes) {
-    if changes.review_marks.is_empty() && !changes.sections.contains_key("profiles") {
+fn child_map<'a>(parent: &'a mut serde_json::Map<String, Value>, key: &str) -> &'a mut serde_json::Map<String, Value> {
+    let entry = parent.entry(key).or_insert_with(|| serde_json::json!({}));
+    if !entry.is_object() { *entry = serde_json::json!({}); }
+    entry.as_object_mut().unwrap()
+}
+
+/// Merge individual changes by profile ID under the save lock. A different
+/// window may have switched profiles since the user clicked.
+fn merge_profile_state(root: &mut serde_json::Map<String, Value>, changes: &Changes) {
+    let profiles_changed = changes.sections.contains_key("profiles");
+    if changes.review_marks.is_empty() && changes.sidebar.is_empty() && !profiles_changed {
         return;
     }
     let available: std::collections::HashSet<String> = root.get("profiles").and_then(Value::as_array)
         .into_iter().flatten().filter_map(|profile| profile["id"].as_str().map(str::to_owned)).collect();
-    let entry = root.entry("reviewedFiles").or_insert_with(|| serde_json::json!({}));
-    if !entry.is_object() { *entry = serde_json::json!({}); }
-    let profiles = entry.as_object_mut().unwrap();
     let valid = |id: &str| if available.is_empty() { id == "default" } else { available.contains(id) };
+
+    if !changes.sidebar.is_empty() || profiles_changed {
+        let profiles = child_map(root, "sidebarExpansion");
+        profiles.retain(|id, _| valid(id));
+        for ((profile, path, key), expanded) in &changes.sidebar {
+            if !valid(profile) { continue; }
+            let repos = child_map(profiles, profile);
+            let entries = child_map(repos, path);
+            if let Some(open) = expanded {
+                entries.insert(key.clone(), Value::Bool(*open));
+            } else {
+                entries.remove(key);
+            }
+            if entries.is_empty() { repos.remove(path); }
+            if repos.is_empty() { profiles.remove(profile); }
+        }
+        if profiles.is_empty() { root.remove("sidebarExpansion"); }
+    }
+
+    if changes.review_marks.is_empty() && !profiles_changed {
+        return;
+    }
+    let profiles = child_map(root, "reviewedFiles");
     profiles.retain(|id, _| valid(id));
     for (profile, edits) in &changes.review_marks {
         if !valid(profile) { continue; }
-        let value = profiles.entry(profile.clone()).or_insert_with(|| serde_json::json!({}));
-        if !value.is_object() { *value = serde_json::json!({}); }
-        let marks = value.as_object_mut().unwrap();
+        let marks = child_map(profiles, profile);
         for (id, timestamp) in edits {
             if let Some(time) = timestamp {
                 marks.insert(id.clone(), Value::from(*time));
@@ -194,14 +271,78 @@ fn merge_review_marks(root: &mut serde_json::Map<String, Value>, changes: &Chang
     if profiles.is_empty() { root.remove("reviewedFiles"); }
 }
 
+/// Apply only this window's additions, removals and field edits. An ID missing
+/// from both local snapshots belongs to another window and must survive.
+fn merge_profiles(root: &mut serde_json::Map<String, Value>, base: &[Value], edited: &[Value]) {
+    let mut latest = root.get("profiles").and_then(Value::as_array).cloned().unwrap_or_default();
+    let contains = |list: &[Value], id: &Value| list.iter().any(|p| p["id"] == *id);
+    // A stale deletion must not silently change the global Git author.
+    let synced = root.get("settings").and_then(|s| s.get("keepGitconfigUpdated")).and_then(Value::as_bool).unwrap_or(true);
+    latest.retain(|p| !contains(base, &p["id"]) || contains(edited, &p["id"])
+        || (synced && root.get("activeProfile") == p.get("id")));
+    for profile in edited {
+        let id = &profile["id"];
+        if let Some(before) = base.iter().find(|p| p["id"] == *id) {
+            if let (Some(current), Some(fields)) = (latest.iter_mut().find(|p| p["id"] == *id), profile.as_object()) {
+                for (key, value) in fields {
+                    if before.get(key) != Some(value) {
+                        current[key] = value.clone();
+                    }
+                }
+            }
+        } else if !contains(&latest, id) {
+            latest.push(profile.clone());
+        } else if id == "default" && base.is_empty() {
+            // Two windows may both materialize the implicit default. Only
+            // carry over edits to its initial name and icon, never stale settings.
+            if let Some(current) = latest.iter_mut().find(|p| p["id"] == *id) {
+                if let Some(name) = profile["name"].as_str().filter(|name| !gitcraft_l10n::is_message!(*name, "prefs-default-profile")) {
+                    current["name"] = Value::from(name);
+                }
+                if let Some(icon) = profile["icon"].as_u64().filter(|icon| *icon != 0) {
+                    current["icon"] = Value::from(icon);
+                }
+            }
+        }
+    }
+    // Two windows can each delete the other's last remaining profile.
+    if latest.is_empty() && !edited.is_empty() {
+        return;
+    }
+    root.insert("profiles".into(), Value::Array(latest));
+}
+
+/// A concurrent deletion can retire the active profile. Restore the same
+/// fallback as the picker before an expanded section can use its integrations.
+fn restore_missing_profile(root: &mut serde_json::Map<String, Value>) {
+    let Some(active) = root.get("activeProfile") else { return };
+    let Some(profiles) = root.get("profiles").and_then(Value::as_array) else { return };
+    if profiles.iter().any(|p| p.get("id") == Some(active)) { return; }
+    let Some(first) = profiles.first() else { return };
+    let Some(id) = first.get("id").cloned() else { return };
+    let mut settings = first.get("settings").filter(|v| v.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
+    if let Some(recents) = root.get("settings").and_then(|s| s.get("recents")) {
+        settings["recents"] = recents.clone();
+    }
+    root.insert("activeProfile".into(), id);
+    root.insert("settings".into(), settings);
+}
+
 /// What one window changed since it last saved: preferences by key, entries of map preferences
 /// changed one at a time, and whole top-level sections (`tabs`, `drafts`, `profiles`, or all of
 /// `settings` when a profile is switched). `None` removes the key or entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changes {
+    /// A verified switch without Git writes that could not yet be published.
+    pub pending_switch: Option<(Value, Value)>,
     /// Compare the original AI snapshot under the file lock. Its connection
     /// settings must move together, even when other preferences can merge.
     pub ai_base: Option<Value>,
+    /// Snapshot before the first unsaved profile edit in this window.
+    pub profiles_base: Option<Vec<Value>>,
+    pub preference_profile: Option<String>,
+    /// Per (profile, repository, row). None clears an override.
+    pub sidebar: std::collections::BTreeMap<(String, String, String), Option<bool>>,
     pub review_marks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<u64>>>,
     pub settings: std::collections::BTreeMap<String, Option<Value>>,
     pub entries: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<Value>>>,
@@ -210,7 +351,7 @@ pub struct Changes {
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.review_marks.is_empty() && self.settings.is_empty() && self.entries.is_empty() && self.sections.is_empty()
+        self.pending_switch.is_none() && self.sidebar.is_empty() && self.review_marks.is_empty() && self.settings.is_empty() && self.entries.is_empty() && self.sections.is_empty()
     }
 
     /// `doc` with these changes made: sections first, then the preferences on top.
@@ -218,14 +359,38 @@ impl Changes {
         if !doc.is_object() {
             *doc = Value::Object(serde_json::Map::new());
         }
+        // Publish the selection before edits owned by the new profile. Keep
+        // shared changes from other windows and never revive a retired profile.
+        let keys = ["profiles", "activeProfile", "settings"];
+        if let Some((_, next)) = self.pending_switch.as_ref()
+            .filter(|(expected, _)| keys.iter().all(|key| doc.get(*key) == expected.get(*key)))
+        {
+            for key in keys { doc[key] = next[key].clone(); }
+        }
         let root = doc.as_object_mut().expect("just made an object");
         for (key, value) in &self.sections {
+            if let ("profiles", Some(base), Some(edited)) = (key.as_str(), &self.profiles_base, value.as_ref().and_then(Value::as_array)) {
+                merge_profiles(root, base, edited);
+                continue;
+            }
             match value {
                 Some(value) => root.insert(key.clone(), value.clone()),
                 None => root.remove(key),
             };
         }
-        merge_review_marks(root, self);
+        merge_profile_state(root, self);
+        self.apply_preferences(root);
+        if ["profiles", "activeProfile", "settings"].iter().any(|key| self.sections.contains_key(*key)) {
+            restore_missing_profile(root);
+        }
+    }
+
+    fn apply_preferences(&self, root: &mut serde_json::Map<String, Value>) {
+        let switched = self.preference_profile.as_ref().is_some_and(|owner| {
+            let active = root.get("activeProfile").and_then(Value::as_str)
+                .or_else(|| root.get("profiles")?.as_array()?.first()?.get("id")?.as_str()).unwrap_or("default");
+            owner != active
+        });
         if self.settings.is_empty() && self.entries.is_empty() {
             return;
         }
@@ -235,6 +400,7 @@ impl Changes {
         }
         let settings = settings.as_object_mut().expect("just made an object");
         for (key, value) in &self.settings {
+            if switched && key != "recents" { continue; }
             if key == "ai" && self.ai_base.as_ref().is_some_and(|base| settings.get(key).unwrap_or(&Value::Null) != base) {
                 continue;
             }
@@ -243,6 +409,7 @@ impl Changes {
                 None => settings.remove(key),
             };
         }
+        if switched { return; }
         for (key, entries) in &self.entries {
             let value = settings.entry(key.clone()).or_insert_with(|| Value::Object(serde_json::Map::new()));
             if !value.is_object() {
@@ -308,6 +475,40 @@ pub fn save_changes_within(path: &Path, changes: &Changes, wait: Option<std::tim
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_default_creation_preserves_independent_edits() {
+        use serde_json::json;
+        let mut disk = json!({"profiles":[{"id":"default","name":"First","icon":0,"settings":{"zoom":2}}]});
+        let edited = json!({"id":"default","name":tr!("prefs-default-profile"),"icon":3});
+        merge_profiles(disk.as_object_mut().unwrap(), &[], &[edited]);
+        assert_eq!(disk["profiles"], json!([{"id":"default","name":"First","icon":3,"settings":{"zoom":2}}]));
+    }
+
+    #[test]
+    fn retry_switch_before_applying_edits_to_its_owner() {
+        use serde_json::json;
+        let old = json!({"activeProfile":"a","profiles":[{"id":"a"},{"id":"b"}],"settings":{"zoom":1}});
+        let mut next = old.clone();
+        next["activeProfile"] = json!("b");
+        let mut edits = Changes {
+            pending_switch: Some((old.clone(), next)),
+            preference_profile: Some("b".into()),
+            ..Changes::default()
+        };
+        edits.settings.insert("zoom".into(), Some(json!(2)));
+        let mut disk = old.clone();
+        disk["draft"] = json!("keep");
+        edits.apply(&mut disk);
+        assert_eq!(disk["draft"], "keep");
+        assert_eq!(disk["activeProfile"], "b");
+        assert_eq!(disk["settings"]["zoom"], 2);
+        let mut retired = old;
+        retired["profiles"] = json!([{"id":"a"}]);
+        let expected = retired.clone();
+        edits.apply(&mut retired);
+        assert_eq!(retired, expected);
+    }
 
     #[test]
     fn bounded_reads_do_not_wait_indefinitely_for_an_in_process_writer() {

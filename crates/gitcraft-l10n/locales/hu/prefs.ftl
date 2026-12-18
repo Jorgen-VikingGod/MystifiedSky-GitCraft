@@ -693,3 +693,6 @@ prefs-ai-custom-url = Egyéni URL
 prefs-ai-server-help = Használjon bármilyen OpenAI-kompatibilis kiszolgálót vagy válasszon előbeállítást. Minden lehetőség külön tárolja az URL-t, a kulcsot és a modelleket.
 prefs-ai-custom-url-help = Adja meg a kiszolgáló címét, a /v1 API-alapcímet vagy a teljes /chat/completions URL-t.
 prefs-ai-preset-url-help = Az { $url } használatához hagyja üresen, vagy adja meg a saját kiszolgálója címét.
+prefs-profile-multiple-authors = A Gitben a(z) { $key } kulcshoz több érték tartozik. Profilváltás előtt válasszon egyet.
+prefs-profile-save-pending = A beállítások csak olvashatók. Amint ismét lehet írni, a GitCraft újra megpróbálja menteni a profilváltást és a módosításokat.
+prefs-profile-changed-retry = A beállítások egy másik ablakban megváltoztak. Ellenőrizze az aktuális profilt, és próbálja újra.

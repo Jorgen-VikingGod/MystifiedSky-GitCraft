@@ -33,6 +33,15 @@ pub struct List {
     pub request: u64,
 }
 
+#[derive(PartialEq)]
+struct IssueSource {
+    profile: String,
+    path: String,
+    tracker: Option<Value>,
+    gitlab: String,
+    integrations: Option<Value>,
+}
+
 /// What the hosting service holds for one repository tab.
 #[derive(Default)]
 pub struct Hosted {
@@ -40,6 +49,7 @@ pub struct Hosted {
     pub prs: List,
     pub filter: String,
     pub issues: List,
+    issue_source: Option<IssueSource>,
     pub pr: HashMap<u64, Loaded<Value>>,
     pub comments: HashMap<String, List>,
     pub checks: HashMap<String, Loaded<Vec<Value>>>,
@@ -1231,7 +1241,7 @@ impl App {
         }
         h.prs.loading = true;
         h.prs.started = true;
-        h.prs.request += 1;
+        h.prs.request = super::unique_id();
         let request = h.prs.request;
         let cursor = if more { h.prs.cursor.clone() } else { None };
         let filter = if h.filter.is_empty() { "open".to_owned() } else { h.filter.clone() };
@@ -1264,24 +1274,67 @@ impl App {
         });
     }
 
+    fn issue_source(&self, tab: u64) -> Option<IssueSource> {
+        let path = self.repo(tab)?.path.clone();
+        Some(IssueSource {
+            profile: self.settings.active_profile_id().to_owned(),
+            tracker: self.repo_pref(&path, "tracker"),
+            path,
+            gitlab: self.gitlab(),
+            integrations: self.settings.get("integrations"),
+        })
+    }
+
+    pub(super) fn invalidate_stale_issues(&mut self) {
+        let stale: Vec<_> = self.hosted.iter().filter_map(|(&tab, h)| {
+            (h.issue_source.is_some() && h.issue_source != self.issue_source(tab)).then_some(tab)
+        }).collect();
+        for tab in stale {
+            let h = self.hosted_mut(tab);
+            h.issues = List::default();
+            h.issue_source = None;
+        }
+    }
+
     fn want_issues(&mut self, tab: u64, more: bool) {
-        let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
-        let gitlab = self.gitlab();
-        let tracker: Option<gitcraft_core::hosting::Tracker> = self.repo_pref(&path, "tracker").and_then(|v| serde_json::from_value(v).ok());
+        self.sync_backend();
+        let Some(source) = self.issue_source(tab) else { return };
+        let config = self.hosting_config();
+        let path = source.path.clone();
+        let gitlab = source.gitlab.clone();
+        let tracker: Option<gitcraft_core::hosting::Tracker> = source.tracker.clone().and_then(|v| serde_json::from_value(v).ok());
         let h = self.hosted_mut(tab);
+        if h.issue_source.as_ref() != Some(&source) {
+            h.issues = List::default();
+            h.issue_source = Some(source);
+        }
         if h.issues.loading || (h.issues.started && !more) {
             return;
         }
+        let request = super::unique_id();
+        h.issues.request = request;
         h.issues.loading = true;
         h.issues.started = true;
         let cursor = if more { h.issues.cursor.clone() } else { None };
         self.spawn(move || {
+            // Never override process-wide hosting or token synchronization with
+            // an older endpoint. Drop queued work after a provider change.
+            if gitcraft_core::hosting::config() != config {
+                return super::Msg::Apply(Box::new(move |app: &mut App| {
+                    if let Some(h) = app.hosted.get_mut(&tab) && h.issues.request == request {
+                        h.issues = List::default();
+                        h.issue_source = None;
+                    }
+                }));
+            }
             let r = gitcraft_core::pagination::one_page(cursor, || match tracker.filter(|t| !t.kind.is_empty()) {
                 Some(t) => gitcraft_core::hosting::tracker_issues(&t, false),
                 None => gitcraft_core::hosting::issues(&gitcraft_core::session::remote_of(&path, &gitlab)?),
             });
             super::Msg::Apply(Box::new(move |app: &mut App| {
-                let h = app.hosted_mut(tab);
+                let source = app.issue_source(tab);
+                let Some(h) = app.hosted.get_mut(&tab) else { return };
+                if h.issues.request != request || h.issue_source != source { return; }
                 h.issues.loading = false;
                 match r {
                     Ok(page) => {
@@ -1301,7 +1354,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn hosted_section(&self, show_issues: bool, ui: &mut Ui, tab: u64, r: &RepoTab, open: &mut HashMap<String, bool>, filter: &str, later: &mut Vec<Later>) {
+    pub(crate) fn hosted_section(&self, show_issues: bool, ui: &mut Ui, tab: u64, r: &RepoTab, open: bool, filter: &str, later: &mut Vec<Later>) -> bool {
         let c = p();
         let h = self.hosted.get(&tab);
         if h.and_then(|h| h.remote.as_ref()).is_none() {
@@ -1323,7 +1376,6 @@ impl App {
             "gitea" => "Gitea",
             _ => "GitHub",
         };
-        let is_open = |k: &str, open: &HashMap<String, bool>| !filter.is_empty() || open.get(k).copied().unwrap_or(false);
         let empty = List::default();
         let prs = h.map_or(&empty, |h| &h.prs);
         let issues = h.map_or(&empty, |h| &h.issues);
@@ -1340,6 +1392,14 @@ impl App {
                 super::left::section_note(ui, e);
             }
         };
+        // Both workers resolve the remote themselves, so an explicit open
+        // can start immediately even while sidebar discovery is in flight.
+        let discovering = matches!(h.and_then(|h| h.remote.as_ref()), None | Some(Loaded::Loading));
+        let requested = |ui: &mut Ui, clicked: bool, list: &List| {
+            !list.loading && ((!list.started && !open && clicked && (on || discovering))
+                || (open && on && widgets::link(ui, tr!("hosting-refresh"), 12.0).clicked()))
+        };
+        let clicked;
         if !show_issues {
             let title = if provider == "gitlab" { tr!("hosting-merge-requests-heading") } else { tr!("hosting-pull-requests-heading") };
             let mut action = |ui: &mut Ui| {
@@ -1349,15 +1409,14 @@ impl App {
                 let _ = ui;
             };
             let pr_action = (on && head.is_some()).then_some((Icon::Plus, tr!("hosting-start-a-pull-request")));
-            let (clicked, _) = super::left::section_head(ui, title, Icon::GitPullRequest, Some(prs.items.len()), is_open("prs", open), pr_action, &mut action);
-            if clicked {
-                let now = is_open("prs", open);
-                open.insert("prs".into(), !now);
+            clicked = super::left::section_head(ui, title, Icon::GitPullRequest, Some(prs.items.len()), open, pr_action, &mut action).0;
+            if requested(ui, clicked, prs) {
+                later.push(Box::new(move |app| {
+                    app.hosted_mut(tab).prs = List::default();
+                    app.want_prs(tab, false);
+                }));
             }
-            if is_open("prs", open) {
-                if on && !prs.started {
-                    later.push(Box::new(move |app| app.want_prs(tab, false)));
-                }
+            if open {
                 if on {
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
@@ -1409,15 +1468,16 @@ impl App {
                 }
             }
         } else {
-            let (clicked, _) = super::left::section_head(ui, tr!("hosting-issues-heading"), Icon::CircleDot, Some(issues.items.len()), is_open("issues", open), None, &mut |_| {});
-            if clicked {
-                let now = is_open("issues", open);
-                open.insert("issues".into(), !now);
+            clicked = super::left::section_head(ui, tr!("hosting-issues-heading"), Icon::CircleDot, Some(issues.items.len()), open, None, &mut |_| {}).0;
+            // A restored expansion is layout state, not a request to contact
+            // the tracker. An explicit open or Refresh starts the first read.
+            if requested(ui, clicked, issues) {
+                later.push(Box::new(move |app| {
+                    app.hosted_mut(tab).issues = List::default();
+                    app.want_issues(tab, false);
+                }));
             }
-            if is_open("issues", open) {
-                if on && !issues.started {
-                    later.push(Box::new(move |app| app.want_issues(tab, false)));
-                }
+            if open {
                 note(ui, issues);
                 for i in issues.items.iter().filter(|i| matches(format!("{} #{} {} {}", s(i, "title"), i["number"].as_u64().unwrap_or(0), s(i, "key"), i["labels"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default()))) {
                     let key = s(i, "key");
@@ -1454,6 +1514,7 @@ impl App {
                 }
             }
         }
+        clicked
     }
 
     pub(crate) fn open_pr(&mut self, tab: u64, number: u64) {
@@ -1999,7 +2060,7 @@ impl App {
                         if checked { reviewed.insert(pu.review_file.clone()); } else { reviewed.remove(&pu.review_file); }
                         if !comparison.is_empty() && let Some(digest) = selected.and_then(|file| file["patch_digest"].as_str()) {
                             let key = hosting::review_progress_id(comparison, &pu.review_file, digest);
-                            let profile = self.settings.review_profile().to_owned();
+                            let profile = self.settings.active_profile_id().to_owned();
                             later.push(Box::new(move |app| app.settings.set_reviewed(profile, key, checked)));
                         }
                     }
@@ -3484,6 +3545,39 @@ mod review_tests {
             assert!(visible.contains(&label), "missing {label}");
         }
         assert!(!visible.iter().any(|label| label.contains("Connect a hosting")));
+    }
+
+    #[test]
+    fn headless_restored_hosted_sections_wait_for_an_explicit_request() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        let repo = RepoTab::new("/repo");
+        app.hosted_mut(10).remote = Some(Loaded::Ready(Some(serde_json::json!({"provider":"github"}))));
+        let mut later = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.hosted_section(true, ui, 10, &repo, true, "", &mut later);
+            app.hosted_section(false, ui, 10, &repo, true, "", &mut later);
+        }).textures_delta.clear();
+        assert!(later.is_empty(), "restoring an expanded section queued a remote request");
+    }
+
+    #[test]
+    fn tracker_change_discards_loaded_issues_and_outstanding_requests() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        app.repos.insert(10, crate::app::repo::RepoTab::new("/repo"));
+        let source = app.issue_source(10).unwrap();
+        let h = app.hosted_mut(10);
+        h.issue_source = Some(source);
+        h.issues.items.push(serde_json::json!({"title":"old"}));
+        h.issues.started = true;
+        h.issues.request = 42;
+        app.settings.set("repoPrefs", serde_json::json!({"/repo":{"tracker":{"kind":"jira"}}}));
+        app.invalidate_stale_issues();
+        let list = &app.hosted[&10].issues;
+        assert!(list.items.is_empty() && !list.started);
+        assert_ne!(list.request, 42);
     }
 
     #[test]

@@ -675,3 +675,6 @@ prefs-vscode-missing = 无法加载此主题。GitCraft 正在使用自己的配
 prefs-vscode-window = 使用 VS Code 的窗口颜色
 prefs-vscode-window-help = 将所选主题同时应用于编辑器背景、选区、侧边栏和窗口的其他颜色。
 prefs-vscode-rescan = 重新扫描已安装的主题
+prefs-profile-multiple-authors = Git 中的 { $key } 有多个值。请在切换个人资料前选择一个值。
+prefs-profile-save-pending = 偏好设置为只读。恢复写入权限后，GitCraft 将重试保存个人资料切换和你的修改。
+prefs-profile-changed-retry = 偏好设置已在另一个窗口中更改。请检查当前个人资料后重试。

@@ -669,3 +669,6 @@ prefs-ai-custom-url = 사용자 지정 URL
 prefs-ai-server-help = OpenAI 호환 서버를 사용하거나 사전 설정을 선택하세요. 각 옵션은 URL, 키, 모델을 별도로 저장합니다.
 prefs-ai-custom-url-help = 서버 주소, /v1 API 기본 주소 또는 전체 /chat/completions URL을 입력하세요.
 prefs-ai-preset-url-help = { $url } 사용 시 비워 두거나 직접 서버 주소를 입력하세요.
+prefs-profile-multiple-authors = Git에 { $key } 값이 여러 개 있습니다. 프로필을 전환하기 전에 하나를 선택하세요.
+prefs-profile-save-pending = 환경설정이 읽기 전용입니다. 다시 쓸 수 있게 되면 GitCraft에서 프로필 전환 및 편집 내용 저장을 다시 시도합니다.
+prefs-profile-changed-retry = 다른 창에서 환경설정이 변경되었습니다. 현재 프로필을 확인하고 다시 시도하세요.

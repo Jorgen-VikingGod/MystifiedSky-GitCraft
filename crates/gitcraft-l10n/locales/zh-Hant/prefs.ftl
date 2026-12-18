@@ -675,3 +675,6 @@ prefs-vscode-missing = 無法載入此佈景主題。GitCraft 正在使用自己
 prefs-vscode-window = 使用 VS Code 的視窗色彩
 prefs-vscode-window-help = 將所選佈景主題也套用至編輯器背景、選取範圍、側邊欄及視窗的其他色彩。
 prefs-vscode-rescan = 重新掃描已安裝的佈景主題
+prefs-profile-multiple-authors = Git 中的 { $key } 有多個值。請在切換個人資料前選擇一個值。
+prefs-profile-save-pending = 偏好設定為唯讀。恢復寫入權限後，GitCraft 會再次嘗試儲存個人資料切換和你的修改。
+prefs-profile-changed-retry = 偏好設定已在另一個視窗中變更。請檢查目前的個人資料後再試一次。

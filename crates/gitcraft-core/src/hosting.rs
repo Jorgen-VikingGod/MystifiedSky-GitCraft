@@ -117,7 +117,7 @@ pub fn secret_name(id: &str) -> String {
 }
 
 /// Hosts, user names and organisations for the services (not secret).
-#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+#[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub github_enterprise_host: String,

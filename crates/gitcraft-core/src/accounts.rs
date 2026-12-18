@@ -132,17 +132,69 @@ pub fn info(dir: &Path) -> AccountInfo {
 
 /// Set (or with an empty value, remove) a Git setting. scope: "global" or "local".
 pub fn set(dir: &Path, scope: &str, key: &str, value: &str) -> Result<(), String> {
+    let _lock = if scope == "global" && matches!(key.to_ascii_lowercase().as_str(), "user.name" | "user.email") {
+        Some(crate::settings_file::lock_for_author_edit()?)
+    } else { None };
+    set_value(dir, scope, key, (!value.is_empty()).then_some(value))
+}
+
+fn set_value(dir: &Path, scope: &str, key: &str, value: Option<&str>) -> Result<(), String> {
     let s = format!("--{scope}");
-    if value.is_empty() {
+    let Some(value) = value else {
         // Unsetting a key that isn't there is fine (git exits with 5 and says nothing).
         let o = git::run(dir, &["config", &s, "--unset-all", key]);
         return if o.ok || o.message().is_empty() { Ok(()) } else { Err(o.message()) };
-    }
+    };
     let o = git::run(dir, &["config", &s, key, value]);
     if o.ok {
         Ok(())
     } else {
         Err(o.message())
+    }
+}
+
+// Read only the file Git writes. Included values are never rollback data.
+fn direct_value(dir: &Path, scope: &str, key: &str) -> Result<Option<String>, String> {
+    let out = git::run(dir, &["config", scope, "--no-includes", "--null", "--get-all", key]);
+    if !out.ok {
+        return if out.message().is_empty() { Ok(None) } else { Err(out.message()) };
+    }
+    let mut values = out.stdout.split_terminator('\0');
+    let value = values.next().map(str::to_owned);
+    if values.next().is_some() {
+        return Err(gitcraft_l10n::tr!("prefs-profile-multiple-authors", key = key));
+    }
+    Ok(value)
+}
+
+/// Use only inside commit_profile_switch, which owns the settings lock
+/// across both callbacks. Record each successful write independently.
+#[derive(Default)]
+pub struct AuthorChange {
+    written: Vec<(&'static str, Option<String>, Option<String>)>,
+}
+
+impl AuthorChange {
+    pub fn install(&mut self, name: &str, email: &str) -> Result<(), String> {
+        let dir = Path::new(".");
+        for (key, value) in [("user.name", name), ("user.email", email)] {
+            let old = direct_value(dir, "--global", key)?;
+            let new = (!value.is_empty()).then_some(value);
+            set_value(dir, "global", key, new)?;
+            self.written.push((key, old, new.map(str::to_owned)));
+        }
+        Ok(())
+    }
+
+    pub fn rollback(&mut self) -> Result<(), String> {
+        let dir = Path::new(".");
+        let mut result = Ok(());
+        for (key, old, installed) in self.written.drain(..).rev() {
+            result = result.and(direct_value(dir, "--global", key).and_then(|now| {
+                if now == installed { set_value(dir, "global", key, old.as_deref()) } else { Ok(()) }
+            }));
+        }
+        result
     }
 }
 
@@ -250,6 +302,18 @@ pub fn parse_gpg_keys(text: &str) -> Vec<GpgKey> {
 #[cfg(test)]
 mod tests {
     use super::parse_gpg_keys;
+
+    #[test]
+    fn rollback_snapshot_ignores_includes_and_preserves_whitespace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(crate::git::run(dir, &["init"]).ok);
+        std::fs::write(dir.join(".git/included"), "[user]\nname = Override\n").unwrap();
+        super::set(dir, "local", "user.name", " Main ").unwrap();
+        super::set(dir, "local", "include.path", "included").unwrap();
+        assert_eq!(crate::git::run(dir, &["config", "--local", "--includes", "user.name"]).stdout.trim(), "Override");
+        assert_eq!(super::direct_value(dir, "--local", "user.name").unwrap().as_deref(), Some(" Main "));
+    }
 
     #[test]
     fn gpg_picker_only_lists_usable_signing_keys() {

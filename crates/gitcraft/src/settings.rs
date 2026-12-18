@@ -143,6 +143,17 @@ impl Store {
         let Ok(value) = serde_json::to_value(value) else { return };
         let root = object(&mut self.doc);
         if root.get(key) != Some(&value) {
+            if key == "profiles" && self.changes.profiles_base.is_none() {
+                self.changes.profiles_base = Some(root.get(key).and_then(Value::as_array).cloned().unwrap_or_default());
+            }
+            // The first explicit profile inherits preferences entered while
+            // the picker still showed the implicit default.
+            if key == "profiles" && self.changes.profiles_base.as_ref().is_some_and(Vec::is_empty)
+                && self.changes.preference_profile.as_deref() == Some("default")
+                && let Some(id) = value.as_array().and_then(|list| list.first()).and_then(|p| p["id"].as_str())
+            {
+                self.changes.preference_profile = Some(id.to_owned());
+            }
             root.insert(key.to_owned(), value.clone());
             self.changes.sections.insert(key.to_owned(), Some(value));
             self.touch();
@@ -223,22 +234,41 @@ impl Store {
         self.touch();
     }
 
-    pub(crate) fn review_profile(&self) -> &str {
-        self.doc.get("activeProfile").and_then(Value::as_str).unwrap_or("default")
+    pub(crate) fn active_profile_id(&self) -> &str {
+        // Another window can delete the stored profile. Follow the same fallback as the profile picker.
+        self.profiles().get(self.active_profile_index()).and_then(|profile| profile.get("id")?.as_str()).unwrap_or("default")
+    }
+
+    pub(crate) fn sidebar_expansion(&self, path: &str) -> Option<&Map<String, Value>> {
+        self.doc.get("sidebarExpansion")?.get(self.active_profile_id())?.get(path)?.as_object()
+    }
+
+    // Apply just this edit to the live document. Keep the same edit for the
+    // merge with other windows when we save, even if the profile changes.
+    fn record_profile_edit(&mut self, insert: impl FnOnce(&mut Changes) + Clone) {
+        let mut change = Changes::default();
+        insert.clone()(&mut change);
+        change.apply(&mut self.doc);
+        insert(&mut self.changes);
+        self.touch();
+    }
+
+    pub(crate) fn set_sidebar_expansion(&mut self, profile: String, path: String, key: String, expanded: Option<bool>) {
+        self.record_profile_edit(move |change| {
+            change.sidebar.insert((profile, path, key), expanded);
+        });
     }
 
     pub(crate) fn reviewed_files(&self) -> Option<&Map<String, Value>> {
-        self.doc.get("reviewedFiles")?.get(self.review_profile())?.as_object()
+        self.doc.get("reviewedFiles")?.get(self.active_profile_id())?.as_object()
     }
 
     pub(crate) fn set_reviewed(&mut self, profile: String, id: String, checked: bool) {
         let timestamp = checked.then(|| SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default().as_millis() as u64);
-        let mut change = Changes::default();
-        change.review_marks.entry(profile.clone()).or_default().insert(id.clone(), timestamp);
-        change.apply(&mut self.doc);
-        self.changes.review_marks.entry(profile).or_default().insert(id, timestamp);
-        self.touch();
+        self.record_profile_edit(move |change| {
+            change.review_marks.entry(profile).or_default().insert(id, timestamp);
+        });
     }
 
     fn profiles(&self) -> &[Value] {
@@ -286,6 +316,9 @@ impl Store {
     }
 
     fn touch(&mut self) {
+        if self.changes.preference_profile.is_none() && (!self.changes.settings.is_empty() || !self.changes.entries.is_empty()) {
+            self.changes.preference_profile = Some(self.active_profile_id().to_owned());
+        }
         // A stream of small changes, such as a drag, must not delay what is already waiting to be
         // written: a pending commit draft would otherwise wait for the drag to end.
         let due = Instant::now() + SAVE_AFTER;
@@ -298,10 +331,42 @@ impl Store {
         self.doc.get("settings").cloned().unwrap_or_else(|| Value::Object(Map::new()))
     }
 
+    pub(crate) fn commit_profile_switch(&mut self, profiles: Vec<Value>, id: Value, settings: Value, sync_author: bool,
+        install: impl FnOnce() -> Result<(), String>, rollback: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        if sync_author && self.path.is_none() {
+            return Err(tr!("prefs-profile-changed-retry").into());
+        }
+        let expected = self.doc.clone();
+        self.flush_within(Some(Duration::from_millis(50)))?;
+        if self.doc != expected {
+            return Err(tr!("prefs-profile-changed-retry").into());
+        }
+        let mut next = expected.clone();
+        next["profiles"] = Value::Array(profiles);
+        next["activeProfile"] = id;
+        next["settings"] = settings;
+        if let Some(path) = &self.path {
+            let seen = self.seen.take();
+            self.reload_pending = true;
+            if !gitcraft_core::settings_file::commit_profile_switch(path, &expected, &next, sync_author, install, rollback)? {
+                self.changes.pending_switch = Some((expected, next.clone()));
+                self.touch();
+                self.seen = seen;
+                self.reload_pending = false;
+                self.warning = Some(tr!("prefs-profile-save-pending").into());
+            }
+        }
+        self.doc = next;
+        self.revision += 1;
+        Ok(())
+    }
+
+    #[cfg(test)]
     /// Replace all preferences (a profile switch): the whole object is written as it is.
     pub fn replace_settings(&mut self, value: Value) {
         object(&mut self.doc).insert("settings".into(), value.clone());
         self.changes.ai_base = None;
+        self.changes.preference_profile = None;
         self.changes.settings.clear();
         self.changes.entries.clear();
         self.changes.sections.insert("settings".into(), Some(value));
@@ -412,6 +477,17 @@ impl Store {
         };
         match gitcraft_core::settings_file::save_changes_within(&path, &self.changes, wait) {
             Ok(merged) => {
+                if let Some((_, next)) = &self.changes.pending_switch
+                    && merged["activeProfile"] != next["activeProfile"]
+                {
+                    self.warning = Some(tr!("prefs-profile-changed-retry").into());
+                }
+                if let Some(owner) = &self.changes.preference_profile
+                    && (!self.changes.entries.is_empty() || self.changes.settings.keys().any(|k| k != "recents"))
+                    && merged.get("activeProfile").and_then(Value::as_str).is_some_and(|id| id != owner)
+                {
+                    self.warning = Some(tr!("prefs-profile-changed-retry").into());
+                }
                 if let Some(Some(expected)) = self.changes.settings.get("ai")
                     && merged.get("settings").and_then(|settings| settings.get("ai")) != Some(expected)
                 {

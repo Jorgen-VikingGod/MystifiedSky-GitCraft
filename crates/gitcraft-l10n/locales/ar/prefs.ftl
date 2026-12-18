@@ -703,3 +703,6 @@ prefs-ai-custom-url = عنوان URL مخصص
 prefs-ai-server-help = استخدم أي خادم متوافق مع OpenAI أو اختر إعدادًا مسبقًا. يحتفظ كل خيار بعنوانه ومفتاحه ونماذجه.
 prefs-ai-custom-url-help = أدخل عنوان خادم أو مسار API الأساسي /v1 أو عنوان /chat/completions الكامل.
 prefs-ai-preset-url-help = اتركه فارغًا لاستخدام { $url } أو أدخل عنوان خادمك.
+prefs-profile-multiple-authors = لدى Git عدة قيم للمفتاح { $key }. اختر قيمة واحدة قبل تبديل الملف الشخصي.
+prefs-profile-save-pending = التفضيلات للقراءة فقط. سيعيد GitCraft محاولة حفظ تبديل الملف الشخصي وتعديلاتك عند توفر صلاحية الكتابة.
+prefs-profile-changed-retry = تغيّرت التفضيلات في نافذة أخرى. تحقّق من الملف الشخصي الحالي وحاول مجددًا.

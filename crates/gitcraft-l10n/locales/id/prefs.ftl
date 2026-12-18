@@ -669,3 +669,6 @@ prefs-ai-custom-url = URL khusus
 prefs-ai-server-help = Gunakan server apa pun yang kompatibel dengan OpenAI atau pilih preset. Setiap opsi menyimpan URL, kunci, dan modelnya sendiri.
 prefs-ai-custom-url-help = Masukkan alamat server, URL dasar API /v1, atau URL lengkap /chat/completions.
 prefs-ai-preset-url-help = Kosongkan untuk menggunakan { $url } atau masukkan alamat server Anda.
+prefs-profile-multiple-authors = Git memiliki beberapa nilai untuk { $key }. Pilih satu sebelum beralih profil.
+prefs-profile-save-pending = Preferensi hanya dapat dibaca. GitCraft akan mencoba menyimpan peralihan profil dan suntingan Anda lagi saat akses tulis tersedia.
+prefs-profile-changed-retry = Preferensi berubah di jendela lain. Periksa profil saat ini dan coba lagi.

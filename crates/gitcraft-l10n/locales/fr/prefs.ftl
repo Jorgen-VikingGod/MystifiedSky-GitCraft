@@ -699,3 +699,6 @@ prefs-vscode-missing = Impossible de charger ce thème. GitCraft utilise ses pro
 prefs-vscode-window = Utiliser les couleurs de fenêtre de VS Code
 prefs-vscode-window-help = Appliquer aussi le thème sélectionné à l’arrière-plan de l’éditeur, à la sélection, à la barre latérale et aux autres couleurs de la fenêtre.
 prefs-vscode-rescan = Rechercher à nouveau les thèmes installés
+prefs-profile-multiple-authors = Git contient plusieurs valeurs pour { $key }. Choisissez-en une avant de changer de profil.
+prefs-profile-save-pending = Les préférences sont en lecture seule. GitCraft réessaiera d’enregistrer le changement de profil et vos modifications dès que l’écriture sera possible.
+prefs-profile-changed-retry = Les préférences ont changé dans une autre fenêtre. Vérifiez le profil actuel et réessayez.

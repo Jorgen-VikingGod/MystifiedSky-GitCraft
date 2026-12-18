@@ -693,3 +693,6 @@ prefs-ai-custom-url = Aangepaste URL
 prefs-ai-server-help = Gebruik een OpenAI-compatibele server naar keuze of kies een voorinstelling. Elke optie onthoudt een eigen URL, sleutel en modellen.
 prefs-ai-custom-url-help = Voer een serveradres, een API-basis met /v1 of de volledige URL met /chat/completions in.
 prefs-ai-preset-url-help = Laat leeg om { $url } te gebruiken of voer je eigen serveradres in.
+prefs-profile-multiple-authors = Git heeft meerdere waarden voor { $key }. Kies er één voordat je van profiel wisselt.
+prefs-profile-save-pending = De voorkeuren zijn alleen-lezen. Zodra schrijven weer mogelijk is, probeert GitCraft de profielwissel en je wijzigingen opnieuw op te slaan.
+prefs-profile-changed-retry = De voorkeuren zijn in een ander venster gewijzigd. Controleer het huidige profiel en probeer het opnieuw.
