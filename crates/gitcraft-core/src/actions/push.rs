@@ -22,8 +22,10 @@ impl Engine {
         let guard = format!("--force-with-lease={}:{}", review.remote_ref, review.remote_oid);
         let refspec = format!("{}:{}", review.head, review.remote_ref);
         let started = std::time::Instant::now();
-        let out =
-            self.jobs.run(&format!("{repo}|push"), dir, &["push", "--no-follow-tags", "--progress", &guard, "--", &review.url, &refspec]);
+        // Some versions of Git associate a raw push URL with an existing
+        // remote and advance its fetch tracking refs. This command-only
+        // remote has no fetch mapping. Refresh only the checked mapping below.
+        let out = self.jobs.run_reviewed_push(&format!("{repo}|push"), dir, &review.url, &guard, &refspec);
         self.record_timed(
             Some(dir),
             msg!("core-git-operation-push"),
@@ -38,7 +40,7 @@ impl Engine {
     }
 }
 
-/// Pushing to an exact URL bypasses Git's normal remote-tracking update. Update only a
+/// The command-only remote has no tracking ref of its own. Update only a
 /// uniquely mapped tracking ref for the same fetch URL, without racing another fetch.
 fn refresh_tracking(dir: &Path, review: &PushReview) {
     if !valid_undo_oid(&review.tracking_oid) {

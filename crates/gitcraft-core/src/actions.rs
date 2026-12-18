@@ -766,6 +766,20 @@ impl UndoStore {
     }
 }
 
+/// NUL-delimited paths are raw OS bytes on Unix, also when read back
+/// from the untracked parent of a discard backup.
+fn git_path(dir: &Path, name: &[u8]) -> Result<std::path::PathBuf, String> {
+    #[cfg(unix)]
+    let relative = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(name))
+    };
+    #[cfg(not(unix))]
+    let relative = Path::new(std::str::from_utf8(name)
+        .map_err(|_| tr!("core-git-cannot-safely-verify-a-non-utf"))?);
+    crate::files::repo_path(dir, relative)
+}
+
 fn valid_undo_oid(oid: &str) -> bool {
     // An all-zero ID means "no object" to `update-ref`, which would delete a ref unconditionally.
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit()) && !oid.bytes().all(|byte| byte == b'0')
@@ -3733,28 +3747,31 @@ impl Engine {
         let parents = git::run(dir,&["show","-s","--encoding=UTF-8","--format=%P",selected]);
         if !parents.ok { return Err(parents); }
         if let Some(untracked) = parents.stdout.split_whitespace().nth(2) {
-            let files = git::run_utf8(dir,&["ls-tree","-rz","--name-only",untracked])
-                .map_err(|error| git::GitOut::failed(&error))?;
-            for file in files.split_terminator('\0') {
-                let target = crate::files::repo_file(dir,file).map_err(|error| git::GitOut::failed(&error))?;
+            let files = crate::files::run_bytes(dir, &["ls-tree", "-rz", "--name-only", untracked])
+                .ok_or_else(|| git::GitOut::failed(tr!("core-system-this-discard-backup-is-no-longer")))?;
+            for file in files.split(|&b| b == 0).filter(|name| !name.is_empty()) {
+                let target = git_path(dir, file).map_err(|error| git::GitOut::failed(&error))?;
                 let mut current = dir.to_path_buf();
-                let mut end = 0;
-                for component in file.split('/') {
+                let relative = target.strip_prefix(dir).map_err(|_| git::GitOut::failed(tr!("core-system-this-discard-backup-is-no-longer")))?;
+                for component in relative.components() {
                     current.push(component);
-                    end += component.len();
-                    let prefix = &file[..end];
                     match current.symlink_metadata() {
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                         Ok(meta) if current != target && meta.is_dir() && !meta.is_symlink() => {}
                         Ok(meta) if removed.is_some_and(|(paths, fold_case)| {
+                            // A lossy display name must never authorize an overwrite.
+                            let Some(prefix) = current.strip_prefix(dir).ok().and_then(Path::to_str) else { return false };
+                            #[cfg(windows)]
+                            let normalized = prefix.replace('\\', "/");
+                            #[cfg(windows)]
+                            let prefix = normalized.as_str();
                             if meta.is_dir() && !meta.is_symlink() {
                                 return Self::stash_checkout_removes_directory(dir, prefix, paths, fold_case);
                             }
                             paths.contains(&fold_path(prefix, fold_case))
                         }) => break,
-                        _ => return Err(git::GitOut::failed(&tr!("core-git-stash-path-collision", file = file))),
+                        _ => return Err(git::GitOut::failed(&tr!("core-git-stash-path-collision", file = String::from_utf8_lossy(file)))),
                     }
-                    end += 1;
                 }
             }
         }
@@ -4348,14 +4365,7 @@ pub fn discard_snapshot(dir: &Path, paths: Option<&[String]>) -> Result<[u8; 32]
         } else {
             return Err(stale());
         };
-        #[cfg(unix)]
-        let path = {
-            use std::os::unix::ffi::OsStrExt;
-            crate::files::repo_path(&root, Path::new(std::ffi::OsStr::from_bytes(name)))?
-        };
-        #[cfg(not(unix))]
-        let path = crate::files::repo_file(&root, std::str::from_utf8(name)
-            .map_err(|_| tr!("core-git-cannot-safely-verify-a-non-utf"))?)?;
+        let path = git_path(&root, name)?;
         // Check ancestors from the root outward in case a directory changed
         // after status ran. Never descend into a replacement link.
         let parent = path.parent().ok_or_else(stale)?;

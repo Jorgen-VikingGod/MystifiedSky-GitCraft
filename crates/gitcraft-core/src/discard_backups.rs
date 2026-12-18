@@ -129,12 +129,14 @@ fn without_duplicate_files(dir: &Path, oid: &str) -> Result<String, String> {
     let parents = checked(git::run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%P", oid]))?;
     let parents: Vec<_> = parents.split_whitespace().collect();
     let [base, index, extra] = parents.as_slice() else { return Ok(oid.into()); };
-    let additions = git::run_utf8(dir, &["diff-tree", "-r", "--no-commit-id", "--no-renames", "--diff-filter=A",
-        "--name-only", "-z", index, oid])?;
+    let unreadable = || tr!("core-system-this-discard-backup-is-no-longer").to_string();
+    let additions = crate::files::run_bytes(dir, &["diff-tree", "-r", "--no-commit-id", "--no-renames", "--diff-filter=A",
+        "--name-only", "-z", index, oid]).ok_or_else(unreadable)?;
     if additions.is_empty() { return Ok(oid.into()); }
-    let untracked = git::run_utf8(dir, &["ls-tree", "-rz", "--name-only", extra])?;
-    let paths: std::collections::HashSet<_> = untracked.split_terminator('\0').collect();
-    let overlap: Vec<_> = additions.split_terminator('\0').filter(|path| paths.contains(path)).collect();
+    let untracked = crate::files::run_bytes(dir, &["ls-tree", "-rz", "--name-only", extra]).ok_or_else(unreadable)?;
+    let paths: std::collections::HashSet<_> = untracked.split(|&b| b == 0).collect();
+    let overlap = additions.split(|&b| b == 0).filter(|path| !path.is_empty() && paths.contains(path))
+        .map(|path| std::str::from_utf8(path).map_err(|_| unreadable())).collect::<Result<Vec<_>, _>>()?;
     if overlap.is_empty() { return Ok(oid.into()); }
     let mut compare = vec!["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", oid, extra, "--"];
     compare.extend_from_slice(&overlap);

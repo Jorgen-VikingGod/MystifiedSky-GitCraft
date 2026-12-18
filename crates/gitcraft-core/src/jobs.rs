@@ -261,6 +261,22 @@ impl Jobs {
         self.run_scoped(id, dir, args, args)
     }
 
+    pub(crate) fn run_reviewed_push(&self, id: &str, dir: &Path, url: &str, lease: &str, refspec: &str) -> GitOut {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let remote = format!("gitcraft-review-{}-{stamp}", std::process::id());
+        let setting = format!("remote.{remote}.url={url}");
+        // The reviewed URL already includes any pushInsteadOf rewrite. As with an
+        // explicit pushurl, do not apply a second pushInsteadOf rule to it.
+        let push_url = format!("remote.{remote}.pushurl={url}");
+        // Refuse a second insteadOf rewrite as well. --get-url is local only.
+        let check = git::run(dir, &["ls-remote", "--get-url", "--", url]);
+        if !check.ok || !check.stdout.lines().eq([url]) {
+            return GitOut::failed(tr!("core-git-the-branch-commit-or-push-destination"));
+        }
+        let args = ["-c", &setting, "-c", &push_url, "push", "--no-follow-tags", "--progress", lease, "--", &remote, refspec];
+        self.run_scoped(id, dir, &args, &["push", "--", url])
+    }
+
     pub(crate) fn run_pull_integration(&self, id: &str, dir: &Path, args: &[&str], remote: &str) -> GitOut {
         debug_assert!(matches!(git::command_args(args), ["merge" | "rebase", ..]));
         self.run_scoped(id, dir, args, &["pull", "--", remote])

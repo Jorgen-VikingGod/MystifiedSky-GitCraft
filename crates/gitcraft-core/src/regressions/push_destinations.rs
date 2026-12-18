@@ -133,9 +133,14 @@ fn reviewed_force_push_to_a_separate_destination_keeps_fetch_tracking_and_unrela
     run(dir, &["push", "-qu", "origin", "main"]);
     let old = head(dir);
     run(dir, &["remote", "set-url", "--push", "origin", fork.path().to_str().unwrap()]);
+    // An explicit push URL takes precedence over pushInsteadOf.
+    run(dir, &["config", &format!("url.{}.pushInsteadOf", origin.path().display()), fork.path().to_str().unwrap()]);
     run(dir, &["config", "push.followTags", "true"]);
     run(dir, &["commit", "--allow-empty", "-qm", "publish"]);
     run(dir, &["tag", "-a", "unrelated", "-m", "other"]);
+    assert_eq!(run(dir, &["rev-parse", "refs/remotes/origin/main"]), old);
+    let tracking = || run(dir, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]);
+    let before = tracking();
     let review = crate::actions::push_review(dir).unwrap();
     let result = Engine::default().perform(&dir.to_string_lossy(), Action::Push { force: true, lease: Some(true), review: Some(review) });
     assert!(result.ok, "{}", result.message);
@@ -143,4 +148,6 @@ fn reviewed_force_push_to_a_separate_destination_keeps_fetch_tracking_and_unrela
     assert_eq!(run(origin.path(), &["rev-parse", "refs/heads/main"]), old);
     assert_eq!(run(dir, &["rev-parse", "refs/remotes/origin/main"]), old);
     assert!(run(fork.path(), &["tag", "--list"]).is_empty());
+    assert_eq!(run(dir, &["remote"]), "origin");
+    assert_eq!(tracking(), before);
 }
