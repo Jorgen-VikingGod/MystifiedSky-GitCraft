@@ -396,3 +396,15 @@ diff-structure-blocks =
     Zakresy poprzednich (-) i nowych (+) linii dla zmienionych deklaracji. To podsumowanie rozpoznaje nazwane bloki z nawias otwierający w linii deklaracji. Porównuje ich tekst, w tym formatowanie.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Zmieniły się tylko zakończenia wierszy.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Mieszane CRLF i LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Mieszane CRLF i LF
+    }

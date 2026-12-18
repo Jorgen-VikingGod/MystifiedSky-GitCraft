@@ -370,3 +370,15 @@ diff-structure-blocks =
     Vorige (-) en nieuwe (+) regels voor gewijzigde declaraties. Deze samenvatting herkent genoemde blokken met een open haak op de declaratieregel. Het vergelijkt hun tekst, inclusief opmaak.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Alleen de regeleinden zijn gewijzigd.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Gemengde CRLF en LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Gemengde CRLF en LF
+    }

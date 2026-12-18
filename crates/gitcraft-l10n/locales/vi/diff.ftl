@@ -304,3 +304,15 @@ diff-structure-blocks =
     Vùng dòng trước (-) và mới (+) cho các tuyên bố đã thay đổi. Đây là một tổng hợp nhận ra các khối có tên với dấu ngoặc mở trên dòng tuyên bố. Nó so sánh văn bản của chúng, bao gồm định dạng.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Chỉ có ký tự kết thúc dòng thay đổi.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Trộn CRLF và LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Trộn CRLF và LF
+    }

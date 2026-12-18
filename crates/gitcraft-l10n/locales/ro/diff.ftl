@@ -383,3 +383,15 @@ diff-structure-blocks =
     Intervalele de linii anterioare (-) și noi (+) pentru declarațiile modificate. Acest rezumat recunoaște blocuri numite cu o brace deschisă pe linia declarației. Comparează textul lor, inclusiv formatarea.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    S-au schimbat doar sfârșiturile de linie.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF și LF amestecate
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF și LF amestecate
+    }

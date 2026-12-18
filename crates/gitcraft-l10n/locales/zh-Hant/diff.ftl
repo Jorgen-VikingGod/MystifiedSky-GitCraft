@@ -304,3 +304,15 @@ diff-structure-blocks =
     已修改宣告的原始行號範圍 (-) 和新行號範圍 (+)。此摘要可辨識左大括號位於宣告行的具名區塊，並比較其文字，包括格式。
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    只有行尾字元變更。
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF 與 LF 混合
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF 與 LF 混合
+    }

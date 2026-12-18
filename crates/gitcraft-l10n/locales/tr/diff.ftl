@@ -370,3 +370,15 @@ diff-structure-blocks =
     Değişen ilanlar için önceki (-) ve yeni (+) satır aralıkları. Bu özet, ilan satırında açılan bir parmaklıklı isimli blokları tanımlar. Metinlerini, biçimlendirme dahil, karşılaştırır.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Yalnızca satır sonları değişti.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] karışık CRLF ve LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] karışık CRLF ve LF
+    }

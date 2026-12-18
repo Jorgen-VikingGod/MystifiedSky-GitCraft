@@ -370,3 +370,15 @@ diff-structure-blocks =
     Előző (-) és új (+) sortartományok a megváltozott deklarációkhoz. Ez az összefoglaló felismeri a deklarációs sorban nyitó zárójelet tartalmazó blokkokat, és összehasonlítja a szövegüket, beleértve a formázást is.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Csak a sorvégek változtak.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] keverten CRLF és LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] keverten CRLF és LF
+    }

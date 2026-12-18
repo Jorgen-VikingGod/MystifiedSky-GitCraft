@@ -370,3 +370,15 @@ diff-structure-blocks =
     Föregående (-) och nya (+) radområden för ändrade deklarationer. Denna sammanfattning känner igen namngivna block med en öppnande parentes på deklarationsraden. Den jämför deras text, inklusive formatering.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Bara radsluten ändrades.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Blandade CRLF och LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Blandade CRLF och LF
+    }

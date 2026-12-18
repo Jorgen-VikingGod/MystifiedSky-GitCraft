@@ -370,3 +370,15 @@ diff-structure-blocks =
     Vorherige (-) und neue (+) Zeilenbereiche für geänderte Deklarationen. Diese Zusammenfassung erkennt benannte Blöcke mit einer öffnenden Klammer in der Deklarationszeile und vergleicht ihren Text einschließlich Formatierung.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Nur die Zeilenenden wurden geändert.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Gemischte CRLF und LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Gemischte CRLF und LF
+    }

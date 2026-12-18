@@ -370,3 +370,15 @@ diff-structure-blocks =
     Intervallo di righe precedente (-) e nuova (+) per le dichiarazioni modificate. Questo riepilogo riconosce i blocchi denominati con una parentesi graffe di apertura sulla riga di dichiarazione e confronta il loro testo, compresa la formattazione.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Sono cambiate solo le terminazioni di riga.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF e LF misti
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF e LF misti
+    }

@@ -304,3 +304,15 @@ diff-structure-blocks =
     이전 (-) 과 새로운 (+) 선 변경 선언의 범위입니다. 이 요약은 선언 줄에 괄호가 있는 이름 붙여진 블록을 인식합니다. 서식을 포함한 텍스트를 비교합니다.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    줄 끝만 변경되었습니다.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF 및 LF 혼합
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF 및 LF 혼합
+    }

@@ -304,3 +304,15 @@ diff-structure-blocks =
     変更された宣言の前の(-)行と新しい(+)行の範囲。この概要は、宣言行に開き波括弧がある名前付きブロックを認識します。フォーマットを含めてテキストを比較します。
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    改行コードのみが変更されました。
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF と LF の混在
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF と LF の混在
+    }

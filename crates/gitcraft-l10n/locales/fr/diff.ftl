@@ -374,3 +374,15 @@ diff-structure-blocks =
     Plages de lignes avant (-) et après (+) modification des déclarations. Ce résumé reconnaît les blocs nommés dont l’accolade ouvrante se trouve sur la ligne de déclaration. Il compare leur texte, y compris la mise en forme.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Seules les fins de ligne ont changé.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF et LF mélangés
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF et LF mélangés
+    }

@@ -370,3 +370,15 @@ diff-structure-blocks =
     Intervalos de linhas anteriores (-) e novos (+) das declarações alteradas. Este resumo reconhece blocos nomeados com uma chave de abertura na linha da declaração.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Apenas os finais de linha mudaram.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF e LF misturados
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] CRLF e LF misturados
+    }

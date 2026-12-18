@@ -304,3 +304,15 @@ diff-structure-blocks =
     Garis sebelumnya (-) dan baru (+) untuk deklarasi yang berubah. Ringkasan ini mengenali blok yang diberi nama dengan tanda kurung pada baris deklarasi. Ini membandingkan teks mereka, termasuk format.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Hanya akhir baris yang berubah.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] campuran CRLF dan LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] campuran CRLF dan LF
+    }

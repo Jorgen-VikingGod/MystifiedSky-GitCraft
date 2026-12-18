@@ -383,3 +383,15 @@ diff-structure-blocks =
     Předchozí (-) a nový (+) rozsah řádků pro změněné deklarace. Tento souhrn rozpozná pojmenované bloky s otevřenou závorkou na řádku deklarace a porovnává jejich text včetně formátování.
 
     { $changes }
+
+diff-hunk-only-line-endings =
+    Změnily se pouze konce řádků.
+    { $old ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Smíchané CRLF a LF
+    } → { $new ->
+        [crlf] CRLF
+        [lf] LF
+       *[mixed] Smíchané CRLF a LF
+    }
