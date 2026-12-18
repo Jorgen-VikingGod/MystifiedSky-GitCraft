@@ -173,7 +173,7 @@ impl Engine {
             return Err(tr!("core-git-pushes-to-several-or-no-addresses", remote = remote, remote_branch = remote_branch));
         };
         let changed = tr!("core-git-remote-delete-changed", branch = remote_branch);
-        if !valid_undo_oid(oid) || self.rev(dir, tracking) != *oid || remote_config(dir)? != *config {
+        if !valid_undo_oid(oid) || self.rev(dir, tracking) != *oid || remote_config(dir)? != *config || !git::is_exact_url(dir, url) {
             return Err(changed);
         }
         let head = self.job(repo, "ls-remote", dir, &["ls-remote", "--symref", "--", url, "HEAD", reference]);
@@ -196,11 +196,20 @@ impl Engine {
     }
 
     pub(super) fn delete_remote(&self, repo: &str, dir: &Path, plan: RemoteDelete) -> git::GitOut {
-        let RemoteBranch { reference, tracking, oid, .. } = plan.branch;
+        let RemoteBranch { remote, reference, tracking, oid, config } = plan.branch;
         let lease = format!("--force-with-lease={reference}:{oid}");
-        let out = self.job(repo, "push", dir, &["push", "--no-follow-tags", &lease, "--", &plan.url, &format!(":{reference}")]);
-        if out.ok {
-            // A URL push leaves the tracking ref in place. Never drop a concurrent fetch.
+        let started = std::time::Instant::now();
+        let out = self.jobs.run_reviewed_push(&format!("{repo}|push"), dir, &plan.url, &lease, &format!(":{reference}"));
+        self.record_timed(
+            Some(dir),
+            msg!("core-git-operation-push"),
+            &format!("git push --force-with-lease {remote} :{reference}"),
+            &out,
+            started,
+        );
+        // A separate fetch server still owns its branch. Never clear its
+        // tracking ref, a changed mapping or the result of a concurrent fetch.
+        if out.ok && super::push::matches_fetch_url(dir, &remote, &plan.url) && remote_config(dir).is_ok_and(|now| now == config) {
             git::run(dir, &["update-ref", "--no-deref", "-d", &tracking, &oid]);
         }
         out

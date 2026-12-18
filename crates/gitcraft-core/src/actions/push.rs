@@ -40,14 +40,15 @@ impl Engine {
     }
 }
 
+pub(super) fn matches_fetch_url(dir: &Path, remote: &str, url: &str) -> bool {
+    let fetch = git::run(dir, &["remote", "get-url", "--all", "--", remote]);
+    fetch.ok && fetch.stdout.lines().eq([url])
+}
+
 /// The command-only remote has no tracking ref of its own. Update only a
 /// uniquely mapped tracking ref for the same fetch URL, without racing another fetch.
 fn refresh_tracking(dir: &Path, review: &PushReview) {
-    if !valid_undo_oid(&review.tracking_oid) {
-        return;
-    }
-    let fetch = git::run(dir, &["remote", "get-url", "--all", "--", &review.remote]);
-    if !fetch.ok || !fetch.stdout.lines().eq([review.url.as_str()]) {
+    if !valid_undo_oid(&review.tracking_oid) || !matches_fetch_url(dir, &review.remote, &review.url) {
         return;
     }
     let out = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(push)", &review.branch]);

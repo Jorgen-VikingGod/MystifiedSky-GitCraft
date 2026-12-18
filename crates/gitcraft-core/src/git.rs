@@ -693,6 +693,13 @@ pub(crate) fn git_command_with_scope(dir: &Path, args: &[&str], credential_scope
     command
 }
 
+/// A reviewed URL already includes Git's rewrite rules. Check locally that
+/// passing it back to Git will not apply a second insteadOf substitution.
+pub(crate) fn is_exact_url(dir: &Path, url: &str) -> bool {
+    let check = run(dir, &["ls-remote", "--get-url", "--", url]);
+    check.ok && check.stdout.lines().eq([url])
+}
+
 pub fn run(dir: &Path, args: &[&str]) -> GitOut {
     let verb = command_args(args).first().copied().unwrap_or("");
     if crate::read_jobs::has_context() || matches!(verb, "log" | "ls-remote" | "blame" | "status" | "show" | "diff" | "ls-files" | "cat-file" | "rev-list" | "for-each-ref") {

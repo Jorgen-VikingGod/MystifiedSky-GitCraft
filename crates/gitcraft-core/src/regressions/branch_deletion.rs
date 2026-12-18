@@ -140,6 +140,7 @@ fn remote_delete_resolves_custom_fetch_destination() {
     assert!(result.ok, "{}", result.message);
     assert!(has(bare.path(), "mirror/topic"));
     assert!(!has(bare.path(), "topic"));
+    assert!(!git::run(dir, &["show-ref", "--verify", "--quiet", "refs/remotes/origin/mirror/topic"]).ok);
 }
 
 #[test]
@@ -172,4 +173,54 @@ fn remote_delete_refuses_ambiguous_source_mapping() {
     let result = Engine::default().perform(&dir.to_string_lossy(), action);
     assert!(!result.ok, "{}", result.message);
     assert!(has(bare.path(), "topic") && has(bare.path(), "main"));
+}
+
+#[test]
+fn remote_delete_keeps_the_fetch_branch_when_the_explicit_push_url_has_a_rewrite() {
+    let (repo, bare) = topic();
+    let dir = repo.path();
+    let root = tempfile::tempdir().unwrap();
+    let fork = root.path().join("fork");
+    run(dir, &["clone", "--bare", "-q", bare.path().to_str().unwrap(), fork.to_str().unwrap()]);
+    run(dir, &["remote", "set-url", "--push", "origin", fork.to_str().unwrap()]);
+    run(dir, &["config", &format!("url.{}.pushInsteadOf", bare.path().display()), fork.to_str().unwrap()]);
+    assert_eq!(run(dir, &["remote", "get-url", "--push", "origin"]), fork.to_str().unwrap());
+    let tracking = "refs/remotes/origin/topic";
+    let expected = run(dir, &["rev-parse", tracking]);
+    let action = Action::DeleteRemoteBranch { remote_branch: "origin/topic".into(), expected: expected.clone() };
+    let result = Engine::default().perform(&dir.to_string_lossy(), action);
+    assert!(result.ok, "{}", result.message);
+    assert!(has(bare.path(), "topic"), "deletion was redirected to the fetch server");
+    assert!(!has(&fork, "topic"));
+    assert_eq!(run(dir, &["rev-parse", tracking]), expected);
+}
+
+#[test]
+fn cleanup_preserves_fetch_tracking_when_a_different_server_received_the_deletion() {
+    let (repo, bare) = topic();
+    let dir = repo.path();
+    let root = tempfile::tempdir().unwrap();
+    let fork = root.path().join("fork");
+    run(dir, &["clone", "--bare", "-q", bare.path().to_str().unwrap(), fork.to_str().unwrap()]);
+    run(dir, &["remote", "set-url", "--push", "origin", fork.to_str().unwrap()]);
+    let result = Engine::default().perform(&dir.to_string_lossy(), cleanup(dir, true));
+    assert!(result.ok, "{}", result.message);
+    assert!(!has(dir, "topic") && !has(&fork, "topic") && has(bare.path(), "topic"));
+    assert_eq!(run(dir, &["rev-parse", "refs/remotes/origin/topic"]), head(dir));
+}
+
+#[test]
+fn cleanup_rejects_a_second_url_rewrite_before_deleting_local_work() {
+    let (repo, bare) = topic();
+    let dir = repo.path();
+    let root = tempfile::tempdir().unwrap();
+    let fork = root.path().join("fork");
+    run(dir, &["clone", "--bare", "-q", bare.path().to_str().unwrap(), fork.to_str().unwrap()]);
+    run(dir, &["remote", "set-url", "--push", "origin", "publish-here"]);
+    run(dir, &["config", &format!("url.{}.insteadOf", fork.display()), "publish-here"]);
+    run(dir, &["config", &format!("url.{}.insteadOf", bare.path().display()), fork.to_str().unwrap()]);
+    assert_eq!(run(dir, &["remote", "get-url", "--push", "origin"]), fork.to_str().unwrap());
+    let result = Engine::default().perform(&dir.to_string_lossy(), cleanup(dir, true));
+    assert!(!result.ok);
+    assert!(has(dir, "topic") && has(&fork, "topic") && has(bare.path(), "topic"));
 }

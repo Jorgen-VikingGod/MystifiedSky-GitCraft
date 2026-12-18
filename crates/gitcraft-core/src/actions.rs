@@ -35,6 +35,9 @@ pub fn push_review(dir: &Path) -> Result<PushReview, String> {
 /// Reviews a push of `branch` (a full `refs/heads/` name), or of the checked-out branch when `None`.
 pub fn push_review_for(dir: &Path, branch: Option<&str>) -> Result<PushReview, String> {
     let mut review = push_target_for(dir, branch)?;
+    if !git::is_exact_url(dir, &review.url) {
+        return Err(tr!("core-git-the-branch-commit-or-push-destination").into());
+    }
     let out = git::run(dir, &["ls-remote", "--refs", "--", &review.url, &review.remote_ref]);
     if !out.ok {
         return Err(out.message());
