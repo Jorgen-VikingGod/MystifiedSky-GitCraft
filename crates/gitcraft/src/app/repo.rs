@@ -1572,9 +1572,7 @@ impl App {
             {
                 let path = r.root().to_owned();
                 let sent = submitted.unwrap_or_default();
-                if self.draft(&path) == sent.draft {
-                    self.set_draft(&path, Draft::default());
-                }
+                self.finish_committed_draft(&path, &sent.draft);
                 if let Some(r) = self.repo_mut(tab) {
                     r.ui.diff = None;
                     r.work.template_applied = false;
@@ -1759,13 +1757,35 @@ impl App {
         self.pending_drafts.push((path, Draft { summary: tr!("repo-squash-merge-into", branch = super::ctxmenu::short_ref(branch), into = head), description: String::new(), amend: false }));
     }
 
+    fn finish_committed_draft(&mut self, path: &str, submitted: &Draft) {
+        if self.draft(path) != *submitted { return; }
+        // A conflict can leave a newer saved draft beside the submitted editor copy.
+        let mut saved = self.settings.get_root::<HashMap<String, Draft>>("drafts").unwrap_or_default();
+        match saved.remove(path) {
+            Some(current) if current == *submitted => {
+                self.drafts.remove(path);
+                self.settings.set_root("drafts", saved);
+            }
+            Some(newer) => { self.drafts.insert(path.to_owned(), newer); }
+            None => { self.drafts.remove(path); }
+        }
+    }
+
     pub(crate) fn set_draft(&mut self, path: &str, draft: Draft) {
         if draft == Draft::default() {
             self.drafts.remove(path);
         } else {
             self.drafts.insert(path.to_owned(), draft);
         }
-        self.settings.set_root("drafts", &self.drafts);
+        // The editor cache can predate drafts merged from another window.
+        // Only replace the repository whose editor actually changed.
+        let mut saved = self.settings.get_root::<std::collections::HashMap<String, Draft>>("drafts").unwrap_or_default();
+        if let Some(current) = self.drafts.get(path) {
+            saved.insert(path.to_owned(), current.clone());
+        } else {
+            saved.remove(path);
+        }
+        self.settings.set_root("drafts", saved);
     }
 
     /// Read a commit's files once, for the right panel.
@@ -1881,6 +1901,21 @@ pub fn prefetch(engine: &Arc<gitcraft_core::actions::Engine>, settings: &crate::
 fn take_prefetch(path: &str, view: &RefView, max: usize) -> Option<std::sync::mpsc::Receiver<Result<RepoView, String>>> {
     let p = PREFETCH.lock().unwrap_or_else(|e| e.into_inner()).take()?;
     (super::same_folder(&p.path, path) && p.view == *view && p.max == max).then_some(p.result)
+}
+
+#[cfg(test)]
+#[test]
+fn headless_commit_preserves_a_newer_recovered_draft() {
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    let mine = Draft { summary: "mine".into(), ..Default::default() };
+    app.set_draft("repo", mine.clone());
+    app.settings.set_root("drafts", serde_json::json!({"repo":{"summary":"theirs"}}));
+    app.finish_committed_draft("repo", &mine);
+    assert_eq!(app.draft("repo").summary, "theirs");
+    assert_eq!(app.settings.get_root::<serde_json::Value>("drafts").unwrap()["repo"]["summary"], "theirs");
+    app.finish_committed_draft("repo", &app.draft("repo"));
+    assert!(app.settings.get_root::<serde_json::Value>("drafts").unwrap().get("repo").is_none());
 }
 
 #[cfg(test)]

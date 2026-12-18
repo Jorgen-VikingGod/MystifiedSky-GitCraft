@@ -225,7 +225,7 @@ fn child_map<'a>(parent: &'a mut serde_json::Map<String, Value>, key: &str) -> &
 /// Merge individual changes by profile ID under the save lock. A different
 /// window may have switched profiles since the user clicked.
 fn merge_profile_state(root: &mut serde_json::Map<String, Value>, changes: &Changes) {
-    let profiles_changed = changes.sections.contains_key("profiles");
+    let profiles_changed = changes.pending_switch.is_some() || changes.sections.contains_key("profiles");
     if changes.review_marks.is_empty() && changes.sidebar.is_empty() && !profiles_changed {
         return;
     }
@@ -358,23 +358,162 @@ pub struct Changes {
     pub sections: std::collections::BTreeMap<String, Option<Value>>,
 }
 
+// Merge only keys edited in this window. A draft is atomic per repository,
+// and a preference (including an AI connection or workspace list) per key.
+// Return false on a collision while still committing independent changes.
+fn merge_edited_keys(base: &Value, edited: &Value, saved: &mut Value, preferences: bool) -> bool {
+    let mut clean = true;
+    let keys = [base, edited].into_iter().filter_map(Value::as_object)
+        .flat_map(|map| map.keys()).collect::<std::collections::BTreeSet<_>>();
+    for key in keys {
+        if preferences && key == "recents" { continue; }
+        if base.get(key) == edited.get(key) || saved.get(key) == edited.get(key) { continue; }
+        if saved.get(key) != base.get(key) || !(saved.is_null() || saved.is_object()) {
+            clean = false;
+        } else if let Some(value) = edited.get(key) {
+            saved[key] = value.clone();
+        } else if let Some(map) = saved.as_object_mut() {
+            map.remove(key);
+        }
+    }
+    clean
+}
+
+fn is_active(doc: &Value, id: &str) -> bool {
+    doc.as_object().is_some_and(|root| workspace_profile(root) == id)
+}
+
+// The selection went stale. Keep the latest active profile and Git identity,
+// but salvage edits for surviving profiles under their original IDs.
+fn rebase_preferences(base: &Value, edited: &Value, saved: &mut Value) -> bool {
+    let mut clean = true;
+    // Recents belong to the window's shared settings, never to an inactive profile.
+    if saved["settings"]["recents"] == base["settings"]["recents"] {
+        if let Some(recents) = edited["settings"].get("recents").filter(|v| v.is_array()) {
+            saved["settings"]["recents"] = recents.clone();
+        }
+    }
+    // Profile switches also capture Git identity. Never copy those fields
+    // over the latest saved identity when replaying a stale rename or icon.
+    let original = base["profiles"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let local = edited["profiles"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let active = saved.as_object().map(workspace_profile).unwrap_or("default").to_owned();
+    let mut active_settings = saved["settings"].clone();
+    let Some(current) = saved.get_mut("profiles").and_then(Value::as_array_mut) else { return false };
+    for old in original {
+        let Some(id) = old["id"].as_str() else { continue };
+        let new = local.iter().find(|p| p["id"] == id);
+        let before = if is_active(base, id) { &base["settings"] } else { &old["settings"] };
+        let after = if is_active(edited, id) { &edited["settings"] } else { new.map_or(&Value::Null, |profile| &profile["settings"]) };
+        // The implicit default can be recreated with the same ID. A stale
+        // switch cannot establish ownership of an inactive default by ID.
+        if id == "default" && active != id && current.iter().any(|p| p["id"] == id) {
+            if new != Some(old) || before != after { clean = false; }
+            continue;
+        }
+        let Some(index) = current.iter().position(|p| p["id"] == id) else {
+            if new.is_some_and(|profile| profile != old || before != after) { clean = false; }
+            continue;
+        };
+        let Some(new) = new else {
+            if id != active && current[index] == *old {
+                current.remove(index);
+            } else {
+                clean = false;
+            }
+            continue;
+        };
+        for key in ["name", "icon"] {
+            if new[key] != old[key] && new[key] != current[index][key] {
+                if current[index][key] == old[key] {
+                    current[index][key] = new[key].clone();
+                } else {
+                    clean = false;
+                }
+            }
+        }
+        if before == after { continue; }
+        let settings = if active == id { &mut active_settings } else { &mut current[index]["settings"] };
+        clean &= merge_edited_keys(before, after, settings, true);
+    }
+    for profile in local.iter().filter(|p| !original.iter().any(|old| old["id"] == p["id"])) {
+        let mut added = profile.clone();
+        if profile["id"] == edited["activeProfile"] {
+            added["settings"] = edited["settings"].clone();
+        }
+        if let Some(existing) = current.iter().find(|p| p["id"] == added["id"]) {
+            clean &= *existing == added;
+        } else {
+            current.push(added);
+        }
+    }
+    if !active_settings.is_null() { saved["settings"] = active_settings; }
+    clean
+}
+
 impl Changes {
+    /// Under the writer lock only. A failed switch must not prevent unrelated
+    /// drafts and preferences from reaching disk, even during shutdown.
+    fn apply_for_save(&self, doc: &mut Value) -> Result<bool, String> {
+        let Some((base, _)) = &self.pending_switch else {
+            self.apply(doc)?;
+            return Ok(true);
+        };
+        let mut edits = self.clone();
+        let mut clean = true;
+        if let Some(drafts) = edits.sections.remove("drafts") {
+            let mut merged = doc["drafts"].clone();
+            clean &= merge_edited_keys(&base["drafts"], &drafts.unwrap_or_default(), &mut merged, false);
+            if !merged.is_null() { doc["drafts"] = merged; }
+        }
+        // Tab positions and the selected tab refer to the same list.
+        let tabs_changed = ["tabs", "active"].iter().any(|key| doc[*key] != base[*key]);
+        edits.sections.retain(|key, value| {
+            if matches!(key.as_str(), "profiles" | "activeProfile" | "settings") { return true; }
+            if value.as_ref() == doc.get(key) { return false; }
+            let unchanged = if matches!(key.as_str(), "tabs" | "active") { !tabs_changed } else { doc.get(key) == base.get(key) };
+            clean &= unchanged;
+            unchanged
+        });
+        if edits.apply(doc).is_err() {
+            let mut intended = base.clone();
+            edits.apply(&mut intended)?;
+            clean &= rebase_preferences(base, &intended, doc);
+            let mut shared = Changes { sidebar: edits.sidebar, review_marks: edits.review_marks, ..Changes::default() };
+            for (key, value) in edits.sections {
+                if !matches!(key.as_str(), "profiles" | "activeProfile" | "settings") {
+                    shared.sections.insert(key, value);
+                }
+            }
+            // Include the rebased list so any successful deletion prunes
+            // sidebar and review state, including rows added by another window.
+            if let Some(profiles) = doc.get("profiles") {
+                shared.sections.insert("profiles".into(), Some(profiles.clone()));
+            }
+            shared.apply(doc)?;
+        }
+        Ok(clean)
+    }
+
+
     pub fn is_empty(&self) -> bool {
         self.pending_switch.is_none() && self.sidebar.is_empty() && self.review_marks.is_empty() && self.settings.is_empty() && self.entries.is_empty() && self.sections.is_empty()
     }
 
     /// `doc` with these changes made: sections first, then the preferences on top.
-    pub fn apply(&self, doc: &mut Value) {
+    pub fn apply(&self, doc: &mut Value) -> Result<(), String> {
+        // A deferred switch carries unsaved preferences for outgoing profiles.
+        // Skipping it and reporting success would discard those edits. Refuse
+        // a stale snapshot before applying anything so the caller keeps its queue.
+        if let Some((expected, next)) = &self.pending_switch {
+            let keys = ["profiles", "activeProfile", "settings"];
+            if keys.iter().any(|key| doc.get(*key) != expected.get(*key)) {
+                return Err(tr!("prefs-profile-changed-retry").into());
+            }
+            for key in keys { doc[key] = next[key].clone(); }
+        }
         if !doc.is_object() {
             *doc = Value::Object(serde_json::Map::new());
-        }
-        // Publish the selection before edits owned by the new profile. Keep
-        // shared changes from other windows and never revive a retired profile.
-        let keys = ["profiles", "activeProfile", "settings"];
-        if let Some((_, next)) = self.pending_switch.as_ref()
-            .filter(|(expected, _)| keys.iter().all(|key| doc.get(*key) == expected.get(*key)))
-        {
-            for key in keys { doc[key] = next[key].clone(); }
         }
         let root = doc.as_object_mut().expect("just made an object");
         for (key, value) in &self.sections {
@@ -392,6 +531,7 @@ impl Changes {
         if ["profiles", "activeProfile", "settings"].iter().any(|key| self.sections.contains_key(*key)) {
             restore_missing_profile(root);
         }
+        Ok(())
     }
 
     fn apply_preferences(&self, root: &mut serde_json::Map<String, Value>) {
@@ -458,6 +598,14 @@ pub fn save_changes(path: &Path, changes: &Changes) -> Result<Value, String> {
 /// window that saves while another one holds the lock stays responsive and tries again later.
 /// Gives [`LOCK_BUSY`] when the wait ran out.
 pub fn save_changes_within(path: &Path, changes: &Changes, wait: Option<std::time::Duration>) -> Result<Value, String> {
+    let (doc, conflict) = save_queued_within(path, changes, wait)?;
+    conflict.map_or(Ok(doc), Err)
+}
+
+/// Once publication succeeds, the queue is consumed even when a concurrent
+/// edit won. Return that warning alongside the committed document so the
+/// window can adopt it without replaying already published edits.
+pub fn save_queued_within(path: &Path, changes: &Changes, wait: Option<Duration>) -> Result<(Value, Option<String>), String> {
     let deadline = wait.map(|wait| Instant::now() + wait);
     let _guard = access_within(deadline)?;
     let lock = open_lock(path).map_err(|error| error.to_string())?;
@@ -468,23 +616,24 @@ pub fn save_changes_within(path: &Path, changes: &Changes, wait: Option<std::tim
                 write_atomic(&path.with_extension("json.bak"), &bytes).map_err(|error| error.to_string())?;
                 doc
             }
-            // A pending edit must not leave a damaged primary in place: restore the last
-            // readable backup (keeping the damaged bytes) while holding the lock, then apply it.
-            None => {
-                let mut recovered = recover_locked(path)?;
-                let warning = recovered.as_object_mut().and_then(|root| root.remove("recoveryWarning"));
-                changes.apply(&mut recovered);
-                write_atomic(path, &serde_json::to_vec_pretty(&recovered).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
-                if let (Some(warning), Some(root)) = (warning, recovered.as_object_mut()) { root.insert("recoveryWarning".into(), warning); }
-                return Ok(recovered);
-            }
+            // Restore the backup under the writer lock. Carry its diagnostic
+            // through the same merge and publication path as a healthy file.
+            None => recover_locked(path)?,
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Object(serde_json::Map::new()),
         Err(error) => return Err(error.to_string()),
     };
-    changes.apply(&mut doc);
-    write_atomic(path, &serde_json::to_vec_pretty(&doc).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
-    Ok(doc)
+    let warning = doc.as_object_mut().and_then(|root| root.remove("recoveryWarning"));
+    let with_recovery = |error: String| match warning.as_ref().and_then(Value::as_str) {
+        Some(warning) => format!("{error} ({warning})"),
+        None => error,
+    };
+    let clean = changes.apply_for_save(&mut doc).map_err(&with_recovery)?;
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(|error| with_recovery(error.to_string()))?;
+    write_atomic(path, &bytes).map_err(|error| with_recovery(error.to_string()))?;
+    let conflict = (!clean).then(|| with_recovery(tr!("prefs-profile-changed-retry").into()));
+    if let Some(warning) = warning { doc["recoveryWarning"] = warning; }
+    Ok((doc, conflict))
 }
 
 #[cfg(test)]
@@ -501,6 +650,107 @@ mod tests {
     }
 
     #[test]
+    fn deferred_edits_report_a_deleted_destination_and_ignore_a_reused_default_id() {
+        use serde_json::json;
+        let base = json!({"profiles":[{"id":"a"},{"id":"b","settings":{}}],"activeProfile":"a","settings":{}});
+        let mut edited = base.clone();
+        edited["activeProfile"] = json!("b");
+        edited["settings"] = json!({"zoom":2});
+        let mut saved = base.clone();
+        saved["profiles"] = json!([{"id":"a"}]);
+        assert!(!rebase_preferences(&base, &edited, &mut saved));
+        assert_eq!(saved["settings"], json!({}));
+
+        let base = json!({"profiles":[{"id":"default","name":"old","settings":{}},{"id":"b"}],
+            "activeProfile":"default","settings":{}});
+        let mut edited = base.clone();
+        edited["activeProfile"] = json!("b");
+        edited["profiles"][0]["settings"]["zoom"] = json!(2);
+        let mut saved = base.clone();
+        saved["activeProfile"] = json!("b");
+        saved["profiles"][0]["name"] = json!("replacement");
+        assert!(!rebase_preferences(&base, &edited, &mut saved));
+        assert_eq!(saved["profiles"][0]["settings"], json!({}));
+    }
+
+    #[test]
+    fn deferred_edits_survive_another_windows_recent_and_draft_changes() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let base = json!({"activeProfile":"a","profiles":[{"id":"a"},{"id":"b"}],
+            "settings":{"zoom":1},"drafts":{"old":"old"}});
+        let mut next = base.clone();
+        next["activeProfile"] = json!("b");
+        next["profiles"][0]["settings"] = json!({"zoom":2});
+        next["profiles"][0]["name"] = json!("renamed");
+        next["profiles"][0]["gitEmail"] = json!("stale");
+        next["profiles"].as_array_mut().unwrap().push(json!({"id":"c","name":"added"}));
+        next["settings"] = json!({});
+        let mut edits = Changes { pending_switch: Some((base.clone(), next)), ..Changes::default() };
+        edits.settings.insert("zoom".into(), Some(json!(3)));
+        edits.sections.insert("drafts".into(), Some(json!({"old":"old","mine":"mine"})));
+        let mut external = base;
+        external["settings"]["recents"] = json!(["other"]);
+        external["profiles"][0]["gitEmail"] = json!("newer");
+        external["drafts"] = json!({"old":"changed","theirs":"theirs"});
+        save(&path, &external).unwrap();
+        save_changes(&path, &edits).unwrap();
+        let disk = load(&path).unwrap();
+        assert_eq!(disk["activeProfile"], "a");
+        assert_eq!(disk["settings"], json!({"zoom":2,"recents":["other"]}));
+        assert_eq!(disk["profiles"][1]["settings"]["zoom"], 3);
+        assert_eq!(disk["profiles"][0]["name"], "renamed");
+        assert_eq!(disk["profiles"][0]["gitEmail"], "newer");
+        assert_eq!(disk["profiles"][2]["name"], "added");
+        assert_eq!(disk["drafts"], json!({"old":"changed","mine":"mine","theirs":"theirs"}));
+    }
+
+    #[test]
+    fn deferred_deletion_prunes_late_state_and_merges_shared_drafts() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let base = json!({"activeProfile":"a","profiles":[{"id":"a"},{"id":"b"},{"id":"c"}],"settings":{}});
+        let next = json!({"activeProfile":"b","profiles":[{"id":"a"},{"id":"b"}],"settings":{}});
+        let mut edits = Changes { pending_switch: Some((base.clone(), next)), ..Changes::default() };
+        edits.sections.insert("drafts".into(), Some(json!({"mine":"local"})));
+        let mut external = base;
+        external["drafts"] = json!({"other":"remote"});
+        external["sidebarExpansion"] = json!({"c":{"repo":{"local":true}}});
+        external["reviewedFiles"] = json!({"c":{"file":12}});
+        save(&path, &external).unwrap();
+        save_changes(&path, &edits).unwrap();
+        let disk = load(&path).unwrap();
+        assert_eq!(disk["activeProfile"], "b");
+        assert!(disk.get("sidebarExpansion").is_none());
+        assert!(disk.get("reviewedFiles").is_none());
+        assert_eq!(disk["drafts"], json!({"mine":"local","other":"remote"}));
+    }
+
+    #[test]
+    fn deferred_conflict_reports_backup_recovery_and_preserves_newer_draft() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let base = json!({"activeProfile":"a","profiles":[{"id":"a"},{"id":"b"}],"settings":{}});
+        let mut next = base.clone();
+        next["activeProfile"] = json!("b");
+        let mut edits = Changes { pending_switch: Some((base.clone(), next)), ..Changes::default() };
+        edits.sections.insert("drafts".into(), Some(json!({"repo":"mine","second":"saved"})));
+        let mut other = base;
+        other["drafts"] = json!({"repo":"theirs"});
+        other["settings"]["zoom"] = json!(2);
+        fs::write(path.with_extension("json.bak"), other.to_string()).unwrap();
+        fs::write(&path, "broken").unwrap();
+        let error = save_changes(&path, &edits).unwrap_err();
+        assert!(error.contains(tr!("core-system-restored-preferences-from-the-last-readable")));
+        let disk = load(&path).unwrap();
+        assert_eq!(disk["drafts"], json!({"repo":"theirs","second":"saved"}));
+        assert!(disk.get("recoveryWarning").is_none());
+    }
+
+    #[test]
     fn retry_switch_before_applying_edits_to_its_owner() {
         use serde_json::json;
         let old = json!({"activeProfile":"a","profiles":[{"id":"a"},{"id":"b"}],"settings":{"zoom":1}});
@@ -514,14 +764,14 @@ mod tests {
         edits.settings.insert("zoom".into(), Some(json!(2)));
         let mut disk = old.clone();
         disk["draft"] = json!("keep");
-        edits.apply(&mut disk);
+        edits.apply(&mut disk).unwrap();
         assert_eq!(disk["draft"], "keep");
         assert_eq!(disk["activeProfile"], "b");
         assert_eq!(disk["settings"]["zoom"], 2);
         let mut retired = old;
         retired["profiles"] = json!([{"id":"a"}]);
         let expected = retired.clone();
-        edits.apply(&mut retired);
+        assert!(edits.apply(&mut retired).is_err());
         assert_eq!(retired, expected);
     }
 

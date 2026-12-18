@@ -224,18 +224,19 @@ impl Store {
 
     /// Change one entry of a map preference, merged with other windows' entries when saved.
     fn set_entry(&mut self, key: &str, entry: &str, value: Option<Value>) {
+        if self.value(key).and_then(|map| map.get(entry)) == value.as_ref() {
+            return;
+        }
         let root = object(&mut self.doc);
         let settings = object(root.entry("settings").or_insert_with(|| Value::Object(Map::new())));
         let map = object(settings.entry(key).or_insert_with(|| Value::Object(Map::new())));
-        if map.get(entry) == value.as_ref() {
-            return;
-        }
         match &value {
             Some(value) => {
                 map.insert(entry.to_owned(), value.clone());
             }
             None => {
                 map.remove(entry);
+                if map.is_empty() { settings.remove(key); }
             }
         }
         self.changes.entries.entry(key.to_owned()).or_default().insert(entry.to_owned(), value);
@@ -256,7 +257,7 @@ impl Store {
     fn record_profile_edit(&mut self, insert: impl FnOnce(&mut Changes) + Clone) {
         let mut change = Changes::default();
         insert.clone()(&mut change);
-        change.apply(&mut self.doc);
+        change.apply(&mut self.doc).expect("an individual sidebar or review edit has no pending switch");
         insert(&mut self.changes);
         self.touch();
     }
@@ -375,20 +376,50 @@ impl Store {
         if sync_author && self.path.is_none() {
             return Err(tr!("prefs-profile-changed-retry").into());
         }
-        let expected = self.doc.clone();
-        self.flush_within(Some(Duration::from_millis(50)))?;
-        if self.doc != expected {
-            return Err(tr!("prefs-profile-changed-retry").into());
-        }
-        let mut next = expected.clone();
+        let mut next = self.doc.clone();
+        let wait = Some(Duration::from_millis(50));
+        let expected = match self.flush_within(wait) {
+            Ok(()) if self.doc == next => next.clone(),
+            Ok(()) => return Err(tr!("prefs-profile-changed-retry").into()),
+            Err(error) if self.due.is_none() || sync_author || error == gitcraft_core::settings_file::LOCK_BUSY => return Err(error),
+            Err(error) => {
+                // The picker includes local edits. Reconstruct that view from disk
+                // before trying a switch without author writes. The transaction
+                // rechecks the original document and only defers on permission errors.
+                let Some(path) = &self.path else { return Err(error) };
+                let disk = gitcraft_core::settings_file::load_within(path, wait)?;
+                let mut projected = disk.clone();
+                self.changes.apply(&mut projected)?;
+                if projected != next {
+                    return Err(tr!("prefs-profile-changed-retry").into());
+                }
+                disk
+            }
+        };
         next["profiles"] = Value::Array(profiles);
         next["activeProfile"] = id;
         next["settings"] = settings;
         if let Some(path) = &self.path {
             let seen = self.seen.take();
             self.reload_pending = true;
-            if !gitcraft_core::settings_file::commit_profile_switch(path, &expected, &next, sync_author, install, rollback)? {
-                self.changes.pending_switch = Some((expected, next.clone()));
+            if gitcraft_core::settings_file::commit_profile_switch(path, &expected, &next, sync_author, install, rollback)? {
+                // Storage may have become writable since the failed flush.
+                self.changes = Changes::default();
+                self.due = None;
+                self.retry = None;
+            } else {
+                // The outgoing profile in next already contains its unsaved
+                // preferences. Keep shared sections and per-profile sidebar
+                // and review edits, without replaying preferences on the target.
+                self.changes = Changes {
+                    pending_switch: Some((expected, next.clone())),
+                    sidebar: std::mem::take(&mut self.changes.sidebar),
+                    review_marks: std::mem::take(&mut self.changes.review_marks),
+                    sections: std::mem::take(&mut self.changes.sections).into_iter()
+                        .filter(|(key, _)| !matches!(key.as_str(), "profiles" | "activeProfile" | "settings"))
+                        .collect(),
+                    ..Changes::default()
+                };
                 self.touch();
                 self.seen = seen;
                 self.reload_pending = false;
@@ -534,8 +565,8 @@ impl Store {
             self.retry = None;
             return Ok(());
         };
-        match gitcraft_core::settings_file::save_changes_within(&path, &self.changes, wait) {
-            Ok(merged) => {
+        match gitcraft_core::settings_file::save_queued_within(&path, &self.changes, wait) {
+            Ok((merged, conflict)) => {
                 if let Some(Some(expected)) = self.changes.settings.get("workspaces")
                     && merged["settings"]["workspaces"] != *expected
                 {
@@ -561,7 +592,7 @@ impl Store {
                 self.due = None;
                 self.retry = None;
                 self.adopt_saved_document(merged);
-                Ok(())
+                conflict.map_or(Ok(()), Err)
             }
             Err(e) => {
                 if e == gitcraft_core::settings_file::LOCK_BUSY {
@@ -589,6 +620,29 @@ fn object(value: &mut Value) -> &mut Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conflicting_draft_does_not_replay_a_committed_switch() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original = json!({"activeProfile":"a","profiles":[{"id":"a"},{"id":"b"}],"settings":{}});
+        let mut disk = original.clone();
+        disk["drafts"] = json!({"repo":"newer"});
+        std::fs::write(&path, disk.to_string()).unwrap();
+        let mut store = Store::open_at(path.clone());
+        let mut next = original.clone();
+        next["activeProfile"] = json!("b");
+        store.changes.pending_switch = Some((original, next.clone()));
+        store.doc = next;
+        store.set_root("drafts", json!({"repo":"mine","other":"safe"}));
+        assert!(store.flush().is_err());
+        assert_eq!(store.doc["drafts"], json!({"repo":"newer","other":"safe"}));
+        assert!(store.changes.is_empty());
+        store.set("zoom", 1.4);
+        store.flush().unwrap();
+        assert_eq!(Store::open_at(path).value("zoom"), Some(&json!(1.4)));
+    }
 
     #[test]
     fn first_profile_inherits_pending_workspace_changes() {
