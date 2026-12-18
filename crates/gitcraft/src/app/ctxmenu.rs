@@ -884,11 +884,7 @@ impl App {
             if !present.is_empty() {
                 let count = present.len();
                 items.push(danger(tr!("commands-delete-files", count = count), move |app| {
-                    app.dialog = Some(super::dialogs::Dialog::confirm_with(tr!("commands-delete-these-files"), &tr!("commands-permanently-delete-files", count = count), tr!("commands-delete-files-2"), true, move |app, _| {
-                        for file in present {
-                            app.act_quiet(tab, Action::DeleteWorkingFile { file }, true);
-                        }
-                    }));
+                    app.confirm_delete_files(tab, present, tr!("commands-delete-these-files"), &tr!("commands-permanently-delete-files", count = count), tr!("commands-delete-files-2"));
                 }));
             }
         }

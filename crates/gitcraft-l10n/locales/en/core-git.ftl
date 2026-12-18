@@ -521,3 +521,7 @@ core-git-cleanup-review-changed = { $branch } changed after review. Review the b
 core-git-remote-delete-changed = The tip or destination of { $branch } changed. Fetch and review the branch again before deleting it.
 core-git-remote-delete-default = { $branch } is the remote’s default branch. Change the default branch on the hosting service before deleting it.
 core-git-ambiguous-remote-source = The fetch rules do not identify one source branch. Check the remote’s fetch settings before deleting this branch.
+core-git-compose-pending = Finish or abort the current Git operation before composing commits.
+core-git-compose-preserve-index = The plan would lose staged changes. Commit or stash partially staged and excluded files before composing commits.
+core-git-review-changed = The branch, commit or files changed. Review the operation again before continuing.
+core-git-reviewed-files-deleted = Deleted the selected files.

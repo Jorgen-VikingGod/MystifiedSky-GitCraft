@@ -214,8 +214,19 @@ fn history_filter_from_fields(values: &Values) -> HistoryFilter {
 
 impl App {
     pub(super) fn review_discard(&mut self, tab: u64, selected: Option<Vec<String>>, ready: impl FnOnce(&mut App, [u8; 32], Option<Vec<String>>) + Send + 'static) {
-        let Some(path) = self.repo(tab).map(|r| r.root().to_owned()) else { return };
-        let dialog = Dialog::new(tr!("panels-review-discard"), Body::Text(tr!("panels-checking-discard").into()));
+        self.review_work(tab, selected, true, ready);
+    }
+
+    pub(super) fn review_work(&mut self, tab: u64, selected: Option<Vec<String>>, discard: bool, ready: impl FnOnce(&mut App, [u8; 32], Option<Vec<String>>) + Send + 'static) {
+        let Some(repo) = self.repo(tab) else { return };
+        let path = repo.root().to_owned();
+        let expected = repo.view.as_ref().map(|view| (view.data.head_sha.clone(),
+            view.data.head_branch.as_ref().map(|name| format!("refs/heads/{name}")).unwrap_or_default()));
+        let dialog = if discard {
+            Dialog::new(tr!("panels-review-discard"), Body::Text(tr!("panels-checking-discard").into()))
+        } else {
+            Dialog::new(tr!("panels-review-changes"), Body::Text(tr!("panels-checking-work").into()))
+        };
         let token = dialog.token;
         self.dialog = Some(dialog);
         #[cfg(windows)]
@@ -224,8 +235,16 @@ impl App {
             let dir = Path::new(&path);
             let review = || {
                 #[cfg(windows)]
-                if selected.is_none() { engine.review_discard_locks(dir)?; }
-                gitcraft_core::actions::discard_snapshot(dir, selected.as_deref())
+                if discard && selected.is_none() { engine.review_discard_locks(dir)?; }
+                let snapshot = gitcraft_core::actions::discard_snapshot(dir, selected.as_deref())?;
+                if !discard {
+                    let head = gitcraft_core::git::run(dir, &["rev-parse", "--verify", "HEAD"]);
+                    let branch = gitcraft_core::git::run(dir, &["symbolic-ref", "-q", "HEAD"]);
+                    if !expected.as_ref().is_some_and(|(sha, name)| head.stdout.trim() == sha && branch.stdout.trim() == name) {
+                        return Err(tr!("core-git-review-changed").to_string());
+                    }
+                }
+                Ok(snapshot)
             };
             let result = review();
             super::Msg::Apply(Box::new(move |app| {
@@ -234,7 +253,7 @@ impl App {
                 if !app.repo(tab).is_some_and(|r| r.root() == path) { return; }
                 match result {
                     Ok(snapshot) => ready(app, snapshot, selected),
-                    Err(message) if selected.is_none() => {
+                    Err(message) if discard && selected.is_none() => {
                         app.dialog = Some(Dialog::confirm_with(
                             tr!("panels-cannot-preview-discard"), &message, tr!("panels-check-again"), false,
                             move |app, _| app.confirm_discard_all(tab),
@@ -246,7 +265,27 @@ impl App {
         });
     }
 
+    pub(super) fn confirm_delete_files(&mut self, tab: u64, files: Vec<String>, title: &str, text: &str, confirm: &str) {
+        let (title, text, confirm) = (title.to_owned(), text.to_owned(), confirm.to_owned());
+        self.review_work(tab, Some(files), false, move |app, snapshot, files| {
+            if let Some(files) = files {
+                app.confirm_act(tab, &title, &text, &confirm, Action::DeleteReviewedFiles { files, snapshot });
+            }
+        });
+    }
+
     pub(crate) fn confirm_act(&mut self, tab: u64, title: &str, text: &str, confirm: &str, action: Action) {
+        if let Action::DeleteWorkingFile { file } = action {
+            self.confirm_delete_files(tab, vec![file], title, text, confirm);
+            return;
+        }
+        if matches!(action, Action::Reset { .. }) {
+            let (title, text, confirm) = (title.to_owned(), text.to_owned(), confirm.to_owned());
+            self.review_work(tab, None, false, move |app, snapshot, _| {
+                app.confirm_act(tab, &title, &text, &confirm, Action::Reviewed { snapshot, action: Box::new(action) });
+            });
+            return;
+        }
         if let Action::Discard { paths } = action {
             let (title, text, confirm) = (title.to_owned(), text.to_owned(), confirm.to_owned());
             self.review_discard(tab, Some(paths), move |app, snapshot, selected| {

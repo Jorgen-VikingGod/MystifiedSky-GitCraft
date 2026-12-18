@@ -424,3 +424,5 @@ panels-select-consecutive-commits-to-see-their = Select consecutive commits to s
 panels-commit-summary = Commit summary
 panels-description = Description
 panels-no-spelling-suggestions = No spelling suggestions
+panels-review-changes = Review changes
+panels-checking-work = Checking the current branch and files…

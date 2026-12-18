@@ -232,11 +232,19 @@ impl App {
 
     /// A one-click edit: read the plan, change it, and run the rebase straight away.
     fn quick(&mut self, tab: u64, base: String, edit: Edit) {
+        let Some(view) = self.repo(tab).and_then(|repo| repo.view.as_ref()) else { return };
+        self.quick_reviewed(tab, base, edit, view.data.head_sha.clone(), view.data.head_branch.clone());
+    }
+
+    fn quick_reviewed(&mut self, tab: u64, base: String, edit: Edit, head: String, branch: Option<String>) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
         self.spawn(move || {
-            let result = gitcraft_core::session::rebase_plan(&path, &base).map(|(expected, commits)| {
+            let result = gitcraft_core::session::rebase_plan(&path, &base).and_then(|(expected, commits)| {
+                if expected.head != head || expected.branch != branch.map(|name| format!("refs/heads/{name}")).unwrap_or_default() {
+                    return Err(tr!("core-git-the-branch-tip-or-base-changed").to_string());
+                }
                 let items: Vec<RebaseItem> = commits.iter().map(to_item).rev().collect();
-                edit(items).map(|items| Action::InteractiveRebase { base: base.clone(), items: todo(&items), expected, skip_hooks: false })
+                Ok(edit(items).map(|items| Action::InteractiveRebase { base: base.clone(), items: todo(&items), expected, skip_hooks: false }))
             });
             super::Msg::QuickEdit { tab, result }
         });
@@ -262,6 +270,8 @@ impl App {
         let n = line.iter().position(|l| l == sha).map_or(1, |p| p + 1);
         let message = if c.body.is_empty() { c.summary.clone() } else { format!("{}\n\n{}", c.summary, c.body) };
         let base = base_for(v, sha);
+        let head = v.data.head_sha.clone();
+        let branch = v.data.head_branch.clone();
         let help = tr!("repo-renaming-changes-commit-ids", newer = n - 1);
         let sha = sha.to_owned();
         let d = Dialog::new(tr!("repo-rename-commit"), Body::Form { intro: String::new(), fields: vec![Field::new("value", tr!("repo-commit-message-first-line-is-the"), FieldKind::Multiline(8)).help(&help)], grid: false })
@@ -270,13 +280,12 @@ impl App {
             .checked(|v| v.text("value").trim().is_empty().then(String::new))
             .choice(tr!("repo-rename-commit"), Kind::Primary, move |app, values| {
                 let msg = values.text("value");
-                app.quick(tab, base, Box::new(move |items| Some(items.into_iter().map(|mut i| {
-                    if i.sha == sha {
-                        i.action = Step::Reword;
-                        i.message = msg.clone();
-                    }
-                    i
-                }).collect())));
+                app.quick_reviewed(tab, base, Box::new(move |mut items| {
+                    let item = items.iter_mut().find(|i| i.sha == sha)?;
+                    item.action = Step::Reword;
+                    item.message = msg;
+                    Some(items)
+                }), head, branch);
             });
         self.dialog = Some(d);
     }

@@ -245,6 +245,11 @@ pub struct RecomposeSource {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Action {
+    /// Bound to a local desktop review. Only these operations use a full worktree snapshot.
+    #[serde(skip)]
+    Reviewed { snapshot: [u8; 32], action: Box<Action> },
+    #[serde(skip)]
+    DeleteReviewedFiles { files: Vec<String>, snapshot: [u8; 32] },
     Stage { paths: Vec<String> },
     Unstage { paths: Vec<String> },
     StageAll,
@@ -1586,6 +1591,24 @@ impl Engine {
                 }
             }
             Action::Discard { paths } => self.discard(repo, dir, Some(paths)),
+            Action::Reviewed { action, snapshot } => {
+                if !matches!(*action, Action::Commit { .. } | Action::Reset { .. } | Action::ComposeCommits { .. })
+                    || discard_snapshot(dir, None) != Ok(snapshot)
+                {
+                    return done(git::GitOut::failed(tr!("core-git-review-changed")), "");
+                }
+                self.perform_locked(repo, *action)
+            }
+            Action::DeleteReviewedFiles { files, snapshot } => {
+                if discard_snapshot(dir, Some(&files)) != Ok(snapshot) {
+                    return done(git::GitOut::failed(tr!("core-git-review-changed")), "");
+                }
+                for file in files {
+                    let result = self.perform_locked(repo, Action::DeleteWorkingFile { file });
+                    if !result.ok { return result; }
+                }
+                ActionResult { ok: true, message: tr!("core-git-reviewed-files-deleted").into() }
+            }
             Action::DeleteWorkingFile { file } => {
                 let remove = || -> Result<(), String> {
                     let path = crate::files::repo_file(dir, &file)?;
@@ -2444,7 +2467,10 @@ impl Engine {
                 spawn_git(dir, &a);
                 ActionResult { ok: true, message: tr!("core-git-opening-in-the-merge-tool", file = file) }
             }
-            Action::ComposeCommits { commits, source } => {
+            Action::ComposeCommits { mut commits, source } => {
+                if let Err(error) = self.check_operation(dir, tr!("core-git-compose-pending")) {
+                    return done(error, "");
+                }
                 // The plan names files from the top of the working tree; the tab can be a folder below it.
                 let top = git::repo_root(dir);
                 let dir = top.as_deref().unwrap_or(dir);
@@ -2471,6 +2497,27 @@ impl Engine {
                     }
                     Some(expected)
                 } else {
+                    // Resetting the index is safe only when the plan includes each
+                    // staged version and it can be recreated from the working tree.
+                    let status = match git::try_status(dir) {
+                        Ok(status) => status,
+                        Err(error) => return done(git::GitOut::failed(&error), ""),
+                    };
+                    for staged in &status.staged {
+                        let refuse = || done(git::GitOut::failed(tr!("core-git-compose-preserve-index")), "");
+                        if status.unstaged.iter().any(|other| other.path == staged.path
+                            || staged.original_path.as_ref() == Some(&other.path)) {
+                            return refuse();
+                        }
+                        let Some(group) = commits.iter().position(|c| c.files.contains(&staged.path)) else {
+                            return refuse();
+                        };
+                        if staged.status == 'R' {
+                            let Some(old) = &staged.original_path else { return refuse() };
+                            if commits.iter().any(|c| c.files.contains(old)) { return refuse(); }
+                            commits[group].files.push(old.clone());
+                        }
+                    }
                     None
                 };
                 let o = if before.is_empty() { self.git(dir, &["rm", "-r", "--cached", "--ignore-unmatch", "--", "."]) }
@@ -2487,12 +2534,11 @@ impl Engine {
                     ActionResult { ok: false, message: tr!("core-git-commit-of-completed-commits-remain-and", number = i + 1, total = commits.len(), message = o.message()) }
                 };
                 for (i, c) in commits.iter().enumerate() {
-                    let mut add = match &source {
+                    let add = match &source {
                         Some(source) => vec!["restore", "--staged", "--source", source.original.as_str(), "--"],
                         None => vec!["add", "-A", "--"],
                     };
-                    add.extend(c.files.iter().map(|s| s.as_str()));
-                    let o = self.git(dir, &add);
+                    let o = self.git_on_paths(dir, &add, c.files.iter().map(String::as_str));
                     if !o.ok {
                         return failed(i, o);
                     }

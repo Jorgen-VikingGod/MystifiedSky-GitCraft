@@ -19,7 +19,7 @@ pub enum AiOutput {
     StashTitle { tab: u64, before: String, text: String },
     /// `key` names what was explained (a commit, or a branch at its tip) for the recent explanations kept.
     Explain { key: Option<String>, title: String, text: String },
-    Compose { tab: u64, commits: Vec<ComposedCommit>, source: Option<RecomposeSource> },
+    Compose { tab: u64, commits: Vec<ComposedCommit>, source: Option<RecomposeSource>, snapshot: [u8; 32] },
     Merge { tab: u64, file: String, editor: u64, revision: u64, text: String, notes: Vec<ai::ConflictNote> },
     PullText { tab: u64, request: u64, title: String, body: String },
 }
@@ -228,10 +228,10 @@ impl App {
                 }
                 self.dialog = Some(Dialog::info(&title, &text));
             }
-            AiOutput::Compose { tab, commits, source } => {
+            AiOutput::Compose { tab, commits, source, snapshot } => {
                 let n = commits.len();
                 let list = commits.iter().enumerate().map(|(i, c)| format!("{}. {}\n{}", i + 1, c.summary, c.files.iter().map(|f| format!("     {f}")).collect::<Vec<_>>().join("\n"))).collect::<Vec<_>>().join("\n\n");
-                self.dialog = Some(Dialog::confirm_with(&tr!("ai-create-commits-title", count = n), &tr!("ai-create-commits-list", list = list), &tr!("ai-create-commits-button", count = n), false, move |app, _| app.act(tab, Action::ComposeCommits { commits, source })));
+                self.dialog = Some(Dialog::confirm_with(&tr!("ai-create-commits-title", count = n), &tr!("ai-create-commits-list", list = list), &tr!("ai-create-commits-button", count = n), false, move |app, _| app.act(tab, Action::Reviewed { snapshot, action: Box::new(Action::ComposeCommits { commits, source }) })));
             }
             AiOutput::Merge { tab, file, editor, revision, text, notes } => self.ai_merged(tab, &file, editor, revision, Ok((text, notes))),
             AiOutput::PullText { tab, request, title, body } => self.pr_text_ready(tab, request, title, body),
@@ -309,8 +309,9 @@ impl App {
             }
             Reviewed::Compose => self.ai_run(tr!("ai-grouping-your-changes-into-commits"), move || {
                 let dir = Path::new(&path);
+                let snapshot = gitcraft_core::actions::discard_snapshot(dir, None)?;
                 let files = ai_context::take_preview(dir, PreviewKind::Compose, preview)?;
-                Ok(AiOutput::Compose { tab, commits: ai::compose(dir, files)?, source: None })
+                Ok(AiOutput::Compose { tab, commits: ai::compose(dir, files)?, source: None, snapshot })
             }),
         }
     }
@@ -492,8 +493,9 @@ impl App {
             && let Some(path) = self.repo(tab).map(|repo| repo.path.clone())
         {
             self.ai_run(tr!("ai-grouping-your-changes-into-commits"), move || {
+                let snapshot = gitcraft_core::actions::discard_snapshot(Path::new(&path), None)?;
                 let commits = ai::compose_tree(Path::new(&path), &source.base, &source.original)?;
-                Ok(AiOutput::Compose { tab, commits, source: Some(source) })
+                Ok(AiOutput::Compose { tab, commits, source: Some(source), snapshot })
             });
         }
     }

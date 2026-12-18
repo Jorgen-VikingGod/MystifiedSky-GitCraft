@@ -801,7 +801,7 @@ fn action_caption(action: &Action) -> &'static str {
         Action::StashApply { .. } => tr!("repo-apply-stash"),
         Action::StashBranch { .. } => tr!("repo-create-branch-from-stash"),
         Action::Discard { .. } | Action::DiscardSelected { .. } | Action::DiscardAll | Action::DiscardReviewed { .. } => tr!("repo-discard-changes"),
-        Action::DeleteWorkingFile { .. } => tr!("repo-delete-file"),
+        Action::DeleteWorkingFile { .. } | Action::DeleteReviewedFiles { .. } => tr!("repo-delete-file"),
         Action::LfsFetchObject { .. } => tr!("repo-download-lfs-object"),
         Action::LfsCheckoutObject { .. } => tr!("repo-restore-lfs-working-file"),
         Action::SubmoduleSetUrl { .. } => tr!("repo-update-submodule-url"),
@@ -1405,6 +1405,13 @@ impl App {
                 prefill
             });
         }
+        // The worker retains the snapshot. UI follow-ups (including draft
+        // cleanup and push after commit) need the operation it guards.
+        let sent = action.clone();
+        let action = match action {
+            Action::Reviewed { action, .. } => *action,
+            action => action,
+        };
         r.running = Some(busy_label(&action).to_owned());
         r.spinning = spin_for(&action);
         r.action_change = Some(false);
@@ -1419,7 +1426,6 @@ impl App {
         // The operation can outlive its tab. Keep its reservation until completion.
         self.busy_repos.push(path.clone());
         self.update_busy();
-        let sent = action.clone();
         let credentials = engine.jobs.tab_job(std::path::Path::new(&path));
         self.spawn(move || {
             let result = credentials.run(|| engine.perform_for_desktop(&path, sent));

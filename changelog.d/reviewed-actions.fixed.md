@@ -1,0 +1,1 @@
+Hard reset, file deletion, published amendments, commit renames and AI composition reject stale confirmations. Compose preserves staged renames and refuses to discard partial edits or conflict resolutions.

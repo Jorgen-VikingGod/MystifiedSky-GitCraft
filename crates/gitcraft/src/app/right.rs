@@ -1390,10 +1390,10 @@ impl App {
 
     /// Commit the draft (with `all`, staging everything first), with the panel's options.
     pub(crate) fn commit_from_wip(&mut self, tab: u64, all: bool) {
-        self.commit_checked(tab, all, false);
+        self.commit_checked(tab, all, None);
     }
 
-    fn commit_checked(&mut self, tab: u64, all: bool, confirmed: bool) {
+    fn commit_checked(&mut self, tab: u64, all: bool, confirmed: Option<[u8; 32]>) {
         if self.update.installing() {
             return self.toast(false, tr!("app-wait-for-the-update-to-finish"));
         }
@@ -1421,15 +1421,20 @@ impl App {
         if draft.summary.trim().is_empty() {
             return;
         }
-        if draft.amend && !confirmed && gitcraft_core::session::head_is_upstream(&path, &v.data.head_sha) {
-            self.dialog = Some(super::dialogs::Dialog::confirm_with(
-                tr!("panels-amend-a-published-commit"),
-                tr!("panels-this-commit-is-already-on-its"),
-                tr!("panels-amend-commit"),
-                true,
-                move |app, _| app.commit_checked(tab, all, true),
-            ));
+        if draft.amend && confirmed.is_none() && gitcraft_core::session::head_is_upstream(&path, &v.data.head_sha) {
+            self.review_work(tab, None, false, move |app, snapshot, _| {
+                app.dialog = Some(super::dialogs::Dialog::confirm_with(
+                    tr!("panels-amend-a-published-commit"),
+                    tr!("panels-this-commit-is-already-on-its"),
+                    tr!("panels-amend-commit"),
+                    true,
+                    move |app, _| app.commit_checked(tab, all, Some(snapshot)),
+                ));
+            });
             return;
+        }
+        if confirmed.is_some() && !draft.amend {
+            return self.toast(false, tr!("core-git-review-changed"));
         }
         let wu = &r.work;
         let description = with_coauthors(&draft.description, &wu.coauthors);
@@ -1438,7 +1443,11 @@ impl App {
         // The draft and co-authors stay until the commit succeeds; a push after the commit
         // runs only then.
         let submitted = Submitted { draft: stored, coauthors: wu.coauthors.clone(), push: self.settings.flag("pushAfterCommit", false) };
-        self.act(tab, Action::Commit { summary: draft.summary.clone(), description, amend: draft.amend, stage_all: all, skip_hooks: skip, strip_comments: false, sign_off });
+        let action = Action::Commit { summary: draft.summary.clone(), description, amend: draft.amend, stage_all: all, skip_hooks: skip, strip_comments: self.settings.flag("stripComments", false), sign_off };
+        self.act(tab, match confirmed {
+            Some(snapshot) => Action::Reviewed { snapshot, action: Box::new(action) },
+            None => action,
+        });
         if let Some(r) = self.repo_mut(tab) {
             r.work.submitted = Some(submitted);
         }
