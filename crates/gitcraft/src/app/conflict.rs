@@ -151,7 +151,12 @@ pub fn parse_conflicts(text: &str, marker: usize) -> Vec<Segment> {
             if !separator && !base_seen && marker(line, '|') {
                 base_seen = true;
                 part = 1;
-            } else if !separator && line == "=".repeat(size) {
+            } else if line == "=".repeat(size) {
+                // Markdown headings can use exactly the same underline as
+                // Git's separator. Never guess where either side ends.
+                if separator {
+                    return vec![Segment::Common(lines.into_iter().map(str::to_owned).collect())];
+                }
                 separator = true;
                 part = 2;
             } else {
@@ -537,8 +542,12 @@ impl App {
                     let text = side_button(ours);
                     let label = if modify_delete.is_some() { &text } else { label };
                     if widgets::button(ui, Kind::Default, None, label, 22.0, !saving).tip(text).clicked() {
-                        let path = file.to_owned();
-                        later.push(Box::new(move |app| app.act(tab, Action::TakeSide { paths: vec![path], side: side.into() })));
+                        let action = Action::TakeReviewedSide {
+                            file: file.to_owned(), side: side.into(),
+                            expected: info.working_token.clone(), stages: info.stages.clone(),
+                        };
+                        cu.saving = true;
+                        later.push(Box::new(move |app| app.act(tab, action)));
                     }
                 }
                 let n = chunks.len();
@@ -623,6 +632,7 @@ impl App {
                 Some(true) => tr!("repo-deleted-in-modified-in", deleted = ours_label, modified = theirs_label),
                 Some(false) => tr!("repo-deleted-in-modified-in", deleted = theirs_label, modified = ours_label),
                 None if info.binary => tr!("repo-this-is-a-binary-file-so").into(),
+                None if has_conflict_markers(&working, marker) => tr!("repo-conflict-boundaries-unclear").into(),
                 None => tr!("repo-this-file-has-no-conflict-markers").into(),
             };
             egui::Frame::new().inner_margin(egui::Margin::same(20)).show(ui, |ui| {
@@ -983,6 +993,20 @@ mod tests {
         for (ours, expected) in [(true,"a\r\nb\nmine"),(false,"a\r\nb\ntheirs\n")] {
             let picks = HashMap::from([(1, Pick { a: vec![ours], b: vec![!ours], touched: true })]);
             assert_eq!(conflict_output(&segments,&picks,text,sides),expected);
+        }
+    }
+
+    #[test]
+    fn ambiguous_markdown_separator_disables_partial_resolution() {
+        for body in [
+            "Heading\n=======\nparagraph\n=======\nincoming",
+            "current\n=======\nHeading\n=======\nparagraph",
+        ] {
+            let text = format!("<<<<<<< HEAD\n{body}\n>>>>>>> side\n");
+            let segments = parse_conflicts(&text, 7);
+            assert!(matches!(segments.as_slice(), [Segment::Common(_)]));
+            assert_eq!(conflict_output(&segments, &HashMap::new(), &text, [None; 2]), text);
+            assert!(has_conflict_markers(&text, 7));
         }
     }
 

@@ -276,6 +276,14 @@ pub fn conflict_labels(dir: &Path) -> (String, String) {
     for d in ["rebase-merge", "rebase-apply"] {
         let p = gd.join(d);
         if p.exists() {
+            if p.join("applying").exists() {
+                // git am records the current mail subject in final-commit. It
+                // has no rebase head-name or onto.
+                let message = std::fs::read_to_string(p.join("final-commit")).unwrap_or_default();
+                let subject = message.lines().map(str::trim).find(|line| !line.is_empty())
+                    .unwrap_or_else(|| tr!("core-git-incoming-patch"));
+                return (if head.is_empty() { "HEAD".into() } else { head }, subject.to_owned());
+            }
             if p.join("gitcraft-cherry-pick").exists() {
                 let current = std::fs::read_to_string(p.join("head-name")).unwrap_or_default();
                 let subject = git::run(dir, &["show", "-s", "--format=%s", "REBASE_HEAD"]).stdout;

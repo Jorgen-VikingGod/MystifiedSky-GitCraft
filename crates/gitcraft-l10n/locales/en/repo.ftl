@@ -41,6 +41,7 @@ repo-files-left =
     }
 repo-deleted-in-modified-in = Deleted in { $deleted }, modified in { $modified }.
 repo-this-is-a-binary-file-so = This is a binary file, so its lines can't be merged here. Choose which version to keep with Take current or Take incoming.
+repo-conflict-boundaries-unclear = GitCraft cannot identify the conflict boundaries safely. Keep a whole version or edit the file manually and mark it resolved in the file list.
 repo-this-file-has-no-conflict-markers = This file has no conflict markers. Choose which version to keep, or mark it resolved from the file list.
 repo-take-all = Take all
 repo-no-lines-on-this-side = (no lines on this side)

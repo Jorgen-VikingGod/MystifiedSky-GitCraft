@@ -1,0 +1,1 @@
+The merge tool keeps your draft if the file or conflict changed, names incoming patches and asks for manual review when a Markdown underline makes the conflict ambiguous. Choosing a submodule version stages the selected commit without disturbing local changes inside the submodule.

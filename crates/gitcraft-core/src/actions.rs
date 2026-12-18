@@ -328,6 +328,8 @@ pub enum Action {
     InteractiveCherryPick { items: Vec<crate::rewrite::TodoItem>, #[serde(default)] skip_hooks: bool, #[serde(default)] expected: Option<crate::rewrite::PlanState> },
     /// Conflicts: take "ours" (current) or "theirs" (incoming) for whole files.
     TakeSide { paths: Vec<String>, side: String },
+    /// Whole-file choice in the merge editor, tied to the displayed versions.
+    TakeReviewedSide { file: String, side: String, expected: String, stages: String },
     /// Put these files back as they were in commit `sha` (working folder and index). Changes they had are kept as a
     /// discard backup first (restorable from Actions).
     RestoreFiles { sha: String, paths: Vec<String> },
@@ -2851,17 +2853,56 @@ impl Engine {
                 let n = found.len();
                 done(restored, &tr!("core-git-restored-files-from", count = n, commit = short))
             }
-            Action::TakeSide { paths, side } => {
-                let (flag,stage)=match side.as_str() {"ours"=>("--ours","2"),"theirs"=>("--theirs","3"),_=>return done(git::GitOut::failed(tr!("core-git-choose-current-or-incoming-conflict-contents")), "")};
-                let mut selected=Vec::new();
+            Action::TakeSide { .. } | Action::TakeReviewedSide { .. } => {
+                let (paths, side, review) = match action {
+                    Action::TakeSide { paths, side } => (paths, side, None),
+                    Action::TakeReviewedSide { file, side, expected, stages } => (vec![file], side, Some((expected, stages))),
+                    _ => unreachable!(),
+                };
+                let (flag, stage) = match side.as_str() {
+                    "ours" => ("--ours", "2"),
+                    "theirs" => ("--theirs", "3"),
+                    _ => return done(git::GitOut::failed(tr!("core-git-choose-current-or-incoming-conflict-contents")), ""),
+                };
+                let mut selected = Vec::new();
                 for path in &paths {
-                    let entries=self.git(dir,&["ls-files","--unmerged","-z","--",path]);if !entries.ok {return done(entries, "");}
-                    let stages:Vec<_>=entries.stdout.split('\0').filter_map(|record|record.split_once('\t').and_then(|(header,_)|header.split_whitespace().nth(2))).collect();
-                    if stages.is_empty() {return done(git::GitOut::failed(&tr!("core-git-is-no-longer-an-unresolved-file", path = path)), "");}
-                    selected.push((path,stages.contains(&stage)));
+                    let entries = self.git(dir, &["ls-files", "--unmerged", "-z", "--", path]);
+                    if !entries.ok { return done(entries, ""); }
+                    if let Some((expected, stages)) = &review {
+                        let full = dir.join(path);
+                        let bytes = match std::fs::read(&full) {
+                            Ok(bytes) => Some(bytes),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound || full.is_dir() => None,
+                            Err(error) => return done(git::GitOut::failed(&error.to_string()), ""),
+                        };
+                        if stages != &entries.stdout || expected != &crate::files::content_token(bytes.as_deref()) {
+                            return done(git::GitOut::failed(tr!("core-git-review-conflict-again")), "");
+                        }
+                    }
+                    let mut unresolved = false;
+                    let mut choice = None;
+                    for record in entries.stdout.split_terminator('\0') {
+                        let Some((header, name)) = record.split_once('\t') else { continue };
+                        if name != path { continue; }
+                        unresolved = true;
+                        let mut parts = header.split_whitespace();
+                        let (Some(mode), Some(oid), Some(number)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                        if number == stage { choice = Some((mode == "160000", oid.to_owned())); }
+                    }
+                    if !unresolved {
+                        return done(git::GitOut::failed(&tr!("core-git-is-no-longer-an-unresolved-file", path = path)), "");
+                    }
+                    selected.push((path, choice));
                 }
-                for (path,present) in selected {
-                    if !present {
+                let mut gitlink = false;
+                for (path, choice) in selected {
+                    if let Some((true, oid)) = &choice {
+                        // Stage the chosen commit directly. The child checkout can contain
+                        // local edits and need not have either side checked out.
+                        let update = self.git(dir, &["update-index", "--add", "--cacheinfo", "160000", oid, path]);
+                        if !update.ok { return done(update, ""); }
+                        gitlink = true;
+                    } else if choice.is_none() {
                         let removed=self.git(dir,&["rm","-q","--",path]);if !removed.ok {return done(removed, "");}
                     } else {
                         let full=dir.join(path);
@@ -2894,6 +2935,7 @@ impl Engine {
                         }
                     }
                 }
+                if gitlink { return ActionResult { ok: true, message: tr!("core-git-submodule-side-staged").into() }; }
                 ActionResult {ok:true,message:if side=="theirs" {tr!("core-git-took-incoming").into()} else {tr!("core-git-took-current").into()}}
             }
             Action::MarkResolved { paths } => {

@@ -1545,7 +1545,7 @@ impl App {
         }
         // What the commit was made from: only that is cleared, so edits made while it ran stay.
         let submitted = if let Action::Commit { .. } = action { self.repo_mut(tab).and_then(|r| r.work.submitted.take()) } else { None };
-        if !result.ok && matches!(action, Action::SaveResolved { .. }) {
+        if !result.ok && matches!(action, Action::SaveResolved { .. } | Action::TakeReviewedSide { .. }) {
             if let Some(r) = self.repo_mut(tab) {
                 r.conflict_ui.saving = false;
             }
@@ -1564,7 +1564,7 @@ impl App {
                     self.set_draft(&path, draft);
                 }
             }
-            if let Action::SaveResolved { file, .. } = action {
+            if let Action::SaveResolved { file, .. } | Action::TakeReviewedSide { file, .. } = action {
                 self.conflict_resolved(tab, file);
             }
             if let Action::Commit { .. } = action

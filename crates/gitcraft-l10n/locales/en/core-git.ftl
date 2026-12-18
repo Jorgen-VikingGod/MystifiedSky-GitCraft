@@ -385,6 +385,9 @@ core-git-could-not-back-up = Could not back up { $path }: { $error }
 core-git-could-not-restore-original-contents-are =
     { $message }
     Could not restore { $path }: { $error }. Original contents are retained at { $recovery }
+core-git-incoming-patch = Incoming patch
+core-git-review-conflict-again = The conflict or working file changed. Your draft is still open. Review the latest versions before choosing a side.
+core-git-submodule-side-staged = Staged the selected submodule commit. The submodule working folder is unchanged.
 core-git-took-current = Took current
 core-git-took-incoming = Took incoming
 core-git-marked-resolved = Marked resolved
