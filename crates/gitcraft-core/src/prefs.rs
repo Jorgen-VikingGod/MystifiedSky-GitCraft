@@ -316,6 +316,10 @@ pub fn begin_orig_cleanup(dir: &Path) {
     if let Ok(bytes) = serde_json::to_vec(&orig_files(dir)) { let _ = std::fs::write(orig_manifest(dir), bytes); }
 }
 pub fn cancel_orig_cleanup(dir: &Path) { let _ = std::fs::remove_file(orig_manifest(dir)); }
+/// A later ordinary commit does not own a previous merge's backups.
+pub(crate) fn expire_finished_cleanup(dir: &Path) {
+    if orig_manifest(dir).is_file() && !operation_in_progress(dir) { cancel_orig_cleanup(dir); }
+}
 fn operation_in_progress(dir: &Path) -> bool {
     ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].iter().any(|state| dir.join(git::run(dir, &["rev-parse", "--git-path", state]).stdout.trim()).exists())
 }
@@ -325,10 +329,12 @@ pub fn orig_cleanup_candidates(dir: &Path) -> Vec<OrigCandidate> {
     if operation_in_progress(dir) { return vec![]; }
     let Some(before) = std::fs::read(orig_manifest(dir)).ok().and_then(|s| serde_json::from_slice::<Vec<String>>(&s).ok()) else { return vec![] };
     let output = git::run(dir, &["ls-files", "--others", "--exclude-standard", "-z", "--", "*.orig"]);
-    output.stdout.split('\0').filter(|path| path.ends_with(".orig") && !before.iter().any(|old| old == path)).filter_map(|path| {
+    let candidates: Vec<_> = output.stdout.split('\0').filter(|path| path.ends_with(".orig") && !before.iter().any(|old| old == path)).filter_map(|path| {
         let bytes = std::fs::read(dir.join(path)).ok()?;
         Some(OrigCandidate { path: path.into(), expected: crate::files::content_token(Some(&bytes)) })
-    }).collect()
+    }).collect();
+    if candidates.is_empty() { cancel_orig_cleanup(dir); }
+    candidates
 }
 pub fn delete_orig_selected(dir: &Path, selected: &[OrigCandidate]) -> Result<Vec<String>, String> {
     let current = orig_cleanup_candidates(dir);

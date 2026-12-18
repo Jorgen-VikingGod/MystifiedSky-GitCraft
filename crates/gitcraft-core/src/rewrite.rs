@@ -363,8 +363,9 @@ pub fn conflict_info(dir: &Path, file: &str) -> ConflictInfo {
 pub fn merge_message(dir: &Path) -> Option<String> {
     let gd = git_dir(dir);
     let s = std::fs::read_to_string(gd.join("MERGE_MSG")).ok()?;
-    let msg: Vec<&str> = s.lines().filter(|l| !l.starts_with('#')).collect();
-    Some(msg.join("\n").trim().to_string()).filter(|m| !m.is_empty())
+    let stripped = crate::read_jobs::run(git::git_command(dir, &["stripspace", "--strip-comments"]),
+        s.len().saturating_add(1024), Some(s.into_bytes()));
+    stripped.ok.then(|| stripped.stdout.trim().to_string()).filter(|m| !m.is_empty())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

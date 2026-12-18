@@ -1384,7 +1384,7 @@ impl App {
                     }
                 }
                 if let Action::MergeSquash { branch, into, .. } = &*action
-                    && result.ok
+                    && result.ok && gitcraft_l10n::mentions!(&result.message, "core-git-squashed-review-and-commit-the-staged", ref_name)
                 {
                     self.squash_done(tab, branch, into.as_deref());
                 }

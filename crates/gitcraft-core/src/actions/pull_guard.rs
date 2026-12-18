@@ -107,7 +107,7 @@ impl IgnoredPaths {
         self.check(dir, &paths)
     }
 
-    fn check(&self, dir: &Path, candidates: &[u8]) -> Result<(), git::GitOut> {
+    pub(super) fn check(&self, dir: &Path, candidates: &[u8]) -> Result<(), git::GitOut> {
         for candidate in records(candidates) {
             let path = normalized(candidate, self.fold_case);
             let collision = self.paths.get(&path).or_else(|| self.beneath(&path));
@@ -216,4 +216,32 @@ fn occupied(dir: &Path, path: &[u8]) -> Result<bool, git::GitOut> {
         }
     }
     Err(cannot_check())
+}
+/// Bisect can check out any intermediate revision, including a file
+/// that has disappeared again by the bad tip.
+pub(super) fn protect_bisect(dir: &Path, start: Option<(&str, &str)>, reset: Option<&str>) -> Result<(), git::GitOut> {
+    let root = git::repo_root(dir).ok_or_else(cannot_check)?;
+    let dir = root.as_path();
+    let ignored = IgnoredPaths::read(dir)?;
+    if ignored.is_empty() { return Ok(()); }
+    if let Some(target) = reset {
+        let branch = format!("refs/heads/{target}");
+        let reference = if git::run(dir, &["show-ref", "--verify", "--quiet", &branch]).ok { branch.as_str() } else { target };
+        return ignored.check_tree(dir, "HEAD", reference);
+    }
+    let mut refs = Vec::new();
+    let (bad, good) = if let Some((bad, good)) = start {
+        (bad, vec![good])
+    } else {
+        let list = git::run(dir, &["for-each-ref", "--format=%(objectname)", "refs/bisect/good-*"]);
+        if !list.ok { return Err(list); }
+        refs.extend(list.stdout.lines().map(str::to_owned));
+        ("refs/bisect/bad", refs.iter().map(String::as_str).collect())
+    };
+    ignored.check_tree(dir, "HEAD", bad)?;
+    let mut args = vec!["log", "--root", "--format=", "--no-renames", "--name-only", "-m", "-z", bad, "--not"];
+    args.extend(good);
+    args.push("--");
+    let changes = files::run_bytes(dir, &args).ok_or_else(cannot_check)?;
+    ignored.check(dir, &changes)
 }

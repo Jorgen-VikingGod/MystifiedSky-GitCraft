@@ -568,7 +568,11 @@ pub fn conflict_check(dir: &Path, target: Option<&str>) -> ConflictCheck {
     let Some(target) = target.map(|s| s.to_string()).or_else(|| default_target(dir)) else {
         return ConflictCheck { note: Some(tr!("core-system-no-target-branch-to-compare-with").into()), ..Default::default() };
     };
-    let target_commit = format!("{target}^{{commit}}");
+    let full = if !target.starts_with("refs/") {
+        ["refs/remotes/", "refs/heads/"].into_iter().map(|prefix| format!("{prefix}{target}"))
+            .find(|reference| git::run(dir, &["show-ref", "--verify", "--quiet", reference]).ok)
+    } else { None };
+    let target_commit = format!("{}^{{commit}}", full.as_ref().unwrap_or(&target));
     let tips = git::run(dir, &["rev-parse", "--revs-only", "--end-of-options", "HEAD^{commit}", &target_commit]);
     let commits: Vec<&str> = tips.stdout.lines().filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).collect();
     let [head, incoming] = commits.as_slice() else {

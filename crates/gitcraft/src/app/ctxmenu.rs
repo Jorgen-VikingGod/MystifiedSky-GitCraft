@@ -366,9 +366,10 @@ impl App {
             items.push(item(tr!("commands-squash-merge-into", branch = name, into = head), move |app| app.act(tab, Action::MergeSquash { branch: n2, into: None, changes: Default::default() })));
             items.push(item(tr!("commands-rebase-onto", branch = head, onto = name), act(tab, Action::Rebase { onto: r.full.clone(), branch: None, changes: Default::default() })));
             let n3 = name.clone();
-            items.push(item(tr!("commands-interactive-rebase-onto", branch = head, onto = name), move |app| app.open_rebase(tab, &n3, &n3, false)));
+            let onto = r.full.clone();
+            items.push(item(tr!("commands-interactive-rebase-onto", branch = head, onto = name), move |app| app.open_rebase(tab, &onto, &n3, false)));
             if r.sha != repo.data.head_sha && is_loaded_ancestor(repo, &repo.data.head_sha, &r.sha) {
-                items.push(item(tr!("commands-fast-forward-to", branch = head, to = name), act(tab, Action::FastForward { branch: head.clone(), to: name.clone() })));
+                items.push(item(tr!("commands-fast-forward-to", branch = head, to = name), act(tab, Action::FastForward { branch: head.clone(), to: r.full.clone() })));
             }
         }
         items.push(Entry::Separator);

@@ -538,3 +538,6 @@ core-git-compose-preserve-index = The plan would lose staged changes. Commit or 
 core-git-review-changed = The branch, commit or files changed. Review the operation again before continuing.
 core-git-reviewed-files-deleted = Deleted the selected files.
 core-git-remote-edit-multiple-urls = { $remote } has multiple fetch or push URLs. Use Git to edit these addresses so you can review every destination.
+core-git-autostash-conflicts = Git finished updating the branch, but restoring local changes left conflicts. Resolve them before continuing and check the stash list for your backup.
+core-git-squash-already-merged = This branch has already been merged. The staged files were left unchanged.
+core-git-ignored-restore-check = Could not verify that restoring these files will preserve ignored files.

@@ -1,0 +1,1 @@
+Merge, fast-forward, rebase and file restore protect ignored files. GitCraft reports conflicts after restoring local changes, respects the chosen branch when names overlap, and keeps unrelated staged work out of squash drafts. Continuing a cherry-pick records Undo and merge drafts respect the configured comment character.
