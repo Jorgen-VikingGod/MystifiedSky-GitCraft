@@ -404,7 +404,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = 버린 변경 사항. 백업은 작업 아래에서 사용할 수 있습니다.
 core-git-discarded-changes-the-backup-was-kept = 변경 사항이 버려졌습니다. 백업은 Stash에 보관되었습니다.
 core-git-return-to-the-original-branch-and = 저장소가 변경되었습니다. 이 작업을 실행 취소하거나 다시 실행하기 전에 원래 브랜치와 커밋으로 돌아가세요.
-core-git-stash-or-commit-staged-changes-before = 이 fast-forward를 취소하거나 다시 수행하기 전에 변경 사항을 Stash하거나 커밋하세요. 스테이징된 변경 사항은 유지되었습니다.
 core-git-this-branch-or-its-settings-changed = Undo 후 이 브랜치 또는 설정이 변경되었습니다. 삭제를 거부합니다.
 core-git-the-deleted-branch-or-its-settings = 삭제된 브랜치 또는 설정이 외부에서 다시 생성되었습니다. 덮어쓰기를 거부합니다.
 core-git-the-renamed-branch-moved-or-no = 이름이 바뀐 브랜치가 이동되었거나 더 이상 존재하지 않습니다.

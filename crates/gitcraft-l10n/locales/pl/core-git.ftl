@@ -460,7 +460,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Odrzucone zmiany. Kopia zapasowa jest dostępna w sekcji Akcje.
 core-git-discarded-changes-the-backup-was-kept = Zmiany odrzucone. Kopie zostały zachowane w Odłóżach.
 core-git-return-to-the-original-branch-and = Wróć do oryginalnej gałęzi i zatwierdzić przed cofnięciem lub powtórzeniem tej akcji; repozytorium zostało zmienione.
-core-git-stash-or-commit-staged-changes-before = Odłóż lub zcommituj pliki w indeksie przed anulowaniem lub powtórzeniem tego fast-forward. Zmiany w indeksie zostały zachowane.
 core-git-this-branch-or-its-settings-changed = Ta gałąź lub jej ustawienia zmieniły się po Anulowaniu; odmawiamy jej usunięcia.
 core-git-the-deleted-branch-or-its-settings = Usunięta gałąź lub jej ustawienia zostały odtworzone zewnętrznie. Odmowa nadpisania ich.
 core-git-the-renamed-branch-moved-or-no = Przeprowadzona zmiana nazwy gałęzi została przeniesiona lub nie istnieje już.

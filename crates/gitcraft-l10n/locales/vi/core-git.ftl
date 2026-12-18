@@ -404,7 +404,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Thay đổi đã bị loại bỏ. Có bản sao lưu trong Actions.
 core-git-discarded-changes-the-backup-was-kept = Thay đổi đã bị loại bỏ. Bản sao lưu đã được giữ trong Stashes.
 core-git-return-to-the-original-branch-and = Quay lại nhánh gốc và commit trước khi hoàn tác hoặc thực hiện lại hành động này; kho mã đã thay đổi.
-core-git-stash-or-commit-staged-changes-before = Stash hoặc commit các tệp đã chọn để commit trước khi hoàn tác hoặc thực hiện lại fast-forward này. Các tệp đã chọn để commit đã được giữ lại.
 core-git-this-branch-or-its-settings-changed = Nhánh này hoặc cài đặt của nó đã thay đổi sau Undo; từ chối xóa nó.
 core-git-the-deleted-branch-or-its-settings = Nhánh hoặc cài đặt đã bị xóa đã được tạo lại bên ngoài. Từ chối ghi đè chúng.
 core-git-the-renamed-branch-moved-or-no = Nhánh đổi tên đã được chuyển hoặc không còn tồn tại.

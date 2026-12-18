@@ -404,7 +404,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Perubahan yang diabaikan. Salinan cadangan tersedia di bawah Aksi.
 core-git-discarded-changes-the-backup-was-kept = Perubahan dibuang. Cadangan disimpan di Stashes.
 core-git-return-to-the-original-branch-and = Kembali ke cabang asli dan commit sebelum membatalkan atau melakukan ulang aksi ini; repositori telah berubah.
-core-git-stash-or-commit-staged-changes-before = Stash atau commit perubahan yang siap di-commit sebelum membatalkan atau mengulang fast-forward ini. Perubahan yang siap di-commit telah disimpan.
 core-git-this-branch-or-its-settings-changed = Cabang ini atau pengaturannya berubah setelah Undo; menolak menghapusnya.
 core-git-the-deleted-branch-or-its-settings = Cabang yang dihapus atau pengaturannya telah dibuat ulang secara eksternal. Menolak untuk menulis ganti mereka.
 core-git-the-renamed-branch-moved-or-no = Branch yang diberi nama baru telah dipindahkan atau tidak lagi ada.

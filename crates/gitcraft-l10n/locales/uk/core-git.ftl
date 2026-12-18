@@ -460,7 +460,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Відкинуті зміни. Резервну копію можна знайти у розділі Дії.
 core-git-discarded-changes-the-backup-was-kept = Зміни відкинуті. Резервна копія збережена у Stashes.
 core-git-return-to-the-original-branch-and = Репозиторій змінився. Перш ніж скасувати або повторити цю дію, поверніться до початкової гілки й коміту.
-core-git-stash-or-commit-staged-changes-before = Відкладіть або зафіксуйте зміни в індексі перед скасуванням або повторенням цього fast-forward. Файли в індексі збережені.
 core-git-this-branch-or-its-settings-changed = Ця гілка або її налаштування змінилися після Undo; відмовляємося видаляти її.
 core-git-the-deleted-branch-or-its-settings = Видалена гілка або її налаштування були відтворені зовнішньо. Відмовляємося перезаписувати їх.
 core-git-the-renamed-branch-moved-or-no = Перейменована гілка була переміщена або більше не існує.

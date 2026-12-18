@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Elvett módosítások. A biztonsági másolat a Műveletek alatt érhető el.
 core-git-discarded-changes-the-backup-was-kept = Elhagyott változások. A biztonsági másolatot a Stash-okban tartották.
 core-git-return-to-the-original-branch-and = A tároló megváltozott. A művelet visszavonása vagy megismétlése előtt térjen vissza az eredeti ágra és az eredeti commithoz.
-core-git-stash-or-commit-staged-changes-before = Stashelje vagy commitelje az előkészített változásokat, mielőtt visszavonta vagy újravégezette ezt a fast-forward-ot. Az előkészített változások megtartottak.
 core-git-this-branch-or-its-settings-changed = Ez az ág vagy beállítása változott az Undo után; elutasítom a törlést.
 core-git-the-deleted-branch-or-its-settings = A törölt ág vagy annak beállításai külsőleg újra létrejöttek. Nem hajlandó felülírni őket.
 core-git-the-renamed-branch-moved-or-no = A átnevezett ág elmoved vagy nem létezik.

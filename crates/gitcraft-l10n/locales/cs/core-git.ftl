@@ -451,7 +451,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Záloha je k dispozici v části Akce.
 core-git-discarded-changes-the-backup-was-kept = Změny byly zaneseny. Záloha byla zachována v Stashích.
 core-git-return-to-the-original-branch-and = Vrátit se na původní větev a commit před zrušením nebo opakovaným provedením této akce; repozitář se změnil.
-core-git-stash-or-commit-staged-changes-before = Stashujte nebo commitujte připravené změny, než zrušíte nebo provedete znovu toto fast-forward. Připravené změny byly zachovány.
 core-git-this-branch-or-its-settings-changed = Tato větev nebo její nastavení se změnila po Undo; odmítá ji smazat.
 core-git-the-deleted-branch-or-its-settings = Smazaná větev nebo její nastavení byla znovu vytvořena externě. Odmítá je přepsat.
 core-git-the-renamed-branch-moved-or-no = Přesmenovaná větev se přesunula nebo už neexistuje.

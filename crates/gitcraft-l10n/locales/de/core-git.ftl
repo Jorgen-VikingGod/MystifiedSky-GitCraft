@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Verworfene Änderungen. Eine Sicherung ist unter Aktionen verfügbar.
 core-git-discarded-changes-the-backup-was-kept = Verworfene Änderungen. Das Backup wurde in Stashes aufbewahrt.
 core-git-return-to-the-original-branch-and = Das Repository hat sich geändert. Kehren Sie zum ursprünglichen Branch und Commit zurück, bevor Sie diese Aktion rückgängig machen oder wiederholen.
-core-git-stash-or-commit-staged-changes-before = Stash oder commiten Sie vorgemerkte Dateien, bevor Sie diesen fast-forward rückgängig machen oder wiederholen. Die vorgemerkten Dateien wurden beibehalten.
 core-git-this-branch-or-its-settings-changed = Dieser Zweig oder seine Einstellungen wurden nach Undo geändert; es wird abgelehnt, ihn zu löschen.
 core-git-the-deleted-branch-or-its-settings = Der gelöschte Branch oder seine Einstellungen wurden extern neu erstellt. Ablehnung des Überschreibens.
 core-git-the-renamed-branch-moved-or-no = Der umbenannte Branch wurde verschoben oder existiert nicht mehr.

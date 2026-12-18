@@ -1,0 +1,1 @@
+Undo and Redo protect staged edits, ignored files and branch settings. Rebasing leaves other branches in place and keeps Redo available when nothing moved. Bulk staging, unstaging, discarding and stashing now protect pending conflict resolutions.

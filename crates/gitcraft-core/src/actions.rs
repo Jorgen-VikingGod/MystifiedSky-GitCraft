@@ -178,7 +178,8 @@ pub fn validate_ref_name(dir: &Path, kind: &str, name: &str) -> Result<(), Strin
 fn branch_config(dir: &Path, name: &str) -> Result<Vec<(String,String)>, git::GitOut> {
     let out=git::run(dir,&["config","--local","--null","--list"]);if !out.ok {return Err(out);}
     let mut config:Vec<_>=out.stdout.split('\0').filter_map(|record| {
-        let (key,value)=record.split_once('\n')?;
+        // With --null --list an implicit boolean has no newline or value.
+        let (key,value)=record.split_once('\n').unwrap_or((record,"true"));
         let (branch,_)=key.strip_prefix("branch.")?.rsplit_once('.')?;
         (branch==name).then(||(key.to_string(),value.to_string()))
     }).collect();
@@ -540,7 +541,7 @@ enum UndoRec {
     Discard { stash: String, paths: Option<Vec<String>>, redo_state: Option<String>, #[serde(default)] source: Option<(String, String)> },
     Patch { patch: String, cached: bool, reverse: bool, label: String, #[serde(default)] file: String, #[serde(default)] source: Option<(String, String)> },
     /// History rewritten (rebase, cherry pick, fast-forward): move the branch back with reset --keep.
-    Rewrite { before: String, after: String, label: String, branch: String, #[serde(default)] protect_index: bool },
+    Rewrite { before: String, after: String, label: String, branch: String },
     /// A branch that isn't checked out moved (fast-forward): update its ref.
     UpdateRef { name: String, before: String, after: String, label: String },
 }
@@ -882,6 +883,8 @@ impl Engine {
     }
 
     fn push_undo(&self, repo: &str, rec: UndoRec) {
+        // A no-op must not replace the user's Redo history.
+        if matches!(&rec, UndoRec::Rewrite { before, after, .. } if before == after) { return; }
         self.load_undo(repo);
         let snapshot = {
             let mut s = self.stacks.lock().unwrap_or_else(|error| error.into_inner());
@@ -1027,11 +1030,22 @@ impl Engine {
     }
 
     fn check_stash_allowed(&self, dir: &Path) -> Result<(), git::GitOut> {
+        self.check_operation(dir, tr!("core-git-finish-or-abort-the-current-merge"))
+    }
+
+    fn check_bulk_change(&self, dir: &Path) -> Result<(), git::GitOut> {
+        self.check_operation(dir, tr!("core-git-finish-before-bulk-change"))
+    }
+
+    fn check_operation(&self, dir: &Path, message: &str) -> Result<(), git::GitOut> {
         let unmerged = self.git(dir, &["ls-files", "--unmerged", "-z"]);
         if !unmerged.ok { return Err(unmerged); }
+        let gd = git::run(dir, &["rev-parse", "--absolute-git-dir"]);
+        if !gd.ok { return Err(gd); }
+        let gd = Path::new(gd.stdout.trim_end_matches(['\r', '\n']));
         if !unmerged.stdout.is_empty() || ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"]
-            .iter().any(|state| self.in_progress(dir, state)) {
-            return Err(git::GitOut::failed(tr!("core-git-finish-or-abort-the-current-merge")));
+            .iter().any(|state| gd.join(state).try_exists().unwrap_or(true)) {
+            return Err(git::GitOut::failed(message));
         }
         Ok(())
     }
@@ -1299,7 +1313,7 @@ impl Engine {
                     return Err(tr!("core-git-the-local-branch-changed-during-the").into());
                 }
                 notice = self.finish_checkout_discard(repo, dir, &mut discard, true).or_else(|| notice.take());
-                self.push_undo(repo, UndoRec::Rewrite { before: local_sha, after: target.clone(), branch: local_ref, label: tr!("core-git-undo-fast-forward", branch = local), protect_index: true });
+                self.push_undo(repo, UndoRec::Rewrite { before: local_sha, after: target.clone(), branch: local_ref, label: tr!("core-git-undo-fast-forward", branch = local) });
                 return Ok(if already_on_local { tr!("core-git-fast-forwarded-to", local = local, remote_branch = remote_branch) } else { tr!("core-git-checked-out-and-fast-forwarded-it", local = local, remote_branch = remote_branch) });
             }
             if !exists { return Ok(tr!("core-git-checked-out-2", local = local)); }
@@ -1332,7 +1346,7 @@ impl Engine {
     fn record_applied(&self, repo: &str, dir: &Path, before: String, label: String) {
         let after = self.rev(dir, "HEAD");
         if !before.is_empty() && !after.is_empty() && before != after {
-            self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label, protect_index: true });
+            self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label });
         }
     }
 
@@ -1560,8 +1574,16 @@ impl Engine {
                 });
                 done(self.git_on_paths(dir, command, paths.iter().map(String::as_str).chain(renamed_from)), tr!("core-git-unstaged"))
             }
-            Action::StageAll => done(self.git(dir, &["add", "-A"]), tr!("core-git-staged-all-changes")),
+            Action::StageAll => {
+                let unmerged = self.git(dir, &["ls-files", "--unmerged", "-z"]);
+                if !unmerged.ok { return done(unmerged, ""); }
+                if !unmerged.stdout.is_empty() {
+                    return done(git::GitOut::failed(tr!("core-git-stage-all-unmerged")), "");
+                }
+                done(self.git(dir, &["add", "-A"]), tr!("core-git-staged-all-changes"))
+            }
             Action::UnstageAll => {
+                if let Err(error) = self.check_bulk_change(dir) { return done(error, ""); }
                 if self.rev(dir, "HEAD").is_empty() {
                     done(self.git(dir, &["rm", "-r", "--cached", "-f", "-q", "."]), tr!("core-git-unstaged-all-changes"))
                 } else {
@@ -1930,7 +1952,7 @@ impl Engine {
                     head: after.clone(), conflicted, stash: pull.stash.clone(),
                 }, restore.as_ref(), submodules.as_ref());
                 if out.ok && !before.is_empty() && self.branch_ref(dir) == branch && after != before && !after.is_empty() {
-                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: tr!("core-git-pull-local-branch").into(), protect_index: restore.is_some() });
+                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: tr!("core-git-pull-local-branch").into() });
                 }
                 if out.ok && conflicted {
                     return ActionResult { ok: false, message: format!("{} {}", gitcraft_l10n::text(PULL_STASH_CONFLICTS), gitcraft_l10n::text(STASH_CONFLICTS)) };
@@ -2165,10 +2187,10 @@ impl Engine {
                     Err(result) => return result,
                 };
                 let before = self.rev(dir, "HEAD");
-                let o = self.git(dir, &["rebase", "--autostash", &onto]);
+                let o = self.git(dir, &["-c", "rebase.updateRefs=false", "rebase", "--autostash", &onto]);
                 if o.ok {
                     let after = self.rev(dir, "HEAD");
-                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-rebase-onto", ref_name = ref_name(&onto)), protect_index: false });
+                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-rebase-onto", ref_name = ref_name(&onto)) });
                 }
                 let result = done(o, &tr!("core-git-rebased-onto", ref_name = ref_name(&onto)));
                 Self::with_checkout_notice(result, notice)
@@ -2226,7 +2248,7 @@ impl Engine {
                     if let Some((before, branch)) = original {
                         let after = self.rev(dir, "HEAD");
                         if before != after && !after.is_empty() && self.branch_ref(dir) == branch && crate::rewrite::replay_original(dir).is_none() {
-                            self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: tr!("core-git-undo-rebase").into(), protect_index: false });
+                            self.push_undo(repo, UndoRec::Rewrite { before, after, branch, label: tr!("core-git-undo-rebase").into() });
                         }
                     }
                 }
@@ -2565,6 +2587,7 @@ impl Engine {
                 ActionResult { ok: true, message: tr!("core-git-created-commits", count = commits.len()) }
             }
             Action::StashFiles { paths, message } => {
+                if let Err(error) = self.check_stash_allowed(dir) { return done(error, ""); }
                 let status = match git::try_status(dir) {
                     Ok(status) => status,
                     Err(error) => return done(git::GitOut::failed(&error), ""),
@@ -2761,7 +2784,7 @@ impl Engine {
                     ActionResult { ok: true, message: tr!("core-git-rebase-paused-amend-or-split-the").into() }
                 } else if o.ok {
                     let after = self.rev(dir, "HEAD");
-                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-interactive-rebase").into(), protect_index: false });
+                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-interactive-rebase").into() });
                     ActionResult { ok: true, message: tr!("core-git-rebase-complete").into() }
                 } else if self.in_progress(dir, "rebase-merge") {
                     ActionResult { ok: false, message: tr!("core-git-the-rebase-paused-check-conflicts-or").into() }
@@ -2780,7 +2803,7 @@ impl Engine {
                     return ActionResult { ok: false, message: tr!("core-git-pick-paused").into() };
                 }
                 if o.ok && after != before {
-                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-interactive-cherry-pick").into(), protect_index: false });
+                    self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-interactive-cherry-pick").into() });
                 }
                 done(o, tr!("core-git-cherry-pick-complete"))
             }
@@ -2913,7 +2936,7 @@ impl Engine {
                 if head == branch {
                     let o = self.git(dir, &["merge", "--ff-only", &after]);
                     if o.ok {
-                        self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-undo-fast-forward", branch = branch), protect_index: false });
+                        self.push_undo(repo, UndoRec::Rewrite { before, after, branch: self.branch_ref(dir), label: tr!("core-git-undo-fast-forward", branch = branch) });
                     }
                     done(o, &tr!("core-git-fast-forwarded-to-2", ref_name = ref_name(&branch), target = ref_name(&to)))
                 } else {
@@ -3648,6 +3671,9 @@ impl Engine {
     }
 
     fn discard(&self, repo: &str, dir: &Path, paths: Option<Vec<String>>) -> ActionResult {
+        if let Err(error) = self.check_bulk_change(dir) {
+            return ActionResult { ok: false, message: error.message() };
+        }
         // A rename is only kept staged when it is discarded alone (see `stash_for_discard`).
         if let Some(chosen) = paths.as_ref().filter(|chosen| chosen.len() > 1) {
             let status = match git::try_status(dir) {
@@ -3707,11 +3733,15 @@ impl Engine {
                 return git::GitOut::failed(tr!("core-git-return-to-the-original-branch-and"));
             }
         }
-        if matches!(rec, UndoRec::Rewrite { protect_index: true, .. }) {
+        // reset --keep can silently erase an index-only edit even on paths
+        // untouched by the rewrite. This also applies to older stored records.
+        if matches!(rec, UndoRec::Rewrite { .. })
+            || matches!(rec, UndoRec::Reset { mode, .. } if mode == "--mixed")
+        {
             let staged = self.git(dir, &["diff", "--cached", "--name-only", "-z"]);
             if !staged.ok { return staged; }
             if !staged.stdout.is_empty() {
-                return git::GitOut::failed(tr!("core-git-stash-or-commit-staged-changes-before"));
+                return git::GitOut::failed(tr!("core-git-preserve-index-before-history"));
             }
         }
         if let UndoRec::InitialCommit { after, branch, .. } = rec {
@@ -3760,7 +3790,9 @@ impl Engine {
             }
             (UndoRec::CreateBranch { name, sha, from, source }, true) => {
                 let created = format!("refs/heads/{name}");
-                if self.rev(dir, &created) != *sha {
+                // Creation history stores the commit, not branch settings. Deleting
+                // this ref would also erase tracking or other configuration.
+                if self.rev(dir, &created) != *sha || !branch_config(dir, name).is_ok_and(|config| config.is_empty()) {
                     return git::GitOut::failed(tr!("core-git-this-branch-has-changed-since-the"));
                 }
                 if let Some(from) = from {
@@ -3791,8 +3823,16 @@ impl Engine {
                 if &current_branch != branch || self.rev(dir, "HEAD") != *expected {
                     return git::GitOut { ok: false, stdout: String::new(), stderr: tr!("core-git-return-to-the-branch-and-commit").into() };
                 }
-                // Replaying a hard reset must never destroy edits made since the original reset.
+                // A hard reset writes ignored files too. Check the target tree
+                // as well as ordinary status, in either replay direction.
                 if mode == "--hard" {
+                    let root = git::repo_root(dir).unwrap_or_else(|| dir.to_path_buf());
+                    let target = if undo { before } else { after };
+                    if pull_guard::IgnoredPaths::read(&root).and_then(|ignored| {
+                        if ignored.is_empty() { Ok(()) } else { ignored.check_tree(&root, expected, target) }
+                    }).is_err() {
+                        return git::GitOut::failed(tr!("core-git-check-ignored-reset"));
+                    }
                     let status = git::run(dir, &["status", "--porcelain", "-uall"]);
                     if !status.ok { return status; }
                     if !status.stdout.is_empty() {

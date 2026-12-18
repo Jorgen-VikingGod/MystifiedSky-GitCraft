@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = تغییرات حذف شدند. یک نسخه پشتیبان در Actions موجود است.
 core-git-discarded-changes-the-backup-was-kept = تغییرات حذف شدند. نسخه پشتیبان در Stashes نگه داشته شد.
 core-git-return-to-the-original-branch-and = قبل از لغو یا تکرار این عمل به شاخه اصلی برگردید و commit کنید؛ مخزن تغییر کرده‌است.
-core-git-stash-or-commit-staged-changes-before = تغییرات استیج شده را قبل از لغو یا انجام مجدد این fast-forward، استاش یا commit کنید. تغییرات استیج شده حفظ شدند.
 core-git-this-branch-or-its-settings-changed = این شاخه یا تنظیمات آن پس از Undo تغییر کرده است؛ از حذف آن امتناع می‌شود.
 core-git-the-deleted-branch-or-its-settings = شاخه یا تنظیمات حذف شده به صورت خارجی بازسازی شده‌اند. از بازنویسی آن‌ها امتناع می‌شود.
 core-git-the-renamed-branch-moved-or-no = شاخه با نام جدید منتقل شده یا دیگر وجود ندارد.

@@ -404,7 +404,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = ยกเลิกการเปลี่ยนแปลง มีไฟล์สำรองอยู่ใน Actions
 core-git-discarded-changes-the-backup-was-kept = ยกเลิกการเปลี่ยนแปลง ไฟล์สำรองถูกเก็บไว้ใน Stashes
 core-git-return-to-the-original-branch-and = กลับไปที่สาขาเดิมและคอมมิตก่อนยกเลิกหรือทำซ้ำการดำเนินการนี้ คลังโค้ดได้เปลี่ยนแปลงไปแล้ว
-core-git-stash-or-commit-staged-changes-before = Stash หรือ commit การเปลี่ยนแปลงที่ stage ก่อนยกเลิกหรือทำซ้ำ fast-forward นี้ ไฟล์ที่ stage ถูกเก็บไว้
 core-git-this-branch-or-its-settings-changed = สาขาหรือการตั้งค่าของสาขานี้เปลี่ยนแปลงหลัง Undo ปฏิเสธการลบ
 core-git-the-deleted-branch-or-its-settings = สาขาหรือการตั้งค่าที่ถูกลบถูกสร้างขึ้นใหม่ภายนอก ปฏิเสธการเขียนทับ
 core-git-the-renamed-branch-moved-or-no = สาขาที่เปลี่ยนชื่อถูกย้ายหรือไม่มีอยู่แล้ว

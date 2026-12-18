@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Değişiklikler atılmış. Bir yedek kopyası Eylemler altında mevcuttur.
 core-git-discarded-changes-the-backup-was-kept = Değişiklikler atıldı. Yedek Saklamalarda (Stashes) tutuldu.
 core-git-return-to-the-original-branch-and = Depo değişti. Bu işlemi geri almadan veya yinelemeden önce özgün dala ve commit’e dönün.
-core-git-stash-or-commit-staged-changes-before = Bu fast-forward'ı geri almadan veya yeniden yapmadan önce hazırlanmış değişiklikleri saklayın veya commit edin. Hazırlanmış değişiklikler korundu.
 core-git-this-branch-or-its-settings-changed = Bu dal veya ayarları Geri Al'dan sonra değiştirildi; silmeyi reddetti.
 core-git-the-deleted-branch-or-its-settings = Sililmiş dal veya onun ayarları dışarıdan yeniden yaratıldı. Üzerlerine yazmayı reddediyorum.
 core-git-the-renamed-branch-moved-or-no = Yeni adı verilen dal taşındı veya artık mevcut değil.

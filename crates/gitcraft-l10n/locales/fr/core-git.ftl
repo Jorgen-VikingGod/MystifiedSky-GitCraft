@@ -448,7 +448,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Modifications abandonnées. Une sauvegarde est disponible dans Actions.
 core-git-discarded-changes-the-backup-was-kept = Modifications abandonnées. La sauvegarde a été conservée dans les stashes.
 core-git-return-to-the-original-branch-and = Revenez à la branche et au commit d’origine avant d’annuler ou de refaire cette action ; le dépôt a changé.
-core-git-stash-or-commit-staged-changes-before = Remisez ou validez les modifications indexées avant d’annuler ou de refaire cette avance rapide. Les modifications indexées ont été conservées.
 core-git-this-branch-or-its-settings-changed = Cette branche ou ses réglages ont changé après l’annulation ; suppression refusée.
 core-git-the-deleted-branch-or-its-settings = La branche supprimée ou ses réglages ont été recréés à l’extérieur. Refus de les écraser.
 core-git-the-renamed-branch-moved-or-no = La branche renommée a été déplacée ou n’existe plus.

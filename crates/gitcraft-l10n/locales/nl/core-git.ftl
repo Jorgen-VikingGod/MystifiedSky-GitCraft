@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Verworpen wijzigingen. Een back-up is beschikbaar onder Acties.
 core-git-discarded-changes-the-backup-was-kept = Wijzigingen verwijderd. De back-up is bewaard in Stashes.
 core-git-return-to-the-original-branch-and = Ga terug naar de oorspronkelijke branch en commit voordat je deze actie ongedaan maakt of herhaalt; de Repository is gewijzigd.
-core-git-stash-or-commit-staged-changes-before = Stash of commit klaargezette bestanden voordat u deze fast-forward ongedaan maakt of herhaalt. De klaargezette bestanden zijn bewaard.
 core-git-this-branch-or-its-settings-changed = Deze branch of de instellingen ervan zijn gewijzigd na Ongedaan maken; weigeren om het te verwijderen.
 core-git-the-deleted-branch-or-its-settings = De verwijderde branch of de instellingen ervan werden extern opnieuw gemaakt. Weigeren om ze te overschrijven.
 core-git-the-renamed-branch-moved-or-no = De hernoemde branch is verplaatst of bestaat niet meer.

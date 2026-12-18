@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = En säkerhetskopia finns tillgänglig under Åtgärder.
 core-git-discarded-changes-the-backup-was-kept = Ändringar kasserade. Reserven behölls i Stashes.
 core-git-return-to-the-original-branch-and = Gå tillbaka till den ursprungliga grenen och commit innan du ångrar eller gör om denna åtgärd; förrådet har ändrats.
-core-git-stash-or-commit-staged-changes-before = Stash eller commit förberedda filer innan du ångrar eller gör om denna fast-forward. De förberedda filerna behölls.
 core-git-this-branch-or-its-settings-changed = Denna gren eller dess inställningar har ändrats efter Ångra; vägrar att radera den.
 core-git-the-deleted-branch-or-its-settings = Den borttagna grenen eller dess inställningar återskapades externt. Vägrade skriva över dem.
 core-git-the-renamed-branch-moved-or-no = Den omnamnade grenen har flyttats eller existerar inte längre.

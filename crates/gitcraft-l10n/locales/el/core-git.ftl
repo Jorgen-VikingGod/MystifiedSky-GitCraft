@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Οι αλλαγές απορρίφθηκαν. Υπάρχει αντίγραφο ασφαλείας στις Ενέργειες.
 core-git-discarded-changes-the-backup-was-kept = Οι αλλαγές απορρίφθηκαν. Το αντίγραφο ασφαλείας διατηρήθηκε στα Stashes.
 core-git-return-to-the-original-branch-and = Επιστρέψτε στον αρχικό κλάδο και υποβάλετε πριν αναιρέσετε ή επαναλάβετε αυτή την ενέργεια· το αποθετήριο έχει αλλάξει.
-core-git-stash-or-commit-staged-changes-before = Stash ή commit τις έτοιμες αλλαγές πριν την ακύρωση ή επαναφορά αυτού του fast-forward. Οι έτοιμες αλλαγές διατηρήθηκαν.
 core-git-this-branch-or-its-settings-changed = Αυτός ο κλάδος ή οι ρυθμίσεις του άλλαξαν μετά το Undo. Απόρριψη της διαγραφής του.
 core-git-the-deleted-branch-or-its-settings = Ο διαγραμμένος κλάδος ή οι ρυθμίσεις του δημιουργήθηκαν εκ νέου εξωτερικά. Αρνείται να τα αντικαταστήσει.
 core-git-the-renamed-branch-moved-or-no = Ο περ ονομάστηκε κλάδος μεταφέρθηκε ή δεν υπάρχει πλέον.

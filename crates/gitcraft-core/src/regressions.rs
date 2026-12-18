@@ -4222,3 +4222,6 @@ mod patch_edges {
         assert_eq!(git::run(d,&["show",":file.txt"]).stdout,if result.is_ok() {"a\nb\nc\n"} else {"a\nb"});
     }
 }
+#[cfg(test)]
+#[path = "regressions/operation_guards.rs"]
+mod operation_guards;

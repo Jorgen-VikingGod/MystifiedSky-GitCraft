@@ -118,7 +118,7 @@ pub fn interactive_rebase(dir: &Path, base: &str, items: &[TodoItem], skip_hooks
     if base == "--root" && !items.iter().any(|item| !matches!(item.action, Step::Drop | Step::Exec)) {
         return git::GitOut::failed(tr!("core-git-keep-one-commit"));
     }
-    run_replay(dir, &["-c", "core.editor=true", "rebase", "-i", "--autostash", base], items, skip_hooks)
+    run_replay(dir, &["-c", "core.editor=true", "-c", "rebase.updateRefs=false", "rebase", "-i", "--autostash", base], items, skip_hooks)
 }
 
 fn shell_path(path: &Path) -> String {
@@ -197,7 +197,7 @@ pub fn interactive_cherry_pick(dir: &Path, items: &[TodoItem], skip_hooks: bool)
         return git::GitOut::failed(tr!("core-system-finish-or-abort-the-current-replay"));
     }
     // Git generates an empty plan at HEAD. The sequence editor substitutes only the selected commits.
-    let result = run_replay(dir, &["-c", "core.editor=true", "rebase", "-i", "--autostash", "--onto", head, head], items, skip_hooks);
+    let result = run_replay(dir, &["-c", "core.editor=true", "-c", "rebase.updateRefs=false", "rebase", "-i", "--autostash", "--onto", head, head], items, skip_hooks);
     let folder = git_dir(dir).join("rebase-merge");
     if !result.ok && folder.is_dir() && std::fs::read_to_string(folder.join("orig-head")).is_ok_and(|s| s.trim() == head) {
         // Git removes this private marker with the rest of the sequencer state.

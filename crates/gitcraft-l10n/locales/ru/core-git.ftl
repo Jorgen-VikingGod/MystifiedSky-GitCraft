@@ -460,7 +460,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Отмененные изменения. Резервная копия доступна в разделе Действия.
 core-git-discarded-changes-the-backup-was-kept = Изменения отброшены. Резервная копия сохранена в Отложенных.
 core-git-return-to-the-original-branch-and = Вернитесь в исходную ветку и фиксируйте, прежде чем отменять или повторять это действие; хранилище изменилось.
-core-git-stash-or-commit-staged-changes-before = Отложите изменения или зафиксируйте их в коммите перед отменой или повторением этого fast-forward. Измененные файлы были сохранены.
 core-git-this-branch-or-its-settings-changed = Эта ветка или ее настройки изменились после Отмены; отказ от удаления.
 core-git-the-deleted-branch-or-its-settings = Удаленная ветка или ее настройки были воссозданы внешне. Отказ от перезаписи.
 core-git-the-renamed-branch-moved-or-no = Переименованная ветка перемещена или больше не существует.

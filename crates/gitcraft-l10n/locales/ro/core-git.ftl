@@ -451,7 +451,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Modificările eliminate. O copie de rezervă este disponibilă în Acțiuni.
 core-git-discarded-changes-the-backup-was-kept = Modificări descartate. Backup-ul a fost menținut în Stash-uri.
 core-git-return-to-the-original-branch-and = Depozitul s-a schimbat. Revino la ramura și la commitul inițial înainte de a anula sau a reface această acțiune.
-core-git-stash-or-commit-staged-changes-before = Stash sau commit modificările pregătite înainte de a anula sau reface acest fast-forward. Modificările pregătite au fost menținute.
 core-git-this-branch-or-its-settings-changed = Această ramură sau setările sale au fost modificate după Undo; refuzăm ștergerea ei.
 core-git-the-deleted-branch-or-its-settings = Ramura ștearsă sau setările sale au fost recreate extern. Refuzul de a le suprascrie.
 core-git-the-renamed-branch-moved-or-no = Ramura redenumită a fost mutată sau nu mai există.

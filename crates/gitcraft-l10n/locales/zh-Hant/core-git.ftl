@@ -407,7 +407,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = 已放棄更改。可以在「操作」下找到備份。
 core-git-discarded-changes-the-backup-was-kept = 已放棄更改。備份已保留在「貯藏」中。
 core-git-return-to-the-original-branch-and = 儲存庫已發生變化。復原或重做此操作前，請回到原來的分支和提交。
-core-git-stash-or-commit-staged-changes-before = 復原或重做此次快轉前，請先貯藏或提交已暫存的更改。已暫存的更改已保留。
 core-git-this-branch-or-its-settings-changed = 復原後此分支或其設定發生了變化，因此拒絕刪除它。
 core-git-the-deleted-branch-or-its-settings = 已刪除的分支或其設定已在外部重新建立。拒絕覆蓋它們。
 core-git-the-renamed-branch-moved-or-no = 重新命名的分支已移動或已不存在。

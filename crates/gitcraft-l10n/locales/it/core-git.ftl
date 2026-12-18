@@ -442,7 +442,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = Modifiche scartate. È disponibile una copia di sicurezza in Azioni.
 core-git-discarded-changes-the-backup-was-kept = Modifiche scartate. Il backup è stato conservato in Stashes.
 core-git-return-to-the-original-branch-and = Il repository è cambiato. Torna al ramo e al commit originali prima di annullare o ripetere questa azione.
-core-git-stash-or-commit-staged-changes-before = Stash o committa le modifiche nell'indice prima di annullare o ripetere questo fast-forward. Le modifiche nell'indice sono state mantenute.
 core-git-this-branch-or-its-settings-changed = Questo ramo o le sue impostazioni sono cambiate dopo Annulla; rifiutando di eliminarlo.
 core-git-the-deleted-branch-or-its-settings = Il ramo cancellato o le sue impostazioni sono stati ricreati esternamente. Rifiuto di sovrascriverli.
 core-git-the-renamed-branch-moved-or-no = Il ramo rinominato è stato spostato o non esiste più.

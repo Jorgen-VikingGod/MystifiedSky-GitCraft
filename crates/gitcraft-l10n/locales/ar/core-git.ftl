@@ -478,7 +478,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = التغييرات الملغاة - يوجد نسخة احتياطية متاحة تحت الإجراءات.
 core-git-discarded-changes-the-backup-was-kept = تم التخلص من التغييرات. تم الاحتفاظ بالنسخة الاحتياطية في حفظ المؤقت.
 core-git-return-to-the-original-branch-and = ارجع إلى الفرع الأصلي و قم بالتسليم قبل إلغاء أو إعادة هذا الإجراء؛ فقد تغير المستودع.
-core-git-stash-or-commit-staged-changes-before = احفظ أو قم بتثبيت التغييرات المجهزة قبل التراجع أو إعادة تنفيذ هذا التحديث السريع. تم الاحتفاظ بالتغييرات المجهزة.
 core-git-this-branch-or-its-settings-changed = تغير هذا الفرع أو إعداداته بعد التراجع؛ رفض الحذف.
 core-git-the-deleted-branch-or-its-settings = تم إنشاء الفرع المحذوف أو إعداداته خارجياً. رفض الكتابة فوقها.
 core-git-the-renamed-branch-moved-or-no = تم نقل الفرع المُسمى أو لم يعد موجودًا.

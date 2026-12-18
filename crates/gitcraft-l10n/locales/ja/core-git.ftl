@@ -404,7 +404,6 @@ core-git-git-saved-a-backup-in-stashes =
 core-git-discarded-changes-a-backup-is-available = 変更を破棄しました。バックアップは アクション で利用できます。
 core-git-discarded-changes-the-backup-was-kept = 変更を破棄しました。バックアップは Stashes に保存されました。
 core-git-return-to-the-original-branch-and = この操作を取り消すかやり直す前に、元のブランチとコミットに戻ってください。リポジトリが変更されています。
-core-git-stash-or-commit-staged-changes-before = このファストフォワードを元に戻す、またはやり直す前に、ステージ済みの変更をスタッシュまたはコミットしてください。ステージ済みの変更は保持されています。
 core-git-this-branch-or-its-settings-changed = Undo後、このブランチまたはその設定が変更されました。削除を拒否します。
 core-git-the-deleted-branch-or-its-settings = 削除されたブランチまたはその設定が外部で再作成されました。上書きを拒否します。
 core-git-the-renamed-branch-moved-or-no = 名前を変更したブランチは移動されたか、もはや存在しません。
