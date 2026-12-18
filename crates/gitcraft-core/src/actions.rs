@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod pull_guard;
+mod push;
 pub(crate) mod branch_deletion;
 pub use branch_deletion::RemoteBranch;
 
@@ -59,15 +60,21 @@ fn fold_path(path: &str, fold_case: bool) -> String {
     if fold_case { path.to_lowercase() } else { path.to_owned() }
 }
 
-fn first_push_remote(dir: &Path, branch: &str) -> Option<String> {
-    let remotes = git::run(dir, &["remote"]).stdout;
+fn push_remote(dir: &Path, branch: &str) -> Result<String, String> {
+    let out = git::run(dir, &["remote"]);
+    if !out.ok { return Err(out.message()); }
+    let remotes = out.stdout;
+    let Some(first) = remotes.lines().next() else {
+        return Err(tr!("core-git-this-repository-has-no-remote-to").into());
+    };
     for key in [format!("branch.{branch}.pushRemote"), "remote.pushDefault".into(), format!("branch.{branch}.remote")] {
         let remote = config_value(dir, &key);
         if !remote.is_empty() {
-            return remotes.lines().any(|r| r == remote).then_some(remote);
+            return remotes.lines().any(|r| r == remote).then_some(remote)
+                .ok_or_else(|| tr!("core-git-choose-a-server-remote-for-this").into());
         }
     }
-    remotes.lines().find(|&r| r == "origin").or_else(|| remotes.lines().next()).map(str::to_owned)
+    Ok(remotes.lines().find(|&r| r == "origin").unwrap_or(first).to_owned())
 }
 
 // An octopus pull configuration does not identify one push destination.
@@ -91,7 +98,7 @@ fn simple_upstream(dir: &Path, branch: &str, merge: &str) -> Option<(String,Stri
     let get = |key: &str| config_value(dir, key);
     if !merge.starts_with("refs/heads/") || merge == format!("refs/heads/{branch}") { return None; }
     let remote = get(&format!("branch.{branch}.remote"));
-    if !matches!(get("push.default").as_str(), "" | "simple") || first_push_remote(dir, branch)? != remote
+    if !matches!(get("push.default").as_str(), "" | "simple") || push_remote(dir, branch).ok()? != remote
         || !get(&format!("remote.{remote}.push")).is_empty() { return None; }
     Some((remote,format!("refs/heads/{branch}:{merge}")))
 }
@@ -132,16 +139,16 @@ fn push_target_for(dir: &Path, branch: Option<&str>) -> Result<PushReview, Strin
     Ok(PushReview {branch,head,remote,remote_ref,url,remote_oid:String::new(),tracking_oid,config})
 }
 
-/// The reviewed destination of a branch-menu push, when it is exactly where `PushBranch`
-/// sends the branch: its configured remote and upstream branch.
+/// Only offer a force review for the same remote and ref as the rejected menu push.
 fn menu_push_target(dir: &Path, branch: &str) -> Option<PushReview> {
-    let config = |key: &str| git::run(dir, &["config", "--get", &format!("branch.{branch}.{key}")]).stdout.trim().to_string();
-    let (remote, merge) = (config("remote"), config("merge"));
-    if remote.is_empty() || merge.is_empty() {
-        return None;
-    }
+    let remote = push_remote(dir, branch).ok()?;
+    let merge = push_merge_ref(dir, branch).ok()?;
+    if merge.is_empty() { return None; }
     let source = format!("refs/heads/{branch}");
-    push_target_for(dir, Some(&source)).ok().filter(|target| target.remote == remote && target.remote_ref == merge && target.branch == source)
+    let destination = push::branch_destination(dir, branch, &remote, &merge, &source).ok()?;
+    push_target_for(dir, Some(&source)).ok().filter(|target| {
+        target.remote == remote && target.remote_ref == destination && target.branch == source
+    })
 }
 
 fn rejected_push_review(dir: &Path, branch: Option<&str>, mut target: PushReview, message: &str) -> Option<PushReview> {
@@ -1865,7 +1872,7 @@ impl Engine {
                 }
                 // Full refspecs avoid ambiguity when a branch and tag share a name; never force a tag.
                 let spec = if deleting { format!(":{full}") } else { format!("{full}:{full}") };
-                done(self.job(repo, "push", dir, &["push", "--progress", "--", &remote, &spec]),
+                done(self.job(repo, "push", dir, &["push", "--no-follow-tags", "--progress", "--", &remote, &spec]),
                     &tr!("core-git-pushed-tag", action = if deleting { "delete" } else { "push" }, name = name, remote = remote))
             }
             Action::Fetch => done(self.job(repo, "fetch", dir, &["fetch", "--all", "--prune", "--progress"]), tr!("core-git-fetched-all-remotes")),
@@ -2018,14 +2025,7 @@ impl Engine {
                     let Some(review)=review else {return done(git::GitOut::failed(tr!("core-git-review-the-branch-and-destination-again")), "");};
                     let current=match push_review(dir) {Ok(current)=>current,Err(error)=>return done(git::GitOut::failed(&error), "")};
                     if current != review {return done(git::GitOut::failed(tr!("core-git-the-branch-commit-push-destination-or")), "");}
-                    let guard=format!("--force-with-lease={}:{}",review.remote_ref,review.remote_oid);
-                    let refspec=format!("{}:{}",review.head,review.remote_ref);
-                    // Push the reviewed object and URL even if an external process changes HEAD/config
-                    // after validation. An explicit remote lease also protects the final network race.
-                    let started = std::time::Instant::now();
-                    let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                    self.record_timed(Some(dir), msg!("core-git-operation-push"), &format!("git push --force-with-lease {} {}",review.remote,review.remote_ref), &out, started);
-                    return done(out,tr!("core-git-pushed-the-reviewed-commit"));
+                    return done(self.push_reviewed(repo, dir, &review), tr!("core-git-pushed-the-reviewed-commit"));
                 }
                 let branch = git::run(dir, &["symbolic-ref", "-q", "HEAD"]).stdout.trim().strip_prefix("refs/heads/").unwrap_or_default().to_string();
                 if branch.is_empty() {
@@ -2038,26 +2038,26 @@ impl Engine {
                 let upstream = git::run(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
                 let o = if upstream.ok {
                     if let Some((remote, refspec)) = simple_upstream(dir, &branch, &merge) {
-                        self.job(repo, "push", dir, &["push", "--progress", "--", &remote, &refspec])
+                        self.job(repo, "push", dir, &["push", "--no-follow-tags", "--progress", "--", &remote, &refspec])
                     } else {
                         self.job(repo, "push", dir, &["push", "--progress"])
                     }
                 } else {
-                    let Some(remote) = first_push_remote(dir, &branch) else {
-                        return ActionResult { ok: false, message: tr!("core-git-choose-a-server-remote-for-this").into() };
+                    let remote = match push_remote(dir, &branch) {
+                        Ok(remote) => remote,
+                        Err(message) => return ActionResult { ok: false, message },
                     };
-                    self.job(repo, "push", dir, &["push", "-u", "--progress", "--", &remote, &format!("refs/heads/{branch}:refs/heads/{branch}")])
+                    if !merge.is_empty() {
+                        return ActionResult { ok: false, message: tr!("core-git-pull-upstream-gone", upstream = merge) };
+                    }
+                    self.job(repo, "push", dir, &["push", "--no-follow-tags", "-u", "--progress", "--", &remote, &format!("refs/heads/{branch}:refs/heads/{branch}")])
                 };
                 done(o, &tr!("core-git-pushed-2", branch = branch))
             }
             Action::ForcePushBranch { review } => {
                 let current=match push_review_for(dir, Some(&review.branch)) {Ok(current)=>current,Err(error)=>return done(git::GitOut::failed(&error), "")};
                 if current != review {return done(git::GitOut::failed(tr!("core-git-the-branch-commit-push-destination-or")), "");}
-                let guard=format!("--force-with-lease={}:{}",review.remote_ref,review.remote_oid);
-                let refspec=format!("{}:{}",review.head,review.remote_ref);
-                let started = std::time::Instant::now();
-                let out=self.jobs.run(&format!("{repo}|push"),dir,&["push","--progress",&guard,"--",&review.url,&refspec]);
-                self.record_timed(Some(dir), msg!("core-git-operation-push"), &format!("git push --force-with-lease {} {}:{}",review.remote,review.branch,review.remote_ref), &out, started);
+                let out = self.push_reviewed(repo, dir, &review);
                 let name=review.branch.strip_prefix("refs/heads/").unwrap_or(&review.branch);
                 done(out,&tr!("core-git-force-pushed", name = name))
             }
@@ -2071,21 +2071,19 @@ impl Engine {
                     Ok(value) => value,
                     Err(message) => return ActionResult { ok: false, message },
                 };
-                let remote = if merge.is_empty() {
-                    first_push_remote(dir, &branch)
-                } else {
-                    let configured = config_value(dir, &format!("branch.{branch}.remote"));
-                    git::run(dir,&["remote"]).stdout.lines().any(|r| r == configured).then_some(configured)
+                let remote = match push_remote(dir, &branch) {
+                    Ok(remote) => remote,
+                    Err(message) => return ActionResult { ok: false, message },
                 };
-                let Some(remote) = remote else {
-                    return ActionResult { ok: false, message: tr!("core-git-choose-a-server-remote-for-this").into() };
+                let destination = match push::branch_destination(dir, &branch, &remote, &merge, &source) {
+                    Ok(destination) => destination,
+                    Err(message) => return ActionResult { ok: false, message },
                 };
-                let destination = if merge.is_empty() { source.clone() } else { merge };
-                if !destination.starts_with("refs/heads/") {
-                    return ActionResult { ok: false, message: tr!("core-git-the-branch-upstream-must-point-to").into() };
-                }
                 let refspec = format!("{source}:{destination}");
-                done(self.job(repo, "push", dir, &["push", "--set-upstream", "--progress", "--", &remote, &refspec]), &tr!("core-git-pushed-2", branch = branch))
+                let mut args = vec!["push", "--no-follow-tags", "--progress"];
+                if merge.is_empty() { args.push("--set-upstream"); }
+                args.extend(["--", &remote, &refspec]);
+                done(self.job(repo, "push", dir, &args), &tr!("core-git-pushed-2", branch = branch))
             }
             Action::PullBranch { branch } => {
                 if let Err(error) = validate_ref_name(dir, "branch", &branch) {
@@ -2405,8 +2403,16 @@ impl Engine {
                 done(out, &message)
             }
             Action::RemoteEdit { name, new_name, url, push_url } => {
+                let previous = match crate::manage::remote_edit_urls(dir, &name) {
+                    Ok(urls) => urls,
+                    Err(message) => return ActionResult { ok: false, message },
+                };
+                let rename = !new_name.trim().is_empty() && new_name.trim() != name;
+                if previous.multiple && (rename || previous.fetch != url.trim() || previous.push != push_url.trim()) {
+                    return ActionResult { ok: false, message: tr!("core-git-remote-edit-multiple-urls", remote = name) };
+                }
                 let mut name = name;
-                if !new_name.trim().is_empty() && new_name.trim() != name {
+                if rename {
                     let o = self.git(dir, &["remote", "rename", &name, new_name.trim()]);
                     if !o.ok {
                         return done(o, "");
@@ -2415,17 +2421,17 @@ impl Engine {
                 }
                 let url = url.trim();
                 let push_url = push_url.trim();
-                if crate::manage::configured_remote_url(dir, &name, false) != url {
+                if previous.fetch != url {
                     let o = self.git(dir, &["remote", "set-url", "--", &name, url]);
                     if !o.ok {
                         return done(o, "");
                     }
                 }
-                if crate::manage::configured_remote_url(dir, &name, true) == push_url {
+                if previous.push == push_url {
                     return ActionResult { ok: true, message: tr!("core-git-remote-updated").into() };
                 }
                 if push_url.is_empty() {
-                    let clear = self.git(dir, &["config", "--local", "--unset-all", &format!("remote.{name}.pushurl")]);
+                    let clear = self.git(dir, &["config", "--local", "--unset", &format!("remote.{name}.pushurl")]);
                     // git config exits 5 when the optional key does not exist.
                     if !clear.ok && git::run(dir, &["config", "--get-all", &format!("remote.{name}.pushurl")]).ok {
                         return done(clear, "");
@@ -2441,9 +2447,11 @@ impl Engine {
                     let start = start.unwrap_or_else(|| "HEAD".into());
                     self.git(dir, &["worktree", "add", "-b", branch.trim(), path.trim(), &start])
                 } else {
-                    let branch = branch.trim();
-                    let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-                    self.git(dir, &["worktree", "add", "--", path.trim(), branch])
+                    let branch = match crate::worktrees::existing_branch(dir, branch.trim()) {
+                        Ok(branch) => branch,
+                        Err(message) => return ActionResult { ok: false, message },
+                    };
+                    self.git(dir, &["worktree", "add", "--no-guess-remote", "--", path.trim(), branch])
                 };
                 done(o, &tr!("core-git-worktree-created-at", path = path.trim()))
             }
@@ -5185,7 +5193,7 @@ mod tests {
             name: "origin".into(), new_name: "origin".into(), url: "team:project".into(), push_url: push.into(),
         });
         assert!(edit("").ok);
-        assert_eq!(crate::manage::configured_remote_url(dir, "origin", false), "team:project");
+        assert_eq!(crate::manage::remote_edit_urls(dir, "origin").unwrap().fetch, "team:project");
         assert_eq!(crate::manage::remote_destinations(dir, "origin").push.unwrap(), ["ssh://push.example/project"]);
         assert!(edit("ssh://mirror-one.example/project").ok);
         run(&["config", "--add", "remote.origin.pushurl", "ssh://mirror-two.example/project"]);

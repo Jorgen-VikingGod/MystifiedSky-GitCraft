@@ -35,6 +35,16 @@ pub enum CreationCheck {
     Existing { path: String, message: String, openable: bool },
 }
 
+/// An existing-branch worktree must attach to a local head. Passing an unchecked
+/// name to Git can instead resolve a tag or a revision and silently detach HEAD.
+pub(crate) fn existing_branch<'a>(repo: &Path, branch: &'a str) -> Result<&'a str, String> {
+    let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    if name.starts_with('-') || !git::run(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]).ok {
+        return Err(tr!("core-git-local-branch-no-longer-exists", branch = name));
+    }
+    Ok(name)
+}
+
 /// Check the destination and branch before asking Git to create the worktree.
 pub fn review_creation(repo: &Path, path: &str, branch: &str, new_branch: bool) -> Result<CreationCheck, String> {
     if path.is_empty() || branch.is_empty() || branch.starts_with('-') {
@@ -71,6 +81,8 @@ pub fn review_creation(repo: &Path, path: &str, branch: &str, new_branch: bool) 
         if git::run(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).ok {
             return Err(tr!("core-system-the-branch-already-exists-choose-the", branch = branch));
         }
+    } else {
+        existing_branch(repo, branch)?;
     }
     Ok(CreationCheck::Ready(target.to_string_lossy().into_owned()))
 }
@@ -226,7 +238,7 @@ mod tests {
         let duplicate = review_creation(&main, &other, "topic", false).unwrap();
         assert!(matches!(duplicate, CreationCheck::Existing { path, openable: true, .. } if same_path(Path::new(&path), &linked)));
         assert!(review_creation(&main, &other, "topic", true).is_err());
-        assert!(matches!(review_creation(&main, &other, "missing", false), Ok(CreationCheck::Ready(_))));
+        assert!(review_creation(&main, &other, "missing", false).is_err());
         assert!(!git::run(&main, &["worktree", "add", "--", &other, "missing"]).ok);
         assert!(matches!(review_removal(&main, linked_name).unwrap().1, RemovalState::Connected(status) if status == git::WorkStatus::default()));
         fs::write(linked.join("draft.txt"), "keep").unwrap();

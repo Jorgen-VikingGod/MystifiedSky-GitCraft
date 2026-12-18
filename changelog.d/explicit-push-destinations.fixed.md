@@ -1,0 +1,1 @@
+Push offers Add Remote in repositories without remotes and stops before replacing a missing upstream. Pushing an inactive branch respects its configured push remote and keeps its pull settings. Single-tag and reviewed force pushes leave unrelated tags alone. Force pushes refresh the matching tracking branch when fetch and push use the same destination.

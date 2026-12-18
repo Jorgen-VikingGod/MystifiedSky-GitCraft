@@ -532,3 +532,4 @@ core-git-compose-pending = Finish or abort the current Git operation before comp
 core-git-compose-preserve-index = The plan would lose staged changes. Commit or stash partially staged and excluded files before composing commits.
 core-git-review-changed = The branch, commit or files changed. Review the operation again before continuing.
 core-git-reviewed-files-deleted = Deleted the selected files.
+core-git-remote-edit-multiple-urls = { $remote } has multiple fetch or push URLs. Use Git to edit these addresses so you can review every destination.

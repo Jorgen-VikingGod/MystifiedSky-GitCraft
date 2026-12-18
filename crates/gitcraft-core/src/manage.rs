@@ -521,9 +521,24 @@ pub fn remote_destinations(dir: &Path, name: &str) -> RemoteDestinations {
     RemoteDestinations { fetch, push }
 }
 
-pub fn configured_remote_url(dir: &Path, name: &str, push: bool) -> String {
-    let key = if push { "pushurl" } else { "url" };
-    git::run(dir, &["config", "--get-all", &format!("remote.{name}.{key}")]).stdout.lines().next().unwrap_or_default().to_owned()
+/// The edit form has one field per URL. Keep raw values (before URL rewrites)
+/// and distinguish a multi-value configuration from an empty push override.
+pub struct RemoteEditUrls {
+    pub fetch: String,
+    pub push: String,
+    pub multiple: bool,
+}
+
+pub fn remote_edit_urls(dir: &Path, name: &str) -> Result<RemoteEditUrls, String> {
+    let read = |key: &str| {
+        let out = git::run(dir, &["config", "--null", "--get-all", &format!("remote.{name}.{key}")]);
+        if !out.ok && !out.stderr.trim().is_empty() { return Err(out.message()); }
+        let mut values = out.stdout.split_terminator('\0');
+        Ok((values.next().unwrap_or_default().to_owned(), values.next().is_some()))
+    };
+    let (fetch, multiple_fetch) = read("url")?;
+    let (push, multiple_push) = read("pushurl")?;
+    Ok(RemoteEditUrls { fetch, push, multiple: multiple_fetch || multiple_push })
 }
 
 #[derive(Serialize, Clone, Debug)]

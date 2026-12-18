@@ -767,15 +767,24 @@ impl App {
 
     pub(crate) fn edit_remote(&mut self, tab: u64, name: &str) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
-        let fetch = gitcraft_core::manage::configured_remote_url(Path::new(&path), name, false);
-        let push = gitcraft_core::manage::configured_remote_url(Path::new(&path), name, true);
+        let urls = match gitcraft_core::manage::remote_edit_urls(Path::new(&path), name) {
+            Ok(urls) if !urls.multiple => urls,
+            Ok(_) => {
+                self.dialog = Some(Dialog::new(tr!("commands-edit-remote"), Body::Text(tr!("core-git-remote-edit-multiple-urls", remote = name))));
+                return;
+            }
+            Err(message) => {
+                self.dialog = Some(Dialog::new(tr!("commands-edit-remote"), Body::Text(message)));
+                return;
+            }
+        };
         let fields = vec![Field::new("name", tr!("commands-name"), FieldKind::Text), Field::new("url", tr!("commands-fetch-url"), FieldKind::Text),
             Field::new("push", tr!("commands-push-url"), FieldKind::Text).placeholder(tr!("commands-use-gits-configured-default"))];
         let old = name.to_owned();
         let d = Dialog::form(tr!("commands-edit-remote"), fields, tr!("commands-save"), move |app, v| app.act(tab, Action::RemoteEdit { name: old, new_name: s(v, "name"), url: s(v, "url"), push_url: s(v, "push") }))
             .text_value("name", name)
-            .text_value("url", &fetch)
-            .text_value("push", &push)
+            .text_value("url", &urls.fetch)
+            .text_value("push", &urls.push)
             .checked(|values| (values.text("url").trim().is_empty()).then(|| tr!("commands-enter-a-fetch-url").into()));
         self.dialog = Some(d);
     }

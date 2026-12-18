@@ -26,8 +26,7 @@ gitcraft-core/src/actions.rs: Auto stash before redo discard
 gitcraft-core/src/actions.rs: update {}{oid} {oid}\n
 gitcraft-core/src/actions.rs: delete {reference}\n
 gitcraft-core/src/actions.rs: git {}
-gitcraft-core/src/actions.rs: git push --force-with-lease {} {}
-gitcraft-core/src/actions.rs: git push --force-with-lease {} {}:{}
+gitcraft-core/src/actions/push.rs: git push --force-with-lease {} {}:{}
 gitcraft-core/src/actions.rs: git apply --reverse (revert hunk of {file} from {}
 gitcraft-core/src/actions.rs: git rebase -i {base} ({} steps)
 gitcraft-core/src/actions.rs: git apply ({verb} {what} of {file})

@@ -4,6 +4,7 @@ use crate::{actions::{Action, Engine}, git};
 use std::path::Path;
 
 mod branch_deletion;
+mod push_destinations;
 
 #[test]
 fn auto_fetch_shows_remote_main_while_another_branch_is_checked_out() {
@@ -2218,6 +2219,7 @@ fn rejected_push_is_forced_with_a_review_read_after_the_rejection() {
     let forced = engine.perform(&repo, Action::Push { force: true, lease: Some(true), review: Some(review) });
     assert!(forced.ok, "{}", forced.message);
     assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/main"]).stdout.trim(), rewritten);
+    assert_eq!(git::run(d, &["rev-parse", "refs/remotes/origin/main"]).stdout.trim(), rewritten);
 }
 
 #[test]
@@ -2263,6 +2265,7 @@ fn rejected_branch_menu_push_is_forced_without_checking_the_branch_out() {
     let forced = engine.perform(&repo, Action::ForcePushBranch { review });
     assert!(forced.ok, "{}", forced.message);
     assert_eq!(git::run(d, &["--git-dir", &bare, "rev-parse", "refs/heads/topic"]).stdout.trim(), rewritten);
+    assert_eq!(git::run(d, &["rev-parse", "refs/remotes/origin/topic"]).stdout.trim(), rewritten);
     assert_eq!(git::run(d, &["symbolic-ref", "HEAD"]).stdout.trim(), "refs/heads/main");
     assert_eq!(head(d), main);
 }
