@@ -1,0 +1,1 @@
+Updating, changing the URL of or removing a submodule now affects only the selected path, even when it contains brackets. The sidebar counts submodule paths without including URLs from similarly named settings.

@@ -643,7 +643,7 @@ fn submodule_config_token(dir: &Path) -> Result<String, String> {
     Ok(crate::files::content_token(Some(&bytes)))
 }
 
-fn submodule_entry(dir: &Path, path: &str) -> Result<(String, String), String> {
+pub(crate) fn submodule_entry(dir: &Path, path: &str) -> Result<(String, String), String> {
     let mut matches = submodule_entries(dir).into_iter().filter(|(_, (file, _))| file == path);
     let (name, (_, url)) = matches.next().ok_or(tr!("core-system-the-path-is-no-longer-listed"))?;
     if matches.next().is_some() {
@@ -702,7 +702,7 @@ pub fn validate_submodule_url(url: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn verify_submodule_url_review(dir: &Path, path: &str, token: &str, new_url: &str) -> Result<(), String> {
+pub(crate) fn verify_submodule_url_review(dir: &Path, path: &str, token: &str, new_url: &str) -> Result<String, String> {
     validate_submodule_url(new_url)?;
     let root = dir.canonicalize().map_err(|error| tr!("core-system-could-not-resolve-repository-folder", error = error))?;
     let folder = crate::files::repo_file(&root, path)?;
@@ -712,8 +712,7 @@ pub(crate) fn verify_submodule_url_review(dir: &Path, path: &str, token: &str, n
     if submodule_config_token(dir)? != token {
         return Err(tr!("core-system-gitmodules-changed-since-this-review-open").into());
     }
-    submodule_entry(dir, path)?;
-    Ok(())
+    submodule_entry(dir, path).map(|(name, _)| name)
 }
 
 /// Git LFS: whether it's installed, the tracked patterns and the current locks.

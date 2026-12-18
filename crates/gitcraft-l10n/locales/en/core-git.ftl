@@ -541,3 +541,4 @@ core-git-remote-edit-multiple-urls = { $remote } has multiple fetch or push URLs
 core-git-autostash-conflicts = Git finished updating the branch, but restoring local changes left conflicts. Resolve them before continuing and check the stash list for your backup.
 core-git-squash-already-merged = This branch has already been merged. The staged files were left unchanged.
 core-git-ignored-restore-check = Could not verify that restoring these files will preserve ignored files.
+core-git-submodule-config-dirty = Stage or stash changes to .gitmodules before removing a submodule.

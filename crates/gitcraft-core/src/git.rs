@@ -1043,7 +1043,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
         let head_sha = files.head.is_none().then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["rev-parse", "HEAD"]))));
         let st = files.stash_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["stash", "list", "--format=%H%x1f%gs%x1f%P%x1f%aN%x1f%aE%x1f%at"]))));
         let wt = s.spawn(crate::read_jobs::inherit(|| run(dir, &["worktree", "list", "--porcelain", "-z"])));
-        let sm = files.submodules_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["config", "--file", ".gitmodules", "--get-regexp", "path"]))));
+        let sm = files.submodules_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["config", "--file", ".gitmodules", "--null", "--get-regexp", r"^submodule\..+\.path$"]))));
         let remotes = s.spawn(crate::read_jobs::inherit(|| run(dir, &["remote", "-v"])));
         let gitdir = files.git_dir.is_none().then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["rev-parse", "--git-dir"]))));
         let failed = || GitOut::failed(tr!("core-system-a-git-read-stopped-unexpectedly"));
@@ -1192,8 +1192,8 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
 
     d.worktrees = parse_worktrees(&wt.stdout);
 
-    for line in sm.stdout.lines() {
-        if let Some((_, p)) = line.split_once(' ') {
+    for line in sm.stdout.split_terminator('\0') {
+        if let Some((_, p)) = line.split_once('\n').filter(|(_, path)| !path.is_empty()) {
             d.submodules.push(p.to_string());
         }
     }
@@ -2263,7 +2263,7 @@ mod repo_files_tests {
         assert_eq!(data.head_branch, head.ok.then(|| head.stdout.trim().to_owned()), "{label}: branch");
         assert_eq!(data.head_sha, run(dir, &["rev-parse", "HEAD"]).stdout.trim(), "{label}: head commit");
         assert_eq!(data.stashes.len(), run(dir, &["stash", "list"]).stdout.lines().count(), "{label}: stashes");
-        let modules: Vec<String> = run(dir, &["config", "--file", ".gitmodules", "--get-regexp", "path"]).stdout.lines().filter_map(|line| line.split_once(' ').map(|(_, path)| path.to_owned())).collect();
+        let modules: Vec<String> = run(dir, &["config", "--file", ".gitmodules", "--null", "--get-regexp", r"^submodule\..+\.path$"]).stdout.split_terminator('\0').filter_map(|line| line.split_once('\n').map(|(_, path)| path.to_owned())).collect();
         assert_eq!(data.submodules, modules, "{label}: submodules");
         let folder = run(dir, &["rev-parse", "--absolute-git-dir"]).stdout.trim().replace('\\', "/");
         let known = RepoFiles::git_dir(dir).map(|name| dir.join(name).canonicalize().unwrap().to_string_lossy().replace('\\', "/"));
@@ -2496,7 +2496,7 @@ mod detached_read_tests {
     fn only_read_only_git_commands_start_without_a_console() {
         let git = std::ffi::OsString::from(crate::prefs::git_program());
         for args in [&["--no-optional-locks", "status", "--porcelain=v1", "-z"][..], &["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "diff", "--name-status"],
-            &["--literal-pathspecs", "log", "-n1"], &["config", "--file", ".gitmodules", "--get-regexp", "path"], &["config", "--get", "core.autocrlf"],
+            &["--literal-pathspecs", "log", "-n1"], &["config", "--file", ".gitmodules", "--null", "--get-regexp", r"^submodule\..+\.path$"], &["config", "--get", "core.autocrlf"],
             &["stash", "list"], &["worktree", "list", "--porcelain", "-z"], &["remote"], &["remote", "-v"], &["remote", "get-url", "--", "origin"], &["cat-file", "--batch-check"],
             &["rev-parse", "--show-toplevel"], &["for-each-ref", "refs/heads"], &["show", "HEAD:file"], &["blame", "--porcelain", "file"]] {
             assert!(starts_detached(&git, args), "{args:?}");

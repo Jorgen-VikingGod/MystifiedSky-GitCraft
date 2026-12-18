@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 mod pull_guard;
 mod push;
+mod submodule_paths;
 pub(crate) mod branch_deletion;
 pub use branch_deletion::RemoteBranch;
 
@@ -932,6 +933,10 @@ impl Engine {
             literal = std::iter::once("--literal-pathspecs").chain(args.iter().copied()).collect::<Vec<_>>();
             literal.as_slice()
         } else { args };
+        self.logged_git(dir, args)
+    }
+
+    fn logged_git(&self, dir: &Path, args: &[&str]) -> git::GitOut {
         let started = std::time::Instant::now();
         let o = git::run(dir, args);
         self.record_timed(Some(dir), activity_operation(args), &format!("git {}", args.join(" ")), &o, started);
@@ -2534,18 +2539,22 @@ impl Engine {
                 done(self.git(dir, &a), tr!("core-git-submodule-added"))
             }
             Action::SubmoduleUpdate { paths } => {
-                let mut a = vec!["submodule", "update", "--init", "--recursive", "--"];
-                a.extend(paths.iter().map(|s| s.as_str()));
-                done(self.git(dir, &a), tr!("core-git-submodules-updated"))
+                let out = self.submodule_paths(dir, &["update", "--init", "--recursive"], paths.iter().map(String::as_str));
+                done(out, tr!("core-git-submodules-updated"))
             }
             Action::AutoUpdateSubmodules =>
                 done(self.guarded_submodule_update(repo, "submodule", None, true, None), tr!("core-git-submodules-updated")),
             Action::SubmoduleSetUrl { path, config_token, url } => {
                 let url = url.trim();
-                if let Err(error) = crate::manage::verify_submodule_url_review(dir, &path, &config_token, url) {
-                    return done(git::GitOut::failed(&error), "");
-                }
-                done(self.git(dir, &["submodule", "set-url", "--", &path, url]), tr!("core-git-updated-the-submodule-url"))
+                let name = match crate::manage::verify_submodule_url_review(dir, &path, &config_token, url) {
+                    Ok(name) => name,
+                    Err(error) => return done(git::GitOut::failed(&error), ""),
+                };
+                // set-url resolves its argument as both a path and a pathspec. Update the exact
+                // reviewed config key, then let Git resolve relative URLs during synchronization.
+                let write = self.git(dir, &["config", "--file", ".gitmodules", &format!("submodule.{name}.url"), url]);
+                if !write.ok { return done(write, ""); }
+                done(self.submodule_paths(dir, &["sync"], [path.as_str()]), tr!("core-git-updated-the-submodule-url"))
             }
             Action::SubmoduleRemove { path } => {
                 let module = dir.join(&path);
@@ -2557,11 +2566,7 @@ impl Engine {
                 } else if module.exists() && std::fs::read_dir(&module).map(|mut items| items.next().is_some()).unwrap_or(true) {
                     return done(git::GitOut::failed(tr!("core-git-the-submodule-folder-contains-local-files")), "");
                 }
-                let o = self.git(dir, &["submodule", "deinit", "--", &path]);
-                if !o.ok {
-                    return done(o, "");
-                }
-                done(self.git(dir, &["rm", "--", &path]), &tr!("core-git-removed-submodule", path = path))
+                done(self.remove_submodule_path(dir, &path), &tr!("core-git-removed-submodule", path = path))
             }
             Action::DeleteBranches { branches, remotes } => self.delete_branches(repo, dir, branches, remotes)
                 .unwrap_or_else(|message| ActionResult { ok: false, message }),
