@@ -267,6 +267,11 @@ workspaces-repository-count-missing =
     }
 workspaces-delete-workspace = Supprimer l’espace de travail
 workspaces-export-workspace = Exporter l’espace de travail
+workspaces-edit-workspace = Modifier l’espace de travail
+workspaces-edit-the-workspace-name-and = Changer le nom et la couleur de l’espace de travail
+workspaces-save-changes = Enregistrer les modifications
+workspaces-concurrent-edit = Le profil ou la liste des espaces de travail a changé dans une autre fenêtre. Vérifiez l’espace de travail actuel et réessayez.
+workspaces-updated-the-workspace = Espace de travail { $name } mis à jour
 workspaces-this-workspace = cet espace de travail
 workspaces-delete-the-workspace = Supprimer l’espace de travail { $name } ?
 workspaces-its-repositories-stay-on-disk-only = Ses dépôts restent sur le disque. Seul l’espace de travail est supprimé.

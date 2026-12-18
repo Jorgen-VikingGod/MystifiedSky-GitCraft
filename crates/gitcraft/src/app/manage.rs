@@ -55,7 +55,9 @@ pub(super) struct CheckedRepository {
 #[derive(Default)]
 pub(super) struct RepositoryReads {
     pub(super) generation: u64,
-    running: bool,
+    /// Allow one refresh to bypass a slow read. Further requests coalesce
+    /// into the latest generation until a worker finishes and repaints.
+    running: HashSet<u64>,
     requested: HashSet<String>,
     pub(super) rows: HashMap<String, CheckedRepository>,
 }
@@ -804,23 +806,27 @@ impl App {
     pub(super) fn check_repository_rows<'a>(reads: &Arc<Mutex<RepositoryReads>>, ctx: &egui::Context, paths: impl Iterator<Item = &'a String>) {
         let (generation, pending) = {
             let mut reads = reads.lock().unwrap_or_else(|error| error.into_inner());
-            if reads.running { return }
+            let generation = reads.generation;
+            if reads.running.len() >= 2 || reads.running.contains(&generation) { return }
             let pending: Vec<_> = paths.filter(|path| reads.requested.insert((*path).clone())).cloned().collect();
             if pending.is_empty() { return }
-            reads.running = true;
-            (reads.generation, pending)
+            reads.running.insert(generation);
+            (generation, pending)
         };
         let reads = reads.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             for path in pending {
+                if reads.lock().unwrap_or_else(|e| e.into_inner()).generation != generation { break }
                 let summary = gitcraft_core::extras::repo_summary(Path::new(&path));
                 let mut reads = reads.lock().unwrap_or_else(|error| error.into_inner());
                 if reads.generation != generation { break }
                 reads.rows.insert(path, CheckedRepository { summary, time: chrono::Local::now().format("%H:%M:%S").to_string(), generation });
                 ctx.request_repaint();
             }
-            reads.lock().unwrap_or_else(|error| error.into_inner()).running = false;
+            let mut reads = reads.lock().unwrap_or_else(|error| error.into_inner());
+            reads.running.remove(&generation);
+            drop(reads);
             ctx.request_repaint();
         });
     }
@@ -1045,5 +1051,45 @@ impl App {
         ];
         let rows = stages.iter().map(|(n, t, items)| (format!("{n} · {t}"), items.to_string())).collect();
         self.dialog = Some(Dialog::new(tr!("workspaces-gitcraft-feature-plan"), Body::List(rows)).width(560.0).cancel_label(tr!("workspaces-close")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_refreshes_wait_for_a_free_worker_without_consuming_the_request() {
+        let reads = Arc::new(Mutex::new(RepositoryReads {
+            generation: 2, running: HashSet::from([0, 1]), ..Default::default()
+        }));
+        let ctx = egui::Context::default();
+        for _ in 0..10 {
+            reads.lock().unwrap().refresh();
+            App::check_repository_rows(&reads, &ctx, [String::from("pending")].iter());
+        }
+        let state = reads.lock().unwrap();
+        assert_eq!(state.running.len(), 2);
+        assert!(state.requested.is_empty());
+    }
+
+    #[test]
+    fn a_refresh_can_start_while_an_older_read_is_still_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().into_owned();
+        let reads = Arc::new(Mutex::new(RepositoryReads { generation: 1, running: HashSet::from([0]), ..Default::default() }));
+        let ctx = egui::Context::default();
+        App::check_repository_rows(&reads, &ctx, [path.clone()].iter());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if reads.lock().unwrap().rows.contains_key(&path) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the newer generation should read the repository");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let state = reads.lock().unwrap();
+        assert_eq!(state.generation, 1);
+        assert_eq!(state.rows[&path].generation, 1);
     }
 }

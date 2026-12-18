@@ -20,6 +20,13 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Match the profile picker even for documents predating explicit profiles.
+pub fn workspace_profile(doc: &serde_json::Map<String, Value>) -> &str {
+    let profiles = doc.get("profiles").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    profiles.iter().find(|p| p.get("id") == doc.get("activeProfile"))
+        .or_else(|| profiles.first()).and_then(|p| p["id"].as_str()).unwrap_or("default")
+}
+
 /// Serialize the final comparison and credential operation with other windows'
 /// settings writes. Never invoke the callback if a newer AI snapshot won.
 pub fn with_current_ai(path: &Path, expected: &Value, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -346,6 +353,8 @@ pub struct Changes {
     pub review_marks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<u64>>>,
     pub settings: std::collections::BTreeMap<String, Option<Value>>,
     pub entries: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<Value>>>,
+    /// Compare workspace changes to their originating profile and list under the save lock.
+    pub workspace_base: Option<(String, Value)>,
     pub sections: std::collections::BTreeMap<String, Option<Value>>,
 }
 
@@ -394,12 +403,18 @@ impl Changes {
         if self.settings.is_empty() && self.entries.is_empty() {
             return;
         }
+        let profile_changed = self.workspace_base.as_ref().is_some_and(|(profile, _)| workspace_profile(root) != profile);
         let settings = root.entry("settings").or_insert_with(|| Value::Object(serde_json::Map::new()));
         if !settings.is_object() {
             *settings = Value::Object(serde_json::Map::new());
         }
         let settings = settings.as_object_mut().expect("just made an object");
         for (key, value) in &self.settings {
+            if key == "workspaces" && (profile_changed || self.workspace_base.as_ref()
+                .is_some_and(|(_, base)| settings.get(key).unwrap_or(&Value::Null) != base))
+            {
+                continue;
+            }
             if switched && key != "recents" { continue; }
             if key == "ai" && self.ai_base.as_ref().is_some_and(|base| settings.get(key).unwrap_or(&Value::Null) != base) {
                 continue;

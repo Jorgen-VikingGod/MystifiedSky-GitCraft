@@ -262,6 +262,11 @@ workspaces-repository-count-missing =
 
 workspaces-delete-workspace = Διαγραφή χώρου εργασίας
 workspaces-export-workspace = Εξαγωγή χώρου εργασίας
+workspaces-edit-workspace = Επεξεργασία χώρου εργασίας
+workspaces-edit-the-workspace-name-and = Αλλαγή ονόματος και χρώματος του χώρου εργασίας
+workspaces-save-changes = Αποθήκευση αλλαγών
+workspaces-concurrent-edit = Το προφίλ ή η λίστα χώρων εργασίας άλλαξε σε άλλο παράθυρο. Ελέγξτε τον τρέχοντα χώρο εργασίας και δοκιμάστε ξανά.
+workspaces-updated-the-workspace = Ενημερώθηκε ο χώρος εργασίας { $name }
 workspaces-this-workspace = Αυτός ο χώρος εργασίας
 workspaces-delete-the-workspace = Διαγραφή του χώρου εργασίας { $name };
 workspaces-its-repositories-stay-on-disk-only = Τα αποθετήριά του παραμένουν στο δίσκο. Μόνο ο χώρος εργασίας αφαιρείται.

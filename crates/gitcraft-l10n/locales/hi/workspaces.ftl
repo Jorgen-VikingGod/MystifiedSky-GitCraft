@@ -262,6 +262,11 @@ workspaces-repository-count-missing =
 
 workspaces-delete-workspace = कार्यस्थान मिटाएँ
 workspaces-export-workspace = कार्यक्षेत्र निर्यात करें
+workspaces-edit-workspace = कार्यक्षेत्र संपादित करें
+workspaces-edit-the-workspace-name-and = कार्यक्षेत्र का नाम और रंग बदलें
+workspaces-save-changes = परिवर्तन सहेजें
+workspaces-concurrent-edit = किसी अन्य विंडो में प्रोफ़ाइल या कार्यस्थानों की सूची बदल गई है। मौजूदा कार्यस्थान जाँचें और फिर से कोशिश करें।
+workspaces-updated-the-workspace = { $name } कार्यक्षेत्र अपडेट किया
 workspaces-this-workspace = इस कार्यस्थान को
 workspaces-delete-the-workspace = { $name } कार्यक्षेत्र मिटाएँ?
 workspaces-its-repositories-stay-on-disk-only = इसके भंडार डिस्क पर रहते हैं. सिर्फ कार्यक्षेत्र हटाया जाता है.

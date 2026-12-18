@@ -1,0 +1,1 @@
+Refresh workspace repository statuses when the Workspaces tab is opened or reopened, and add a refresh button beside the workspace search field. Repeated refreshes share a limit of two background reads per dashboard. After a deletion, GitCraft selects only a workspace that still exists.

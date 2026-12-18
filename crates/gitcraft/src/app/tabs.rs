@@ -401,14 +401,13 @@ impl App {
             self.close_tab(id);
             return rect;
         }
-        if response.clicked() {
-            self.active = id;
-            self.remember_tabs();
+        if response.clicked() && self.active != id {
+            self.activate(id);
         }
         if response.drag_started() && !self.resize_hovered(ui, rect) {
             let grab = ui.ctx().pointer_interact_pos().map_or(0.0, |p| p.x - rect.left());
             self.tab_drag = Some(Drag { id, grab });
-            self.active = id;
+            if self.active != id { self.activate(id); }
         }
         if let Some(path) = tab.path() {
             self.resize_handle(ui, rect, path.to_owned(), &tab.title);

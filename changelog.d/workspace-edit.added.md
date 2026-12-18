@@ -1,0 +1,2 @@
+Edit an existing workspace's name and colour from the Workspaces tab, using the new Edit button on each workspace or in its dashboard. The colour picker stays open if saving fails. Failed saves keep the draft available for retry while the same workspace and profile are available.
+Workspace imports, deletions and repository links confirm the save before reporting success. Unrelated workspace changes can be merged when saving a colour or removing a repository.

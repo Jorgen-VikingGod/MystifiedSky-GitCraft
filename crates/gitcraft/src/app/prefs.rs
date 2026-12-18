@@ -179,6 +179,7 @@ impl App {
         if let Err(e) = self.settings.commit_profile_switch(profiles, target["id"].clone(), next, keep, install, rollback) {
             return self.toast(false, tr!("prefs-could-not-switch-profile", error = e));
         }
+        self.workspaces_page.editing = None;
         self.sync_backend();
         self.launchpad.reset_view();
         self.reset_launchpad();
@@ -685,7 +686,7 @@ mod tests {
         let render = |app: &mut App| ctx.run_ui(egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(930.0, 669.0))),
             ..Default::default()
-        }, |ui| app.workspace_detail(ui, "alpha"));
+        }, |ui| { app.workspace_detail(ui, "alpha"); });
         render(&mut app).textures_delta.clear();
         let mut output = render(&mut app);
         let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {

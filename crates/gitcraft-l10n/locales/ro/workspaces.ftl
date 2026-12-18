@@ -279,6 +279,11 @@ workspaces-repository-count-missing =
 
 workspaces-delete-workspace = Ștergerea spațiului de lucru
 workspaces-export-workspace = Exportarea spațiului de lucru
+workspaces-edit-workspace = Editează spațiul de lucru
+workspaces-edit-the-workspace-name-and = Schimbă numele și culoarea spațiului de lucru
+workspaces-save-changes = Salvează modificările
+workspaces-concurrent-edit = Profilul sau lista spațiilor de lucru s-a modificat în altă fereastră. Verifică spațiul de lucru curent și încearcă din nou.
+workspaces-updated-the-workspace = A actualizat spațiul de lucru { $name }
 workspaces-this-workspace = În acest spațiu de lucru
 workspaces-delete-the-workspace = Ștergeți spațiul de lucru { $name }?
 workspaces-its-repositories-stay-on-disk-only = Repozitoriile sale rămân pe disc, doar spațiul de lucru este eliminat.

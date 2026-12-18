@@ -750,8 +750,11 @@ impl App {
 
     /// Bring a tab to the front.
     pub(crate) fn activate(&mut self, id: u64) {
-        if self.tabs.iter().any(|t| t.id == id) {
+        if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
             self.active = id;
+            if tab.kind == TabKind::Workspaces {
+                self.refresh_workspace_views();
+            }
             self.remember_tabs();
         }
     }
@@ -899,7 +902,11 @@ impl App {
         }
         if self.active == id {
             let next = self.tabs.get(at).or_else(|| self.tabs.get(at.wrapping_sub(1))).or(self.tabs.last());
+            let next_workspaces = next.is_some_and(|tab| tab.kind == TabKind::Workspaces);
             self.active = next.map_or(0, |t| t.id);
+            if next_workspaces {
+                self.refresh_workspace_views();
+            }
         }
         if self.tabs.iter().all(|t| t.kind == TabKind::Launchpad) {
             self.new_tab();
@@ -937,6 +944,9 @@ impl App {
         }
         self.active = tab.id;
         self.tabs.push(tab);
+        if self.active_tab().is_some_and(|tab| tab.kind == TabKind::Workspaces) {
+            self.refresh_workspace_views();
+        }
         self.remember_tabs();
     }
 

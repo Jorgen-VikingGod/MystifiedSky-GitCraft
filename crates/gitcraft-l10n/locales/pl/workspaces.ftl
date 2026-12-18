@@ -296,6 +296,11 @@ workspaces-repository-count-missing =
 
 workspaces-delete-workspace = Usuń przestrzeń roboczą
 workspaces-export-workspace = Eksportuj przestrzeń roboczą
+workspaces-edit-workspace = Edytuj przestrzeń roboczą
+workspaces-edit-the-workspace-name-and = Zmień nazwę i kolor przestrzeni roboczej
+workspaces-save-changes = Zapisz zmiany
+workspaces-concurrent-edit = W innym oknie zmieniono profil lub listę obszarów roboczych. Sprawdź bieżący obszar roboczy i spróbuj ponownie.
+workspaces-updated-the-workspace = Zaktualizowano przestrzeń roboczą { $name }
 workspaces-this-workspace = Zaloguj się do tego workspace'a
 workspaces-delete-the-workspace = Usuń obszar roboczy { $name }?
 workspaces-its-repositories-stay-on-disk-only = Jego repozytoria pozostają na dysku. Tylko przestrzeń robocza jest usuwana.

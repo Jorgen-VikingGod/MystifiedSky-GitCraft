@@ -262,6 +262,11 @@ workspaces-repository-count-missing =
 
 workspaces-delete-workspace = Workspace löschen
 workspaces-export-workspace = Arbeitsbereich exportieren
+workspaces-edit-workspace = Arbeitsbereich bearbeiten
+workspaces-edit-the-workspace-name-and = Name und Farbe des Arbeitsbereichs ändern
+workspaces-save-changes = Änderungen speichern
+workspaces-concurrent-edit = Das Profil oder die Liste der Arbeitsbereiche wurde in einem anderen Fenster geändert. Prüfen Sie den aktuellen Arbeitsbereich und versuchen Sie es erneut.
+workspaces-updated-the-workspace = Der Arbeitsbereich „{ $name }“ wurde aktualisiert
 workspaces-this-workspace = Diesen Arbeitsbereich verwalten
 workspaces-delete-the-workspace = Löschen Sie den { $name }-Arbeitsbereich?
 workspaces-its-repositories-stay-on-disk-only = Die Repositories bleiben auf der Festplatte, nur der Arbeitsbereich wird entfernt.
