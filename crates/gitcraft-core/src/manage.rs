@@ -973,13 +973,20 @@ pub fn ignore(dir: &Path, pattern: &str) -> Result<bool, String> {
 #[derive(Serialize, Default, Clone)]
 pub struct SparseInfo {
     pub enabled: bool,
+    pub cone: bool,
     pub patterns: Vec<String>,
 }
 
+pub(crate) fn sparse_mode(dir: &Path) -> (bool, bool) {
+    let flag = |key: &str| git::run(dir, &["config", "--bool", "--get", key]).stdout.trim() == "true";
+    let enabled = flag("core.sparseCheckout");
+    (enabled, enabled && flag("core.sparseCheckoutCone"))
+}
+
 pub fn sparse_info(dir: &Path) -> SparseInfo {
-    let on = git::run(dir, &["config", "--bool", "core.sparseCheckout"]).stdout.trim() == "true";
-    let patterns = if on { git::run(dir, &["sparse-checkout", "list"]).stdout.lines().map(|s| s.to_string()).collect() } else { Vec::new() };
-    SparseInfo { enabled: on, patterns }
+    let (enabled, cone) = sparse_mode(dir);
+    let patterns = if enabled { git::run(dir, &["sparse-checkout", "list"]).stdout.lines().map(|s| s.to_string()).collect() } else { Vec::new() };
+    SparseInfo { enabled, cone, patterns }
 }
 
 /// .gitignore templates offered when creating a repository (GitCraft's own short versions).

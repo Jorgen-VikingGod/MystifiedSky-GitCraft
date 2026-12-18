@@ -311,10 +311,16 @@ pub fn init_repo(engine: &Engine, parent: &str, name: &str, options: Option<mana
     if nonempty {
         return Err(tr!("core-system-choose-an-empty-folder-for-a").into());
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let opts = options.unwrap_or_default();
-    let branch = if opts.branch.trim().is_empty() { "main".to_string() } else { opts.branch.trim().to_string() };
-    let o = engine.git(&dir, &["init", "-b", &branch]);
+    let branch = if opts.branch.trim().is_empty() { "main" } else { opts.branch.trim() };
+    // Git init can leave a partial .git directory behind when -b is invalid.
+    let existing = Path::new(parent).ancestors().find(|path| path.is_dir()).unwrap_or(Path::new("."));
+    let check = git::run(existing, &["check-ref-format", "--branch", branch]);
+    if !check.ok || check.stdout.trim() != branch {
+        return Err(tr!("core-git-enter-a-valid-name-git-reserves", kind = "branch"));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let o = engine.git(&dir, &["init", "-b", branch]);
     if !o.ok {
         return Err(o.message());
     }
@@ -416,6 +422,18 @@ fn clone_job_id() -> String {
     format!("clone-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// The clone form takes repository-relative paths. Non-cone patterns without a
+/// leading slash would include matching names at every depth.
+fn sparse_clone_pattern(path: &str) -> String {
+    let mut pattern = String::from("/");
+    let path = path.strip_prefix("./").unwrap_or(path).trim_start_matches('/');
+    for ch in path.chars() {
+        if matches!(ch, '*' | '?' | '[' | ']' | '\\') { pattern.push('\\'); }
+        pattern.push(ch);
+    }
+    pattern
+}
+
 /// Clone into a new folder in the selected parent.
 pub fn clone_repo(engine: &Engine, url: &str, parent: &str, options: Option<CloneOptions>) -> Result<String, String> {
     let url = url.trim().to_owned();
@@ -445,6 +463,11 @@ pub fn clone_repo(engine: &Engine, url: &str, parent: &str, options: Option<Clon
     let no_worktree = clone_options.iter().any(|flag| matches!(flag.as_str(), "--bare" | "--mirror" | "--no-checkout" | "-n"));
     let defer_checkout = !no_worktree && !manage::git_lfs_available(&parent);
     args.extend(clone_options.iter().cloned());
+    // A local copy ignores history limits. Use Git’s normal transport for a shallow clone.
+    let shallow = opts.depth.is_some_and(|depth| depth > 0) || opts.since.as_deref().is_some_and(|since| !since.trim().is_empty());
+    if shallow && parent.join(&url).is_dir() && !clone_options.iter().any(|flag| flag == "--no-local") {
+        args.push("--no-local".into());
+    }
     if defer_checkout {
         args.push("--no-checkout".into());
     }
@@ -492,7 +515,7 @@ pub fn clone_repo(engine: &Engine, url: &str, parent: &str, options: Option<Clon
         let paths: Vec<String> = opts.sparse_paths.unwrap_or_default().into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
         if !paths.is_empty() {
             set.push("--".into());
-            set.extend(paths);
+            set.extend(paths.iter().map(|path| sparse_clone_pattern(path)));
         } else {
             set.extend(["/*".into(), "!/*/".into()]);
         }

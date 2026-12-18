@@ -1,0 +1,1 @@
+Sparse checkout updates preserve cone mode and accept patterns starting with a dash. Sparse clones include only the requested paths from the repository root. Shallow clones from local folders now honor the selected history limit.

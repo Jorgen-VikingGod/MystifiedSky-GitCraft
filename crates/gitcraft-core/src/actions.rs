@@ -2868,7 +2868,9 @@ impl Engine {
                 ActionResult { ok: true, message }
             }
             Action::SparseSet { patterns } => {
-                let mut a = vec!["sparse-checkout", "set", "--no-cone"];
+                let (_, cone) = crate::manage::sparse_mode(dir);
+                let mode = if cone { "--cone" } else { "--no-cone" };
+                let mut a = vec!["sparse-checkout", "set", mode, "--"];
                 a.extend(patterns.iter().map(|s| s.as_str()));
                 done(self.git(dir, &a), tr!("core-git-sparse-checkout-updated"))
             }

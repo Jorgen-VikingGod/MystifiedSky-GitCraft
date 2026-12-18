@@ -492,13 +492,13 @@ impl App {
     pub(crate) fn sparse_dialog(&mut self, tab: u64) {
         let Some(path) = self.repo(tab).map(|r| r.path.clone()) else { return };
         let info = gitcraft_core::manage::sparse_info(Path::new(&path));
-        let value = if info.patterns.is_empty() { "/src/\n/docs/".to_owned() } else { info.patterns.join("\n") };
+        let value = if info.enabled { info.patterns.join("\n") } else { "/src/\n/docs/".to_owned() };
         let fields = vec![Field::new("patterns", "", FieldKind::Multiline(7))];
         let mut d = Dialog::new(tr!("workspaces-sparse-checkout"), Body::Form { intro: String::new(), fields, grid: false })
             .width(480.0)
             .text_value("patterns", &value)
             .choice(if info.enabled { tr!("workspaces-update") } else { tr!("workspaces-turn-on") }, Kind::Primary, move |app, v| {
-                let patterns = v.text("patterns").lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+                let patterns = v.text("patterns").lines().filter(|line| !line.is_empty()).map(str::to_owned).collect();
                 app.act(tab, Action::SparseSet { patterns });
             });
         if let Body::Form { intro, .. } = &mut d.body {
@@ -508,7 +508,11 @@ impl App {
             d.choices.insert(0, super::dialogs::Choice { label: tr!("workspaces-turn-off").into(), kind: Kind::Danger, then: Box::new(move |app, _| app.act(tab, Action::SparseDisable)), again: None });
         }
         // The explanation above the box.
-        let fields_note = tr!("workspaces-only-files-matching-these-patterns-stay");
+        let fields_note = if info.cone {
+            tr!("workspaces-sparse-cone-directories")
+        } else {
+            tr!("workspaces-only-files-matching-these-patterns-stay")
+        };
         if let Body::Form { fields, .. } = &mut d.body {
             fields[0].label = fields_note.into();
         }

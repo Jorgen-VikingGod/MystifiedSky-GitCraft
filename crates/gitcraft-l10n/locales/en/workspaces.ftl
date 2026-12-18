@@ -280,3 +280,5 @@ workspaces-repositories = Repositories
 workspaces-clear = Clear
 workspaces-select-all = Select all
 workspaces-create-workspace = Create workspace
+
+workspaces-sparse-cone-directories = Enter one folder per line. Cone mode also keeps files in the repository root and in each folder’s parent directories.
