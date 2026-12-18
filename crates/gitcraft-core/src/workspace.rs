@@ -15,7 +15,11 @@ pub struct WorkspaceRepo {
 
 impl WorkspaceRepo {
     pub fn is_local(&self) -> bool {
-        !self.path.is_empty() && Path::new(&self.path).is_dir()
+        // This runs while drawing rows. Check for a worktree marker here
+        // and let the worker verify its root and remote before changing it.
+        if self.path.is_empty() { return false; }
+        let marker = Path::new(&self.path).join(".git");
+        marker.is_file() || marker.join("HEAD").is_file()
     }
 }
 
@@ -69,11 +73,13 @@ pub fn name_from_remote(remote: &str) -> String {
     crate::session::clone_folder_base(remote.trim())
 }
 
-/// Compare remotes without a trailing slash, a `.git` suffix or letter case.
+/// Compare remotes without a trailing slash or a `.git` suffix. Hosts
+/// and GitHub project paths are case-insensitive.
 /// HTTPS, SSH and scp-style addresses for the same host and repository count as equal.
 pub fn same_remote(left: &str, right: &str) -> bool {
     match (remote_identity(left), remote_identity(right)) {
-        (Some(left), Some(right)) => left == right,
+        (Some((host, left)), Some((other, right))) => host == other
+            && (left == right || host == "github.com" && left.eq_ignore_ascii_case(&right)),
         (None, None) if cfg!(windows) => left.trim().eq_ignore_ascii_case(right.trim()),
         (None, None) => left.trim() == right.trim(),
         _ => false,
@@ -116,9 +122,14 @@ fn remote_identity(value: &str) -> Option<(String, String)> {
 
 /// Verify that the workspace's folder is still a checkout of the expected repository.
 pub fn checkout_matches(path: &str, remote: &str) -> bool {
-    let Ok(folder) = Path::new(path).canonicalize() else { return false };
+    let folder = Path::new(path);
+    is_checkout_root(folder) && (remote.is_empty() || same_remote(remote, &remote_of(folder)))
+}
+
+pub(crate) fn is_checkout_root(folder: &Path) -> bool {
+    let Ok(folder) = folder.canonicalize() else { return false };
     let root = crate::git::repo_root(&folder).and_then(|root| root.canonicalize().ok());
-    root.as_ref() == Some(&folder) && (remote.is_empty() || same_remote(remote, &remote_of(&folder)))
+    root.as_ref() == Some(&folder)
 }
 
 fn remote_of(dir: &Path) -> String {
@@ -215,6 +226,72 @@ pub fn read_file(file: &Path) -> Result<(String, Vec<WorkspaceRepo>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_checkout_does_not_match_the_enclosing_repository() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path();
+        assert!(crate::git::run(dir, &["init", "-b", "main"]).ok);
+        let child = dir.join("formerly-cloned");
+        std::fs::create_dir(&child).unwrap();
+        let summary = crate::extras::repo_summary(&child);
+        assert!(!summary.exists && summary.unavailable.is_some());
+        assert!(!checkout_matches(child.to_str().unwrap(), ""));
+        let engine = crate::actions::Engine::default();
+        assert!(engine.sync_checkout(child.to_str().unwrap(), "", Some(("ffonly".into(), None)), false).is_none());
+        assert!(engine.sync_checkout(child.to_str().unwrap(), "", None, false).is_none());
+    }
+
+    #[test]
+    fn missing_checkout_with_empty_directory_still_offers_recovery() {
+        let folder = tempfile::tempdir().unwrap();
+        let row = WorkspaceRepo { path: folder.path().to_string_lossy().into_owned(), ..Default::default() };
+        assert!(!row.is_local());
+    }
+
+    #[test]
+    fn dashboard_pull_updates_initialized_submodules_only_when_enabled() {
+        let run = |dir: &Path, args: &[&str]| {
+            let result = crate::git::run(dir, args);
+            assert!(result.ok, "{args:?} {}", result.message());
+            result.stdout.trim().to_owned()
+        };
+        let child = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        for dir in [child.path(), parent.path()] {
+            run(dir, &["init", "-b", "main"]);
+            run(dir, &["config", "user.name", "Test"]);
+            run(dir, &["config", "user.email", "test@example.org"]);
+            run(dir, &["commit", "--allow-empty", "-m", "first"]);
+        }
+        let first = run(child.path(), &["rev-parse", "HEAD"]);
+        run(child.path(), &["commit", "--allow-empty", "-m", "second"]);
+        let second = run(child.path(), &["rev-parse", "HEAD"]);
+        let root = parent.path();
+        let module = root.join("lib");
+        run(root, &["-c", "protocol.file.allow=always", "submodule", "add", child.path().to_str().unwrap(), "lib"]);
+        run(&module, &["switch", "--detach", &first]);
+        run(root, &["add", "lib"]);
+        run(root, &["commit", "-m", "add lib"]);
+        run(root, &["switch", "-c", "upstream"]);
+        run(root, &["update-index", "--cacheinfo", &format!("160000,{second},lib")]);
+        run(root, &["commit", "-m", "advance lib"]);
+        run(root, &["switch", "main"]);
+        run(root, &["branch", "--set-upstream-to=upstream"]);
+        let engine = crate::actions::Engine::default();
+        for (update, expected) in [(false, first), (true, second)] {
+            let result = engine.sync_checkout(root.to_str().unwrap(), "", Some(("ffonly".into(), None)), update).unwrap();
+            assert!(result.ok, "{}", result.message);
+            assert_eq!(run(&module, &["rev-parse", "HEAD"]), expected);
+        }
+        assert!(run(root, &["status", "--short"]).is_empty());
+    }
+
+    #[test]
+    fn github_remote_paths_ignore_case_without_folding_other_hosts() {
+        assert!(same_remote("https://github.com/ExampleOwner/ExampleProject.git", "git@github.com:exampleowner/exampleproject.git"));
+        assert!(!same_remote("https://example.test/ExampleOwner/ExampleProject.git", "git@example.test:exampleowner/exampleproject.git"));
+    }
 
     #[test]
     fn legacy_paths_and_saved_records_read_alike() {

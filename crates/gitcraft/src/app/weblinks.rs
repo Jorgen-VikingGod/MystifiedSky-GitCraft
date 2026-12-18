@@ -70,8 +70,16 @@ pub fn web_base(remote_url: &str) -> Option<String> {
 }
 
 pub(super) fn issue_base(remote_url: &str) -> Option<String> {
-    if let Some(repo) = gitcraft_core::hosting::parse_remote(remote_url, "").filter(|repo| repo.service == "forgejo") {
-        return Some(format!("{}/issues/", repo.web));
+    issue_base_for_host(remote_url, "")
+}
+
+fn issue_base_for_host(remote_url: &str, gitlab_host: &str) -> Option<String> {
+    if let Some(repo) = gitcraft_core::hosting::parse_remote(remote_url, gitlab_host) {
+        match repo.service.as_str() {
+            "forgejo" => return Some(format!("{}/issues/", repo.web)),
+            "gitlab-self" => return Some(format!("{}/-/issues/", repo.web)),
+            _ => {}
+        }
     }
     let base = web_base(remote_url)?;
     let parsed = url::Url::parse(&base).ok()?;
@@ -89,8 +97,13 @@ fn enc(s: &str) -> String {
 
 /// The page for a commit, branch or tag on the remote's site.
 pub fn web_link(remote_url: &str, target: &Target) -> Option<String> {
-    if let Some(repo) = gitcraft_core::hosting::parse_remote(remote_url, "").filter(|repo| repo.service == "forgejo") {
-        let base = repo.web;
+    web_link_for_host(remote_url, target, "")
+}
+
+fn web_link_for_host(remote_url: &str, target: &Target, gitlab_host: &str) -> Option<String> {
+    let remote = gitcraft_core::hosting::parse_remote(remote_url, gitlab_host);
+    if let Some(repo) = remote.as_ref().filter(|repo| repo.service == "forgejo") {
+        let base = repo.web.clone();
         return Some(match target {
             Target::Repo => base,
             Target::Commit(sha) => format!("{base}/commit/{sha}"),
@@ -98,18 +111,20 @@ pub fn web_link(remote_url: &str, target: &Target) -> Option<String> {
             Target::Tag(name) => format!("{base}/src/tag/{}", enc(name)),
         });
     }
-    let base = web_base(remote_url)?;
-    // The site is told by its host name alone: a repository may be named after another site.
+    let gitlab = remote.filter(|repo| repo.service == "gitlab-self");
+    let configured = gitlab.is_some();
+    let base = gitlab.map(|repo| repo.web).or_else(|| web_base(remote_url))?;
+    // Inspect the host only as a fallback. A project name may mention another site.
     let b = url::Url::parse(&base).ok().and_then(|u| u.host_str().map(str::to_lowercase)).unwrap_or_default();
     Some(match target {
         Target::Repo => base,
-        _ if b.contains("dev.azure.com") || b.contains("visualstudio.com") => match target {
+        _ if !configured && (b.contains("dev.azure.com") || b.contains("visualstudio.com")) => match target {
             Target::Commit(sha) => format!("{base}/commit/{sha}"),
             Target::Branch(n) => format!("{base}?version=GB{}", enc(n).replace('/', "%2F")),
             Target::Tag(n) => format!("{base}?version=GT{}", enc(n).replace('/', "%2F")),
             Target::Repo => unreachable!(),
         },
-        _ if b.contains("gitlab") => match target {
+        _ if configured || b.contains("gitlab") => match target {
             Target::Commit(sha) => format!("{base}/-/commit/{sha}"),
             Target::Branch(n) => format!("{base}/-/tree/{}", enc(n)),
             Target::Tag(n) => format!("{base}/-/tags/{}", enc(n)),
@@ -178,6 +193,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_managed_gitlab_uses_provider_routes_on_custom_hosts() {
+        let remote = "git@git.example.org:org/project.git";
+        let host = "git.example.org";
+        assert_eq!(web_link_for_host(remote, &Target::Branch("topic".into()), host).as_deref(),
+            Some("https://git.example.org/org/project/-/tree/topic"));
+        assert_eq!(web_link_for_host(remote, &Target::Tag("v1".into()), host).as_deref(),
+            Some("https://git.example.org/org/project/-/tags/v1"));
+        assert_eq!(issue_base_for_host(remote, host).as_deref(), Some("https://git.example.org/org/project/-/issues/"));
+    }
 
     #[test]
     fn web_links_for_common_remotes() {

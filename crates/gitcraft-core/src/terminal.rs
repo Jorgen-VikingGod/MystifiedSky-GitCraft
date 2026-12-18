@@ -107,21 +107,22 @@ fn login_shell(path: &str) -> CommandBuilder {
 
 /// Splits bytes into valid UTF-8 text, keeping an incomplete character for the next chunk.
 pub fn take_utf8(buf: &mut Vec<u8>) -> String {
-    match std::str::from_utf8(buf) {
-        Ok(s) => {
-            let s = s.to_string();
-            buf.clear();
-            s
+    // Skip definite errors but keep scanning for an incomplete suffix.
+    // Decode all complete bytes together so replacements match one read.
+    let mut start = 0;
+    let cut = loop {
+        match std::str::from_utf8(&buf[start..]) {
+            Ok(_) => break buf.len(),
+            Err(error) => {
+                start += error.valid_up_to();
+                let Some(length) = error.error_len() else { break start; };
+                start += length;
+            }
         }
-        Err(e) => {
-            let good = e.valid_up_to();
-            // An invalid byte (not just a cut-off character): replace it and move on.
-            let cut = if e.error_len().is_some() { buf.len() } else { good };
-            let s = String::from_utf8_lossy(&buf[..cut]).into_owned();
-            buf.drain(..cut);
-            s
-        }
-    }
+    };
+    let text = String::from_utf8_lossy(&buf[..cut]).into_owned();
+    buf.drain(..cut);
+    text
 }
 
 impl Terminals {
@@ -334,6 +335,19 @@ mod tests {
         }
         worker.join().unwrap(); assert!(peak <= 64 * 1024); assert_eq!(flow.state.lock().unwrap().0, 0);
         eprintln!("16 MiB ordered output: {:?}, peak pending {peak} bytes, 2048 frames", started.elapsed());
+    }
+
+    #[test]
+    fn an_invalid_byte_before_a_split_character_does_not_corrupt_it() {
+        for input in [b"A\xff\xc3\xa9B".as_slice(), b"\xff\xe3\x81\x82\xf0\x90\x80\x80", b"a\xe0\x80\xef\xb8\x8fb"] {
+            for split in 0..=input.len() {
+                let mut pending = input[..split].to_vec();
+                let first = take_utf8(&mut pending);
+                pending.extend_from_slice(&input[split..]);
+                assert_eq!(first + &take_utf8(&mut pending), String::from_utf8_lossy(input));
+                assert!(pending.is_empty());
+            }
+        }
     }
 
     #[test]

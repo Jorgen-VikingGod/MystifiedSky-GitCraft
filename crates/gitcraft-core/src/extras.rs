@@ -385,6 +385,10 @@ pub fn repo_summary(dir: &Path) -> RepoSummary {
         Err(error) => return unavailable(tr!("core-system-could-not-open-the-repository-folder", error = error)),
         Ok(_) => {}
     }
+    // Git can walk up from a stale checkout path to its enclosing repo.
+    if !crate::workspace::is_checkout_root(dir) {
+        return unavailable(tr!("core-system-saved-checkout-missing").into());
+    }
     // Use the same recursion and rename rules as the working-directory lists.
     // NUL records keep filenames containing line breaks from inflating the count.
     let options = git::status_options();

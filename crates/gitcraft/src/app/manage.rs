@@ -22,8 +22,11 @@ fn cleanup_candidates(review: &Option<Result<CleanupReview, String>>) -> &[Clean
     review.as_ref().and_then(|result| result.as_ref().ok()).map_or(&[], |result| &result.candidates)
 }
 
-/// A repository's pull mode and its autostash preference for a rebase pull.
-type PullMode = (String, Option<bool>);
+/// Resolve repository overrides before sending work to the background.
+struct SyncOptions {
+    pull: Option<(String, Option<bool>)>,
+    initialize_submodules: bool,
+}
 
 #[derive(Default)]
 struct RepositoryScanProgress {
@@ -848,11 +851,14 @@ impl App {
         self.bulk = Some((batch, 0));
         self.busy_repos.extend(paths.iter().cloned());
         // Each repository's pull mode, and its autostash preference for a rebase pull.
-        let modes: Vec<PullMode> = paths.iter().map(|p| {
+        let modes: Vec<SyncOptions> = paths.iter().map(|p| {
             let m = self.pull_mode(p);
             let m = if m == "fetch" { "ff".to_owned() } else { m };
             let autostash = if m == "rebase" { self.repo_pref(p, "pullAutostash").and_then(|v| v.as_bool()) } else { None };
-            (m, autostash)
+            SyncOptions {
+                pull: pull.then_some((m, autostash)),
+                initialize_submodules: pull && self.auto_update_submodules(p),
+            }
         }).collect();
         let engine = self.engine.clone();
         let total = paths.len();
@@ -862,7 +868,7 @@ impl App {
         let inbox = self.inbox.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let queue: Arc<Mutex<Vec<(String, PullMode)>>> = Arc::new(Mutex::new(paths.into_iter().zip(modes).collect()));
+            let queue: Arc<Mutex<Vec<(String, SyncOptions)>>> = Arc::new(Mutex::new(paths.into_iter().zip(modes).collect()));
             let expected_remotes = Arc::new(expected_remotes);
             let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -870,12 +876,11 @@ impl App {
                 let (q, done, failed, engine, inbox, ctx) = (queue.clone(), done.clone(), failed.clone(), engine.clone(), inbox.clone(), ctx.clone());
                 let expected_remotes = expected_remotes.clone();
                 std::thread::spawn(move || loop {
-                    let Some((path, (mode, autostash))) = q.lock().unwrap_or_else(|e| e.into_inner()).pop() else { break };
-                    let action = if pull { Action::Pull { mode, autostash } } else { Action::Fetch };
-                    let matches = expected_remotes.get(&path).is_none_or(|remote| {
-                        gitcraft_core::workspace::checkout_matches(&path, remote)
-                    });
-                    let ok = matches && engine.perform(&path, action).ok;
+                    let Some((path, options)) = q.lock().unwrap_or_else(|e| e.into_inner()).pop() else { break };
+                    let remote = expected_remotes.get(&path).map_or("", String::as_str);
+                    let result = engine.sync_checkout(&path, remote, options.pull, options.initialize_submodules);
+                    let matches = result.is_some();
+                    let ok = result.is_some_and(|result| result.ok);
                     if !ok {
                         failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }

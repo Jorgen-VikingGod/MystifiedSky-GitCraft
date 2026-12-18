@@ -348,3 +348,87 @@ fn selected_stash_delete_respects_the_row_when_object_ids_repeat() {
     let rows = run(dir, &["stash", "list", "--format=%gs"]);
     assert!(rows.starts_with("copied") && rows.ends_with("second"), "{rows}");
 }
+
+#[test]
+fn selected_stash_menu_can_apply_a_deletion_or_index_only_edit() {
+    for deletion in [true, false] {
+        let folder = fixture("stash-take");
+        let dir = folder.path();
+        if deletion {
+            run(dir, &["rm", "file.txt"]);
+        } else {
+            index_only(dir);
+        }
+        run(dir, &["stash", "push"]);
+        let sha = run(dir, &["rev-parse", "refs/stash"]);
+        let (files, _) = crate::session::commit_files_and_signature(dir.to_str().unwrap(), &sha);
+        assert_eq!(files.len(), 1);
+        if !deletion {
+            assert_eq!(files[0].storage.as_deref(), Some(run(dir, &["rev-parse", "stash^2"]).as_str()));
+        }
+        perform(&Engine::default(), dir, Action::StashTakeFile {
+            index: 0, path: "file.txt".into(), expected: Some(sha.clone()),
+        });
+        assert_eq!(run(dir, &["rev-parse", "refs/stash"]), sha);
+        assert_eq!(run(dir, &["show", ":file.txt"]), "base");
+        if deletion {
+            assert!(!dir.join("file.txt").exists());
+        } else {
+            assert_eq!(fs::read_to_string(dir.join("file.txt")).unwrap(), "only in index\n");
+        }
+    }
+}
+
+#[test]
+fn selected_stash_untracked_blame_uses_the_stored_revision() {
+    let folder = fixture("stash-blame");
+    let dir = folder.path();
+    fs::write(dir.join("note"), "one line\n").unwrap();
+    run(dir, &["stash", "push", "-u"]);
+    let sha = run(dir, &["rev-parse", "refs/stash"]);
+    let (files, _) = crate::session::commit_files_and_signature(dir.to_str().unwrap(), &sha);
+    let stored = files[0].storage.as_deref().unwrap();
+    assert_eq!(crate::files::blame(dir, "note", Some(stored), false).unwrap().len(), 1);
+}
+
+#[test]
+fn selected_checkout_redo_restashes_only_the_restored_edits() {
+    use crate::actions::CheckoutChanges;
+    let folder = fixture("stash-redo");
+    let dir = folder.path();
+    let engine = Engine::default();
+    run(dir, &["branch", "other"]);
+    fs::write(dir.join("file.txt"), "staged").unwrap();
+    run(dir, &["add", "file.txt"]);
+    fs::write(dir.join("file.txt"), "working").unwrap();
+    perform(&engine, dir, Action::Checkout { target: "other".into(), branch: true, changes: CheckoutChanges::Stash });
+    perform(&engine, dir, Action::Undo);
+    assert_eq!(run(dir, &["branch", "--show-current"]), "main");
+    perform(&engine, dir, Action::Redo);
+    assert_eq!(run(dir, &["branch", "--show-current"]), "other");
+    assert!(run(dir, &["status", "--short"]).is_empty());
+    assert_eq!(run(dir, &["show", "stash^2:file.txt"]), "staged");
+    perform(&engine, dir, Action::Undo);
+    assert_eq!(fs::read_to_string(dir.join("file.txt")).unwrap(), "working");
+    fs::write(dir.join("file.txt"), "intervening edit").unwrap();
+    assert!(!engine.perform(dir.to_str().unwrap(), Action::Redo).ok);
+    assert_eq!(run(dir, &["branch", "--show-current"]), "main");
+    assert_eq!(fs::read_to_string(dir.join("file.txt")).unwrap(), "intervening edit");
+}
+
+#[test]
+fn three_parent_merge_without_a_stash_does_not_show_the_third_tree() {
+    let folder = fixture("unrelated-merge");
+    let dir = folder.path();
+    run(dir, &["switch", "-c", "side"]);
+    run(dir, &["commit", "--allow-empty", "-m", "side"]);
+    run(dir, &["switch", "--orphan", "other"]);
+    fs::write(dir.join("third"), "unrelated").unwrap();
+    run(dir, &["add", "third"]);
+    run(dir, &["commit", "-m", "root"]);
+    run(dir, &["switch", "main"]);
+    run(dir, &["merge", "--allow-unrelated-histories", "--no-ff", "-s", "ours", "-m", "record", "side", "other"]);
+    let sha = head(dir);
+    let (files, _) = crate::session::commit_files_and_signature(dir.to_str().unwrap(), &sha);
+    assert!(files.is_empty());
+}

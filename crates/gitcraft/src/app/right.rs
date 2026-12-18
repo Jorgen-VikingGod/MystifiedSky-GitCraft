@@ -1835,8 +1835,13 @@ impl App {
                 }
                 (Some(f), _) => {
                     let menu = |fc: &FileChange| {
-                        let rev = if fc.status == 'D' { parent } else { Some(commit.sha.as_str()) };
-                        self.file_menu(tab, v, &fc.path, false, true, rev, storage.get(&fc.path).map(String::as_str))
+                        let deleted = fc.status == 'D';
+                        // Stash actions refer to the stash itself. Reading a deleted
+                        // file for Copy or Blame still needs its original contents.
+                        let from_stash = v.data.stashes.iter().any(|stash| stash.sha == commit.sha);
+                        let rev = if deleted && !from_stash { parent } else { Some(commit.sha.as_str()) };
+                        let stored = if deleted { parent } else { storage.get(&fc.path).map(String::as_str) };
+                        self.file_menu(tab, v, &fc.path, false, true, rev, stored)
                     };
                     match self.file_list(ui, ui.scope_id().with("commit_files"), FileRows { files: f, active: active.as_deref(), button: None, partially_staged: None, picked: None }, &mut r.work.closed, &menu, None, later) {
                         Some(FileEvent::Open(fc)) => open = Some(fc),

@@ -62,6 +62,7 @@ core-system-the-patch-file-changed-after-you = The patch file changed after you 
 core-system-could-not-read-the-patch-file = Could not read the patch file: { $error }
 core-system-the-patch-filename-contains-unsupported-characte = The patch filename contains unsupported characters.
 core-system-finish-or-abort-the-current-git = Finish or abort the current Git operation before importing a mailbox patch.
+core-system-saved-checkout-missing = The saved folder is no longer a Git checkout. Locate the repository or clone it again.
 core-system-the-saved-path-is-a-file = The saved path is a file. Choose the repository folder.
 core-system-the-repository-folder-could-not-be = The repository folder could not be found.
 core-system-could-not-open-the-repository-folder = Could not open the repository folder. { $error }

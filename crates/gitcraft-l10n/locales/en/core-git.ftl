@@ -513,6 +513,8 @@ core-git-persistent-undo-unavailable = Could not load persistent Undo at { $path
 core-git-show-whitespace-changes-to-change-parts = Show all whitespace changes to stage, discard, stash or revert part of this diff.
 core-git-rename-intent-to-add = This rename uses intent-to-add. Stage the rename before stashing it, or undo intent-to-add before discarding both paths.
 core-git-selected-stash-index-changed = The staging area changed while saving the stash. Review the selected files and the saved copy in Stashes.
+core-git-stashed-file-missing = This file no longer matches the selected stash entry. Refresh the file list and try again.
+core-git-checkout-redo-changed = The checkout or your local changes changed after Undo. Review the changes and switch branches again.
 core-git-select-paths-first = Select at least one file.
 core-git-resolution-saved-not-staged = Saved { $file } to the working tree, but GitCraft could not stage the resolution. Review the working file and the index. { $message }
 

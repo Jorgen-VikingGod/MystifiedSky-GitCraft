@@ -2074,18 +2074,37 @@ pub fn commit_file_entries(dir: &Path, commit: &Commit) -> Vec<CommitFile> {
     stash_untracked_entries(dir, commit, commit_files(dir, commit))
 }
 
-/// A commit's `changes` as entries, with the untracked files a stash saved when it is one.
+/// A commit's files, including extra working and index entries saved by a stash.
 pub fn stash_untracked_entries(dir: &Path, commit: &Commit, changes: Vec<FileChange>) -> Vec<CommitFile> {
     let mut files: Vec<_> = changes.into_iter().map(|change| CommitFile { change, storage: None }).collect();
     // A stash's index commit has precisely the stash base as its parent. Its optional
     // third parent is a root commit containing the saved untracked files.
-    if commit.parents.len() == 3 {
+    if matches!(commit.parents.len(), 2 | 3) {
         let index_parent = run(dir, &["show", "-s", "--format=%P", &commit.parents[1]]);
+        if !index_parent.ok || index_parent.stdout.trim() != commit.parents[0] {
+            return files;
+        }
+        // An edit can exist only in the index if the working version
+        // matches the base. Avoid treating ordinary merges as stashes.
+        let mut included: std::collections::HashSet<_> = files.iter().map(|entry| entry.change.path.clone()).collect();
+        let listed = run(dir, &["stash", "list", "--format=%H"]);
+        if !listed.ok || !listed.stdout.lines().any(|sha| sha == commit.sha) {
+            return files;
+        }
+        let staged = run(dir, &["diff", "--name-status", "-z", "-M", &commit.parents[0], &commit.parents[1]]);
+        if staged.ok {
+            for change in parse_name_status(&staged.stdout) {
+                if included.insert(change.path.clone()) {
+                    files.push(CommitFile { change, storage: Some(commit.parents[1].clone()) });
+                }
+            }
+        }
+        if commit.parents.len() != 3 { return files; }
         let untracked_parent = run(dir, &["show", "-s", "--format=%P", &commit.parents[2]]);
-        if index_parent.ok && index_parent.stdout.trim() == commit.parents[0] && untracked_parent.ok && untracked_parent.stdout.trim().is_empty() {
+        if untracked_parent.ok && untracked_parent.stdout.trim().is_empty() {
             let names = run(dir, &["ls-tree", "-r", "--name-only", "-z", &commit.parents[2]]);
             for path in names.stdout.split('\0').filter(|s| !s.is_empty()) {
-                if !files.iter().any(|f| f.change.path == path) {
+                if !included.contains(path) {
                     files.push(CommitFile { change: FileChange { path: path.into(), original_path: None, status: 'A' }, storage: Some(commit.parents[2].clone()) });
                 }
             }

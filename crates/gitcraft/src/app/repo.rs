@@ -1707,7 +1707,7 @@ impl App {
         })
     }
 
-    fn auto_update_submodules(&self, path: &str) -> bool {
+    pub(super) fn auto_update_submodules(&self, path: &str) -> bool {
         self.update_submodules_override(path).unwrap_or_else(|| self.settings.flag("autoUpdateSubmodules", true))
     }
 

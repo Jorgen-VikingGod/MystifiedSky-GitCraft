@@ -858,7 +858,7 @@ impl App {
             }));
         }
         let f2 = f.clone();
-        let start = commit.map(str::to_owned);
+        let start = storage.or(commit).map(str::to_owned);
         items.push(item(tr!("commands-blame"), move |app| app.open_history_at(tab, &f2, super::repo::HistoryMode::Blame, start)));
         items
     }

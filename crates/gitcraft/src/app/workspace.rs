@@ -139,10 +139,18 @@ enum RowAction {
     Locate(String),
 }
 
-/// Whether a workspace entry is the repository called `identity` (its remote or its old path).
+/// Distinct local clones can have the same origin. Keep the old path
+/// through the folder picker and any asynchronous clone result.
+fn repo_identity(repo: &WorkspaceRepo) -> String {
+    if repo.path.is_empty() { repo.remote.clone() } else { repo.path.clone() }
+}
+
 pub(super) fn repo_matches(repo: &WorkspaceRepo, identity: &str) -> bool {
-    (!repo.remote.is_empty() && workspace::same_remote(&repo.remote, identity))
-        || (!repo.path.is_empty() && super::same_folder(&repo.path, identity))
+    if repo.path.is_empty() {
+        !repo.remote.is_empty() && workspace::same_remote(&repo.remote, identity)
+    } else {
+        super::same_folder(&repo.path, identity)
+    }
 }
 
 impl App {
@@ -853,7 +861,7 @@ impl App {
             let mut cloned = Vec::new();
             let mut errors = Vec::new();
             for mut repo in targets {
-                let identity = if repo.remote.is_empty() { repo.path.clone() } else { repo.remote.clone() };
+                let identity = repo_identity(&repo);
                 if let Some(remote) = identities.as_ref().and_then(|sources| sources.iter().find(|source| workspace::same_remote(source, &repo.remote))) {
                     repo.remote.clone_from(remote);
                 }
@@ -863,10 +871,8 @@ impl App {
                     workspace::name_from_remote(&repo.remote)
                 };
                 let candidate = Path::new(&root).join(&folder);
-                let linked = gitcraft_core::git::repo_root(&candidate).filter(|candidate| {
-                    let found = workspace::entry(&candidate.to_string_lossy()).remote;
-                    !found.is_empty() && workspace::same_remote(&found, &repo.remote)
-                }).map(|candidate| candidate.to_string_lossy().into_owned());
+                let linked = workspace::checkout_matches(&candidate.to_string_lossy(), &repo.remote)
+                    .then(|| candidate.to_string_lossy().into_owned());
                 // A free folder keeps the workspace's name; a busy one gets Git's numbered suggestion.
                 let options = (!candidate.exists()).then(|| gitcraft_core::session::CloneOptions {
                     folder_name: Some(folder.clone()),
@@ -1020,7 +1026,7 @@ fn workspace_row(ui: &mut Ui, repo: &WorkspaceRepo, status: Option<&Status>) -> 
             right -= 26.0;
         }
     } else {
-        let identity = if repo.remote.is_empty() { repo.path.clone() } else { repo.remote.clone() };
+        let identity = repo_identity(repo);
         let remove = Rect::from_center_size(pos2(right - 11.0, rect.center().y), vec2(24.0, 24.0));
         let hit = ui.interact(remove, ui.scope_id().with(("workspace_remove", &identity)), Sense::click()).tip(tr!("repo-remove-from-workspace"));
         icons::paint(ui, remove, Icon::Trash2, 14.0, if hit.hovered() { c.white(1.0) } else { c.fg2 });
@@ -1409,6 +1415,27 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_origins_are_linked_by_the_selected_old_path() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        let remote = "https://github.com/example/project.git";
+        app.settings.set("workspaces", serde_json::json!([{"id":"a","name":"Alpha","repos":[
+            {"remote":remote,"path":"/missing/one","name":"one"}, {"remote":remote,"path":"/missing/two","name":"two"}
+        ]}]));
+        let rows = workspace::repos(&app.workspace_record("a").unwrap());
+        assert!(app.workspace_link("a", &repo_identity(&rows[1]), "/moved", true));
+        let rows = workspace::repos(&app.workspace_record("a").unwrap());
+        assert_eq!(rows[0].path, "/missing/one");
+        assert_eq!(rows[1].path, "/moved");
+        app.workspace_clones_finished("a", 1, 2, &[
+            (repo_identity(&rows[0]), "/new/one".into()), (repo_identity(&rows[1]), "/new/two".into()),
+        ], &[]);
+        let rows = workspace::repos(&app.workspace_record("a").unwrap());
+        assert_eq!(rows[0].path, "/new/one");
+        assert_eq!(rows[1].path, "/new/two");
+    }
+
+    #[test]
     fn cloning_back_into_the_saved_folder_does_not_skip_the_next_link() {
         let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
@@ -1422,7 +1449,7 @@ mod tests {
         ]}]));
         std::fs::create_dir(&first).unwrap();
         std::fs::create_dir(&second).unwrap();
-        app.workspace_clones_finished("a", 0, 2, &[(a.into(), first.clone()), (b.into(), second.clone())], &[]);
+        app.workspace_clones_finished("a", 0, 2, &[(first.clone(), first.clone()), (b.into(), second.clone())], &[]);
         let repos = workspace::repos(&app.workspace_record("a").unwrap());
         assert_eq!(repos[0].path, first);
         assert_eq!(repos[1].path, second);

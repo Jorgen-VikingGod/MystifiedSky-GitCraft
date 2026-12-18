@@ -1,0 +1,1 @@
+Workspaces and Repository Management check that a saved folder still contains the intended checkout. Locate and Clone missing keep checkouts with the same origin separate, GitHub remotes match across capitalization differences, and bulk pulls honor automatic submodule updates.
