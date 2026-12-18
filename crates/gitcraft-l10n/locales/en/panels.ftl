@@ -300,6 +300,7 @@ panels-effective-git-signing-configuration-for-this =
     { $signing }
 panels-reading-git-identity = Reading Git identity…
 panels-push-after-committing = Push after committing
+panels-invalid-coauthors = Enter each co-author as Name <email> and separate people with commas. Put names containing commas in double quotes.
 panels-co-authors = Co-authors:
 panels-adds-a-co-authored-by-line = Adds a Co-authored-by line for each person (separate several with commas)
 panels-name-email = Name <email>, …

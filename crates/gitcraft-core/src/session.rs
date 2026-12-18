@@ -136,7 +136,7 @@ pub fn place_stashes(commits: &mut Vec<git::Commit>, stashes: Vec<git::Stash>) -
 
 /// One commit's full message, author and parents.
 pub fn commit_details(path: &str, sha: &str) -> Result<git::Commit, String> {
-    let output = git::run(Path::new(path), &["log", "--no-walk", "-1", "--format=%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%b%x00", sha, "--"]);
+    let output = git::run(Path::new(path), &["log", "--encoding=UTF-8", "--no-walk", "-1", "--format=%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%b%x00", sha, "--"]);
     if !output.ok {
         return Err(output.message());
     }
@@ -244,7 +244,7 @@ fn historical_directory_keeps_valid_entries_beside_unsupported_paths() {
 
 /// The signature state of a commit (`%G?`: G good, B bad, N none ...).
 pub fn commit_signature(path: &str, sha: &str) -> Result<String, String> {
-    let output = git::run(Path::new(path), &["log", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]);
+    let output = git::run(Path::new(path), &["log", "--encoding=UTF-8", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]);
     if output.ok { Ok(signature_with_console(path, sha, output.stdout.trim().to_owned())) } else { Err(output.message()) }
 }
 
@@ -256,7 +256,7 @@ fn signature_with_console(path: &str, sha: &str, signature: String) -> String {
     if !cfg!(windows) || !matches!(signature.as_str(), "E" | "B") {
         return signature;
     }
-    let output = read_jobs::with_console(|| git::run(Path::new(path), &["log", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]));
+    let output = read_jobs::with_console(|| git::run(Path::new(path), &["log", "--encoding=UTF-8", "-1", "--no-show-signature", "--format=%G?", "--end-of-options", sha, "--"]));
     if output.ok { output.stdout.trim().to_owned() } else { signature }
 }
 

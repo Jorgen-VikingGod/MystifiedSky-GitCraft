@@ -432,3 +432,26 @@ fn three_parent_merge_without_a_stash_does_not_show_the_third_tree() {
     let (files, _) = crate::session::commit_files_and_signature(dir.to_str().unwrap(), &sha);
     assert!(files.is_empty());
 }
+
+#[test]
+fn staged_pull_and_discard_recovery_ignore_terminal_log_encoding() {
+    let remote = fixture("pull-encoding");
+    let local = clone(remote.path());
+    let dir = local.path();
+    let repo = dir.to_str().unwrap();
+    let engine = Engine::default();
+    run(remote.path(), &["commit", "--allow-empty", "-m", "incoming"]);
+    run(dir, &["config", "i18n.logOutputEncoding", "UTF-16"]);
+    index_only(dir);
+    for action in [
+        Action::Pull { mode: "rebase".into(), autostash: Some(true) },
+        Action::DiscardAll,
+        Action::Undo,
+    ] {
+        let result = engine.perform(repo, action);
+        assert!(result.ok, "{}", result.message);
+    }
+    assert_eq!(head(dir), head(remote.path()));
+    assert_eq!(run(dir, &["show", ":file.txt"]), "only in index");
+    assert_eq!(fs::read_to_string(dir.join("file.txt")).unwrap(), "base\n");
+}

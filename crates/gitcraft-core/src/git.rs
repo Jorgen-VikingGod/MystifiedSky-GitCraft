@@ -776,6 +776,10 @@ impl HistoryFilter {
                             // Keep each non-ASCII alternative a complete UTF-8 sequence.
                             if lower.is_ascii() && upper.is_ascii() {
                                 pattern.push_str(&format!("[{lower}{upper}]"));
+                            } else if upper == "Σ" {
+                                // Final sigma shares the same case fold but is
+                                // never produced by lowercasing a single Σ.
+                                pattern.push_str("(σ|ς|Σ)");
                             } else if lower.starts_with(ch) || upper.starts_with(ch) {
                                 pattern.push_str(&format!("({lower}|{upper})"));
                             } else {
@@ -1017,7 +1021,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
                 }
                 (revs, log, date_order)
             } else {
-                let mut log_args: Vec<&str> = vec!["--literal-pathspecs", "log"];
+                let mut log_args: Vec<&str> = vec!["--literal-pathspecs", "log", "--encoding=UTF-8", "--root"];
                 log_args.extend(filters.iter().map(String::as_str));
                 log_args.extend(requested_revs.iter().map(|s| s.as_str()));
                 log_args.extend(["--date-order", n.as_str(), "--format=%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%b%x00", "--"]);
@@ -1041,7 +1045,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
         }));
         let head = files.head.is_none().then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["symbolic-ref", "--short", "-q", "HEAD"]))));
         let head_sha = files.head.is_none().then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["rev-parse", "HEAD"]))));
-        let st = files.stash_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["stash", "list", "--format=%H%x1f%gs%x1f%P%x1f%aN%x1f%aE%x1f%at"]))));
+        let st = files.stash_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["stash", "list", "--encoding=UTF-8", "--format=%H%x1f%gs%x1f%P%x1f%aN%x1f%aE%x1f%at"]))));
         let wt = s.spawn(crate::read_jobs::inherit(|| run(dir, &["worktree", "list", "--porcelain", "-z"])));
         let sm = files.submodules_possible.then(|| s.spawn(crate::read_jobs::inherit(|| run(dir, &["config", "--file", ".gitmodules", "--null", "--get-regexp", r"^submodule\..+\.path$"]))));
         let remotes = s.spawn(crate::read_jobs::inherit(|| run(dir, &["remote", "-v"])));
@@ -1155,7 +1159,7 @@ pub fn load_view_checked(dir: &Path, max_commits: usize, view: &RefView) -> Resu
         if start.is_empty() {
             log
         } else {
-            let mut args: Vec<&str> = vec!["--literal-pathspecs", "log"];
+            let mut args: Vec<&str> = vec!["--literal-pathspecs", "log", "--encoding=UTF-8", "--root"];
             args.extend(filters.iter().map(String::as_str));
             args.extend(start.iter().map(|s| s.as_str()));
             args.extend(["--date-order", n.as_str(), "--format=%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%b%x00", "--"]);
@@ -1674,11 +1678,13 @@ fn file_diff_impl(dir: &Path, src: &DiffSource, path: &str, untracked: bool, par
 }
 
 pub fn last_commit_message(dir: &Path) -> (String, String) {
-    let o = run(dir, &["log", "-1", "--format=%s%x00%b"]);
-    let mut it = o.stdout.splitn(2, '\0');
-    let s = it.next().unwrap_or("").trim().to_string();
-    let b = it.next().unwrap_or("").trim().to_string();
-    (s, b)
+    // %s folds a multiline subject. Keep the first physical line in
+    // the summary field and all following text, including indentation.
+    let o = run(dir, &["log", "--encoding=UTF-8", "-1", "--format=%B"]);
+    if !o.ok { return Default::default(); }
+    let message = o.stdout.trim_end_matches('\n');
+    let (summary, rest) = message.split_once('\n').unwrap_or((message, ""));
+    (summary.into(), rest.strip_prefix('\n').unwrap_or(rest).into())
 }
 
 pub fn repo_name(path: &Path) -> String {
@@ -1960,7 +1966,7 @@ pub const HISTORY_REORDERED: &str = "The history is read again in date order.";
 fn history_log(dir: &Path, revs: &[String], offset: usize, max: usize, filters: &[String], path: Option<&str>, date_order: bool) -> GitOut {
     let skip = format!("--skip={offset}");
     let limit = format!("-n{}", max + 1);
-    let mut args = vec!["--literal-pathspecs", "log"];
+    let mut args = vec!["--literal-pathspecs", "log", "--encoding=UTF-8", "--root"];
     args.extend(filters.iter().map(String::as_str));
     args.push("--stdin");
     if date_order {
@@ -2160,14 +2166,14 @@ pub fn stash_untracked_entries(dir: &Path, commit: &Commit, changes: Vec<FileCha
     // A stash's index commit has precisely the stash base as its parent. Its optional
     // third parent is a root commit containing the saved untracked files.
     if matches!(commit.parents.len(), 2 | 3) {
-        let index_parent = run(dir, &["show", "-s", "--format=%P", &commit.parents[1]]);
+        let index_parent = run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%P", &commit.parents[1]]);
         if !index_parent.ok || index_parent.stdout.trim() != commit.parents[0] {
             return files;
         }
         // An edit can exist only in the index if the working version
         // matches the base. Avoid treating ordinary merges as stashes.
         let mut included: std::collections::HashSet<_> = files.iter().map(|entry| entry.change.path.clone()).collect();
-        let listed = run(dir, &["stash", "list", "--format=%H"]);
+        let listed = run(dir, &["stash", "list", "--encoding=UTF-8", "--format=%H"]);
         if !listed.ok || !listed.stdout.lines().any(|sha| sha == commit.sha) {
             return files;
         }
@@ -2180,7 +2186,7 @@ pub fn stash_untracked_entries(dir: &Path, commit: &Commit, changes: Vec<FileCha
             }
         }
         if commit.parents.len() != 3 { return files; }
-        let untracked_parent = run(dir, &["show", "-s", "--format=%P", &commit.parents[2]]);
+        let untracked_parent = run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%P", &commit.parents[2]]);
         if untracked_parent.ok && untracked_parent.stdout.trim().is_empty() {
             let names = run(dir, &["ls-tree", "-r", "--name-only", "-z", &commit.parents[2]]);
             for path in names.stdout.split('\0').filter(|s| !s.is_empty()) {

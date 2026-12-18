@@ -65,7 +65,7 @@ pub fn save_before_file_restore(dir: &Path, stash: &str, source: &str, paths: &[
 /// this backup never restores another path's staging state.
 pub(crate) fn selected_snapshot(dir: &Path, stash: &str, paths: &[String]) -> Result<String,String> {
     let checked = |out: git::GitOut| if out.ok { Ok(out.stdout.trim().to_owned()) } else { Err(out.message()) };
-    let parents = checked(git::run(dir,&["show","-s","--format=%P",stash]))?;
+    let parents = checked(git::run(dir,&["show","-s","--encoding=UTF-8","--format=%P",stash]))?;
     let mut parents = parents.split_whitespace();
     let base = parents.next().ok_or(tr!("core-system-this-discard-backup-is-no-longer"))?;
     let staged = parents.next().ok_or(tr!("core-system-this-discard-backup-is-no-longer"))?;
@@ -97,7 +97,7 @@ pub fn restore(dir: &Path, reference: &str) -> git::GitOut {
     if !current.ok || current.stdout.trim() != oid {
         return git::GitOut::failed(tr!("core-system-this-discard-backup-is-no-longer"));
     }
-    let metadata = git::run(dir, &["show", "-s", "--format=%s%n%b", oid]);
+    let metadata = git::run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%s%n%b", oid]);
     if !metadata.ok { return metadata; }
     if let Some((FILE_RESTORE_SUBJECT, files)) = metadata.stdout.split_once('\n') {
         return restore_files(dir, oid, files);
@@ -126,7 +126,7 @@ pub(crate) fn apply(dir: &Path, oid: &str) -> git::GitOut {
 // untracked blob from a temporary stash. Never alter the saved backup.
 fn without_duplicate_files(dir: &Path, oid: &str) -> Result<String, String> {
     let checked = |out: git::GitOut| if out.ok { Ok(out.stdout.trim().to_owned()) } else { Err(out.message()) };
-    let parents = checked(git::run(dir, &["show", "-s", "--format=%P", oid]))?;
+    let parents = checked(git::run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%P", oid]))?;
     let parents: Vec<_> = parents.split_whitespace().collect();
     let [base, index, extra] = parents.as_slice() else { return Ok(oid.into()); };
     let additions = git::run_utf8(dir, &["diff-tree", "-r", "--no-commit-id", "--no-renames", "--diff-filter=A",
@@ -178,7 +178,7 @@ fn restore_files(dir: &Path, reference: &str, files: &str) -> git::GitOut {
     };
     // Untracked files must not be in the recovered index. Read their paths before changing it.
     // A selected rename has only the base and index parents.
-    let parents = git::run(dir, &["show", "-s", "--format=%P", &stash]);
+    let parents = git::run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%P", &stash]);
     if !parents.ok { return parents; }
     let others = if parents.stdout.split_whitespace().nth(2).is_some() {
         let output = run(&["ls-tree", "-r", "-z", "--name-only", &untracked]);

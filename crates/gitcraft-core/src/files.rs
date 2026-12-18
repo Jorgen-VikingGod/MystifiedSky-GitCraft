@@ -1206,7 +1206,7 @@ pub fn history(dir: &Path, file: &str, max: usize) -> Result<Vec<HistoryEntry>, 
 
 fn read_file_history(dir: &Path, file: &str, tip: &str, max: usize) -> Result<Vec<HistoryEntry>, String> {
     let count = format!("-n{max}");
-    let output = run(dir, &["--literal-pathspecs", "log", "--follow", "-M", &count, "--name-status", "-z",
+    let output = run(dir, &["--literal-pathspecs", "log", "--encoding=UTF-8", "--root", "--follow", "-M", &count, "--name-status", "-z",
         "--format=%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%b%x00", tip, "--", file]);
     if !output.ok { return Err(output.message()); }
     let fields: Vec<_> = output.stdout.split('\0').collect();
@@ -1428,7 +1428,7 @@ pub fn stats(dir: &Path, shas: &[String]) -> Result<Vec<Stats>, String> {
     if shas.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args: Vec<&str> = vec!["log", "--no-walk=unsorted", "--diff-merges=first-parent", "--shortstat", "--format=%x1e%H"];
+    let mut args: Vec<&str> = vec!["log", "--encoding=UTF-8", "--root", "--no-walk=unsorted", "--diff-merges=first-parent", "--shortstat", "--format=%x1e%H"];
     args.extend(shas.iter().map(|s| s.as_str()));
     let o = run(dir, &args);
     if !o.ok { return Err(o.message()); }
@@ -1480,7 +1480,7 @@ pub fn range_files(dir: &Path, from: &str, to: &str) -> Result<Vec<FileChange>, 
 
 /// Every tracked file (for the file history finder).
 pub fn tracked_files(dir: &Path) -> Result<Vec<String>, String> {
-    let output = run(dir, &["ls-files", "-z"]);
+    let output = run(dir, &["ls-files", "--deduplicate", "-z"]);
     if !output.ok { return Err(output.message()); }
     Ok(output.stdout.split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect())
 }

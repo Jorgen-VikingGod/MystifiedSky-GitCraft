@@ -440,13 +440,13 @@ fn commit_context(dir: &Path, sha: Option<&str>, untracked: &str) -> Result<Comm
         // --root includes the initial commit; merges are compared with their first parent.
         let args = ["show", "--root", "--format=", "--diff-merges=first-parent", oid];
         let shown = diff_limited(dir, &args, COMMIT_DETAIL_BUDGET)?;
-        let original = git::run(dir, &["log", "-1", "--format=%B", oid, "--"]).stdout;
-        let recent = git::run(dir, &["log", "-15", "--format=%s", oid, "--"]).stdout;
+        let original = git::run(dir, &["log", "--encoding=UTF-8", "-1", "--format=%B", oid, "--"]).stdout;
+        let recent = git::run(dir, &["log", "--encoding=UTF-8", "-15", "--format=%s", oid, "--"]).stdout;
         (shown, recent, original, args.map(str::to_owned).to_vec(), false)
     } else {
         let staged_args = ["diff", "--cached"];
         let staged = diff_limited(dir, &staged_args, COMMIT_DETAIL_BUDGET)?;
-        let recent = git::run(dir, &["log", "-15", "--format=%s"]).stdout;
+        let recent = git::run(dir, &["log", "--encoding=UTF-8", "-15", "--format=%s"]).stdout;
         if !staged.trim().is_empty() {
             (staged, recent, String::new(), staged_args.map(str::to_owned).to_vec(), false)
         } else if git::run(dir, &["rev-parse", "--verify", "HEAD"]).ok {
@@ -861,6 +861,7 @@ mod tests {
         std::fs::write(d.join("saved.txt"), "staged-secret-marker\n").unwrap();
         run(&["add", "saved.txt"]);
         std::fs::write(d.join("saved.txt"), "unstaged-secret-marker\n").unwrap();
+        run(&["config", "i18n.logOutputEncoding", "UTF-16"]);
         let prompt = commit_prompt(&d, Some(&root), "").unwrap();
         assert!(prompt.contains("+saved-root-change"));
         assert!(prompt.contains("Original message"));

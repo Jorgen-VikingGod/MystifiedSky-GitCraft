@@ -1140,7 +1140,7 @@ impl Engine {
                 let subject = format!("Auto stash before discard [{}-{time}-{serial}]", std::process::id());
                 match self.stash_for_discard(dir, None, &subject) {
                     Ok(oid) => {
-                        let info = git::run(dir, &["show", "-s", "--no-show-signature", "--format=%s", &oid]);
+                        let info = git::run(dir, &["show", "-s", "--encoding=UTF-8", "--no-show-signature", "--format=%s", &oid]);
                         if !info.ok || !info.stdout.trim_end().ends_with(&subject) || self.rev(dir, &format!("{oid}^1")) != source.1 {
                             return Err(tr!("core-git-could-not-verify-the-stash-git").into());
                         }
@@ -1615,7 +1615,7 @@ impl Engine {
                 | Action::StashRename { index, expected, .. } | Action::StashTakeFile { index, expected, .. }
                 | Action::StashBranch { index, expected, .. } => {
                 if let Some(expected) = expected {
-                    let list = self.git(dir, &["stash", "list", "--format=%H"]);
+                    let list = self.git(dir, &["stash", "list", "--encoding=UTF-8", "--format=%H"]);
                     if !list.ok { return done(list, ""); }
                     // Different reflog rows can name the same commit. Prefer
                     // the reviewed row and relocate only an unambiguous ID.
@@ -1760,9 +1760,21 @@ impl Engine {
                 let mut msg = summary.trim().to_string();
                 if !description.trim().is_empty() {
                     msg.push_str("\n\n");
-                    msg.push_str(description.trim());
+                    msg.push_str(description.trim_end());
                 }
-                let mut a = vec!["commit", "-q", "-m", msg.as_str()];
+                let mut a = vec!["commit", "-q"];
+                let unchanged = amend && {
+                    let (title, body) = git::last_commit_message(dir);
+                    title == summary && body == description
+                };
+                if unchanged {
+                    // The two editing fields cannot encode every original
+                    // line break. Leave the original message with Git.
+                    a.push("--no-edit");
+                    if !strip_comments { a.push("--cleanup=verbatim"); }
+                } else {
+                    a.extend(["-m", msg.as_str()]);
+                }
                 if amend {
                     a.push("--amend");
                 }
@@ -3376,7 +3388,7 @@ impl Engine {
         let name = format!("Auto stash before pull [{}-{time}-{serial}]", std::process::id());
         let saved = self.save_working_stash(dir, &name, include_untracked);
         if matches!(saved, Ok(false)) { return Ok(None); }
-        let list = git::run(dir, &["stash", "list", "--format=%H%x00%gs"]);
+        let list = git::run(dir, &["stash", "list", "--encoding=UTF-8", "--format=%H%x00%gs"]);
         let suffix = format!(": {name}");
         let stash = list.stdout.lines().filter_map(|entry| entry.split_once('\0'))
             .find(|(_, subject)| subject.ends_with(&suffix)).map(|(oid, _)| oid);
@@ -3649,7 +3661,7 @@ impl Engine {
             return None;
         }
         let sha = self.rev(dir, &format!("{reported}^{{commit}}"));
-        let list = self.git(dir, &["stash", "list", "--format=%H"]);
+        let list = self.git(dir, &["stash", "list", "--encoding=UTF-8", "--format=%H"]);
         (valid_undo_oid(&sha) && list.ok && list.stdout.lines().any(|oid| oid == sha)).then_some(sha)
     }
 
@@ -3718,7 +3730,7 @@ impl Engine {
     pub(crate) fn check_restore_paths(dir: &Path, selected: &str, removed: Option<(&std::collections::HashSet<String>, bool)>) -> Result<(), git::GitOut> {
         // Git may merge the tracked portion even if restoring the third
         // parent fails. Inspect every untracked destination before mutation.
-        let parents = git::run(dir,&["show","-s","--format=%P",selected]);
+        let parents = git::run(dir,&["show","-s","--encoding=UTF-8","--format=%P",selected]);
         if !parents.ok { return Err(parents); }
         if let Some(untracked) = parents.stdout.split_whitespace().nth(2) {
             let files = git::run_utf8(dir,&["ls-tree","-rz","--name-only",untracked])
@@ -3747,7 +3759,7 @@ impl Engine {
             }
         }
         if !selected.is_empty()
-            && git::run(dir, &["show", "-s", "--format=%s", selected]).stdout.trim_end() == crate::files::RENAME_STASH_SUBJECT
+            && git::run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%s", selected]).stdout.trim_end() == crate::files::RENAME_STASH_SUBJECT
         {
             let staged = git::run(dir, &["diff", "--cached", "--name-only", "-z"]);
             if !staged.ok { return Err(staged); }
@@ -4086,7 +4098,7 @@ impl Engine {
                     // inserts a synthetic staged tree between the stash and HEAD.
                     let base = self.rev(dir, &format!("{stash}^1"));
                     base == current.1 || (valid_undo_oid(&base) && {
-                        let info = git::run(dir, &["show", "-s", "--format=%P%n%s", &base]);
+                        let info = git::run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%P%n%s", &base]);
                         info.ok && info.stdout.trim_end() == format!("{}\n{}", current.1, crate::files::RENAME_BASE_SUBJECT)
                     })
                 };
@@ -4149,7 +4161,7 @@ impl Engine {
 
     fn restore_checkout_stash(&self, dir: &Path, oid: &str) -> Result<String, String> {
         let locate = || {
-            let list = self.git(dir, &["stash", "list", "--format=%H"]);
+            let list = self.git(dir, &["stash", "list", "--encoding=UTF-8", "--format=%H"]);
             if !list.ok { return Err(list.message()); }
             Ok(list.stdout.lines().position(|sha| sha == oid))
         };

@@ -39,7 +39,7 @@ fn git_dir(dir: &Path) -> PathBuf {
 /// Commits an interactive rebase onto `base` would replay (oldest first). `base` "--root" = all.
 pub fn rebase_commits(dir: &Path, base: &str) -> Result<Vec<Commit>, String> {
     let range = if base == "--root" { "HEAD".to_string() } else { format!("{base}..HEAD") };
-    let o = git::run(dir, &["log", "--reverse", "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x00", &range]);
+    let o = git::run(dir, &["log", "--encoding=UTF-8", "--reverse", "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x00", &range]);
     if !o.ok {
         return Err(o.message());
     }
@@ -286,7 +286,7 @@ pub fn conflict_labels(dir: &Path) -> (String, String) {
             }
             if p.join("gitcraft-cherry-pick").exists() {
                 let current = std::fs::read_to_string(p.join("head-name")).unwrap_or_default();
-                let subject = git::run(dir, &["show", "-s", "--format=%s", "REBASE_HEAD"]).stdout;
+                let subject = git::run(dir, &["show", "-s", "--encoding=UTF-8", "--format=%s", "REBASE_HEAD"]).stdout;
                 return (current.trim().trim_start_matches("refs/heads/").to_owned(), subject.trim().to_owned());
             }
             let onto = std::fs::read_to_string(p.join("onto")).unwrap_or_default();
@@ -296,7 +296,7 @@ pub fn conflict_labels(dir: &Path) -> (String, String) {
         }
     }
     if gd.join("REVERT_HEAD").exists() {
-        let subject = git::run(dir, &["show","-s","--format=%s","REVERT_HEAD"]).stdout;
+        let subject = git::run(dir, &["show","-s","--encoding=UTF-8","--format=%s","REVERT_HEAD"]).stdout;
         return (if head.is_empty() { "HEAD".into() } else { head }, tr!("core-git-revert-side", subject = subject.trim()));
     }
     if gd.join("CHERRY_PICK_HEAD").exists() {

@@ -466,7 +466,7 @@ pub fn cleanup_review(dir: &Path, detect_patches: bool) -> Result<CleanupReview,
     let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)%00", "refs/heads/"]);
     if !refs.ok { return Err(refs.message()); }
     let target_patches = if detect_patches {
-        read_patch_ids(dir, &["log", "--first-parent", "--no-merges", "-n512", "--format=commit %H", "-p", "--no-ext-diff", "--no-textconv", &target])
+        read_patch_ids(dir, &["log", "--encoding=UTF-8", "--first-parent", "--no-merges", "-n512", "--format=commit %H", "-p", "--no-ext-diff", "--no-textconv", &target])
     } else { Default::default() };
     let mut review = CleanupReview::default();
     let mut fields = refs.stdout.split('\0');

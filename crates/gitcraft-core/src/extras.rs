@@ -197,7 +197,7 @@ pub struct ReflogEntry {
 }
 
 pub fn reflog(dir: &Path) -> Result<Vec<ReflogEntry>, String> {
-    let output = git::run_limited(dir, &["reflog", "show", "--all", "-n", "200", "--date=iso", "--format=%H%x00%gD%x00%gs"], 1024 * 1024);
+    let output = git::run_limited(dir, &["reflog", "show", "--encoding=UTF-8", "--all", "-n", "200", "--date=iso", "--format=%H%x00%gD%x00%gs"], 1024 * 1024);
     if !output.ok { return Err(output.message()); }
     Ok(output.stdout.lines().filter_map(|line| {
         let mut columns = line.splitn(3, '\0');

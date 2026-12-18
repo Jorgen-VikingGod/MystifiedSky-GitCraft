@@ -270,17 +270,34 @@ pub struct Submitted {
     pub push: bool,
 }
 
-pub fn with_coauthors(description: &str, list: &str) -> String {
-    let people: Vec<&str> = list.split(',').map(str::trim).filter(|p| {
-        let Some((name, rest)) = p.split_once('<') else { return false };
-        let Some(email) = rest.strip_suffix('>') else { return false };
-        !name.trim().is_empty() && email.contains('@') && !email.contains(char::is_whitespace) && !email.contains(['<', '>'])
-    }).collect();
-    if people.is_empty() {
-        return description.to_owned();
+/// Parse every co-author before queuing a commit. An invalid fragment
+/// must not silently turn the remainder of a name into a different credit.
+pub fn with_coauthors(description: &str, list: &str) -> Option<String> {
+    if list.trim().is_empty() { return Some(description.to_owned()); }
+    if list.contains(['\n', '\r']) { return None; }
+    let mut quoted = false;
+    let entries = list.split(|ch| {
+        if ch == '"' { quoted = !quoted; }
+        ch == ',' && !quoted
+    });
+    let mut trailers = Vec::new();
+    for entry in entries {
+        let (name, rest) = entry.trim().split_once('<')?;
+        let name = name.trim();
+        let name = if let Some(quoted) = name.strip_prefix('"') {
+            quoted.strip_suffix('"')?
+        } else {
+            name
+        };
+        let email = rest.strip_suffix('>')?;
+        if name.trim().is_empty() || name.contains(['"', '>']) || !email.contains('@')
+            || email.contains(char::is_whitespace) || email.contains(['<', '>', '"']) {
+            return None;
+        }
+        trailers.push(format!("Co-authored-by: {name} <{email}>"));
     }
-    let trailers: Vec<String> = people.iter().map(|p| format!("Co-authored-by: {p}")).collect();
-    if description.trim().is_empty() { trailers.join("\n") } else { format!("{}\n\n{}", description.trim_end(), trailers.join("\n")) }
+    let trailers = trailers.join("\n");
+    Some(if description.trim().is_empty() { trailers } else { format!("{}\n\n{trailers}", description.trim_end()) })
 }
 
 struct TreeNode<'a> {
@@ -1437,7 +1454,9 @@ impl App {
             return self.toast(false, tr!("core-git-review-changed"));
         }
         let wu = &r.work;
-        let description = with_coauthors(&draft.description, &wu.coauthors);
+        let Some(description) = with_coauthors(&draft.description, &wu.coauthors) else {
+            return self.toast(false, tr!("panels-invalid-coauthors"));
+        };
         let skip = wu.skip_hooks.unwrap_or_else(|| self.settings.flag("skipHooks", false));
         let sign_off = wu.sign_off;
         // The draft and co-authors stay until the commit succeeds; a push after the commit
@@ -2760,8 +2779,15 @@ mod tests {
 
     #[test]
     fn coauthor_trailers() {
-        assert_eq!(with_coauthors("Body", "Sam <sam@example.invalid>, bad"), "Body\n\nCo-authored-by: Sam <sam@example.invalid>");
-        assert_eq!(with_coauthors("", "nobody"), "");
+        assert_eq!(with_coauthors("Body", r#""Doe, Jane" <jane@example.com>, Sam <sam@example.invalid>"#).unwrap(),
+            "Body\n\nCo-authored-by: Doe, Jane <jane@example.com>\nCo-authored-by: Sam <sam@example.invalid>");
+        assert_eq!(with_coauthors("", "One <a@example.org>, Two <b@example.org>").unwrap(),
+            "Co-authored-by: One <a@example.org>\nCo-authored-by: Two <b@example.org>");
+        assert_eq!(with_coauthors("Body", "").unwrap(), "Body");
+        for invalid in ["Doe, Jane <jane@example.com>", "Sam <sam@example.invalid>, bad", "nobody",
+            "\"Doe, Jane <jane@example.com>", "Jane\nDoe <jane@example.com>"] {
+            assert!(with_coauthors("Body", invalid).is_none(), "{invalid}");
+        }
     }
 
     #[test]
