@@ -1276,7 +1276,7 @@ fn blame_source_rows(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> 
     if !little && encoding != encoding_rs::UTF_16BE { return Vec::new(); }
     let mut rows = vec![1];
     let mut row = 1;
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         row += pair.iter().filter(|&&b| b == b'\n').count();
         if pair == if little { b"\n\0" } else { b"\0\n" } { rows.push(row); }
     }

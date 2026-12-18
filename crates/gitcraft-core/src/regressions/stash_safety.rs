@@ -455,3 +455,24 @@ fn staged_pull_and_discard_recovery_ignore_terminal_log_encoding() {
     assert_eq!(run(dir, &["show", ":file.txt"]), "only in index");
     assert_eq!(fs::read_to_string(dir.join("file.txt")).unwrap(), "base\n");
 }
+#[test]
+fn discard_all_cleans_untracked_files_and_selected_discard_stays_literal() {
+    let t = fixture("discard-untracked-scope");
+    let dir = t.path();
+    let engine = Engine::default();
+    let act = |action| engine.perform(dir.to_str().unwrap(), action);
+    let selected = dir.join("work[1].txt");
+    let other = dir.join("work1.txt");
+    fs::write(&selected, "chosen").unwrap();
+    fs::write(&other, "other").unwrap();
+    assert!(act(Action::Discard { paths: vec!["work[1].txt".into()] }).ok);
+    assert!(!selected.exists());
+    assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    assert!(act(Action::Undo).ok);
+    assert_eq!(fs::read_to_string(&selected).unwrap(), "chosen");
+    assert!(act(Action::DiscardAll).ok);
+    assert!(!selected.exists() && !other.exists());
+    assert!(act(Action::Undo).ok);
+    assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    assert_eq!(fs::read_to_string(&selected).unwrap(), "chosen");
+}

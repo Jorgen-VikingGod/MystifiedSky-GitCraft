@@ -3874,7 +3874,10 @@ impl Engine {
         self.check_discard_locks(dir, paths)?;
         self.protect_stash_cleanup(dir)?;
         // Keep an automatic stash so the discard can be undone.
-        let mut a = vec!["--literal-pathspecs", "stash", "push", "--include-untracked", "-m", subject];
+        // Engine::git adds --literal-pathspecs for a selected list after "--".
+        // With no list that flag also reaches Git's internal clean command
+        // and leaves the saved untracked files in the working tree.
+        let mut a = vec!["stash", "push", "--include-untracked", "-m", subject];
         if let Some(p) = paths {
             let status = git::try_status(dir).map_err(|error| git::GitOut::failed(&error))?;
             if status.unstaged.iter().any(|entry| entry.status == 'R' && p.contains(&entry.path.as_str())) {
