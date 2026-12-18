@@ -1,0 +1,1 @@
+Branch cleanup and worktree removal now check that reviewed branches have not changed before deleting them. Remote deletion checks the server’s default branch, refuses multiple push destinations and follows custom fetch mappings.

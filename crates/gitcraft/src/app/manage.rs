@@ -8,7 +8,7 @@ use super::icons::{self, Icon};
 use super::theme::{GOOD, WARN, p};
 use super::widgets::{self, Kind, REMOVED};
 use egui::{CornerRadius, FontId, Rect, Sense, Ui, Vec2, pos2, vec2};
-use gitcraft_core::actions::{Action, RemoteBranch};
+use gitcraft_core::actions::Action;
 use gitcraft_core::manage::{CleanupBranch, CleanupExclusion, CleanupReview};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -121,7 +121,7 @@ fn headless_branch_cleanup_fits_results_and_keeps_actions_visible() {
     }
     let branches = (1..=19).map(|i| CleanupBranch {
         name: format!("topic-{i:02}"), time: 0, merged: true, patch_equivalent: false, upstream_gone: false,
-        upstream: format!("origin/topic-{i:02}"), remote: "origin".into(), remote_ref: format!("refs/heads/topic-{i:02}"),
+        upstream: format!("origin/topic-{i:02}"), tip: "1".repeat(40), remote_branch: None,
     }).collect();
     let list: Review = Default::default();
     app.dialog = Some(App::cleanup_review_dialog(1, String::new(), list.clone()));
@@ -449,7 +449,7 @@ impl App {
                             ui.add_sized([80.0, 20.0], egui::Label::new(egui::RichText::new(widgets::format_date(b.time, &fmt)).size(11.0).color(c.fg3)));
                             let upstream = if b.upstream_gone { tr!("workspaces-upstream-branch-gone", upstream = if b.upstream.is_empty() { tr!("workspaces-upstream") } else { &b.upstream }) } else if b.upstream.is_empty() { tr!("workspaces-none").into() } else { b.upstream.clone() };
                             ui.add_sized([110.0, 20.0], egui::Label::new(egui::RichText::new(upstream).size(11.0).color(c.fg2)).truncate());
-                            if !b.upstream.is_empty() && !b.upstream_gone {
+                            if !b.upstream.is_empty() && !b.upstream_gone && b.remote_branch.is_some() {
                                 let mut r = remotes.contains(&b.name);
                                 if widgets::checkbox(ui, &mut r, tr!("workspaces-delete-remote-option"), 11.0).tip(tr!("workspaces-also-delete-remote-branch", upstream = b.upstream)).clicked() {
                                     if r { remotes.insert(b.name.clone()) } else { remotes.remove(&b.name) };
@@ -469,10 +469,10 @@ impl App {
                 ui.add_space(ui.visuals().resize_corner_size + 4.0);
                 let n = picked.len();
                 if widgets::button(ui, Kind::Danger, None, &tr!("workspaces-delete-branches", count = n), 28.0, n > 0 && age_valid).clicked() {
-                    let names: Vec<String> = picked.iter().cloned().collect();
-                    // Each remote branch as reviewed here, so a changed upstream isn't deleted.
-                    let ups: Vec<RemoteBranch> = cleanup_candidates(&review).iter().filter(|b| picked.contains(&b.name) && remotes.contains(&b.name) && !b.upstream.is_empty() && !b.upstream_gone).map(|b| RemoteBranch { branch: b.name.clone(), remote: b.remote.clone(), reference: b.remote_ref.clone() }).collect();
-                    app.act(tab, Action::DeleteBranches { names, remotes: ups });
+                    let branches: Vec<_> = cleanup_candidates(&review).iter().filter(|b| picked.contains(&b.name)).cloned().collect();
+                    let selected = branches.iter().filter(|b| remotes.contains(&b.name) && b.remote_branch.is_some()
+                        && !b.upstream.is_empty() && !b.upstream_gone).map(|b| b.name.clone()).collect();
+                    app.act(tab, Action::DeleteBranches { branches, remotes: selected });
                     close = true;
                 }
                 if widgets::button(ui, Kind::Default, None, tr!("workspaces-cancel"), 28.0, true).clicked() {

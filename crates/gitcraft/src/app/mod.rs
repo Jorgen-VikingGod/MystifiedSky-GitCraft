@@ -1704,7 +1704,7 @@ mod tests {
         let linked_path = linked_path.to_str().unwrap();
         let linked_tab = app.repo_tab_id(linked_path);
         let worktree = |path: &str| gitcraft_core::git::Worktree {
-            path: path.into(), branch: String::new(), detached: false, locked: false, prunable: false,
+            path: path.into(), head: String::new(), branch: String::new(), detached: false, locked: false, prunable: false,
         };
         let view = app.repo_mut(tab).unwrap().view.as_mut().unwrap();
         view.data.worktrees = vec![worktree(path), worktree(linked_path)];
@@ -1798,7 +1798,11 @@ mod tests {
         let worktree = root.join("topic").to_string_lossy().into_owned();
         let tab = app.repo_tab_id(&repo);
         let action = Action::WorktreeRemoveAndBranch {
-            path: worktree.clone(), branch: "topic".into(), remote_branch: Some("origin/topic".into()),
+            path: worktree.clone(), branch: "topic".into(), expected: "1".repeat(40),
+            remote_branch: Some(gitcraft_core::actions::RemoteBranch {
+                tracking: "refs/remotes/origin/topic".into(), remote: "origin".into(), reference: "refs/heads/topic".into(),
+                oid: "1".repeat(40), config: String::new(),
+            }),
             stale_only: false, force: false,
         };
         app.handle(Msg::Acted {

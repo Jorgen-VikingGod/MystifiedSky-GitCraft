@@ -86,6 +86,7 @@ pub struct WorkStatus {
 #[derive(Clone, Debug, Serialize)]
 pub struct Worktree {
     pub path: String,
+    pub head: String,
     pub branch: String,
     pub detached: bool,
     pub locked: bool,
@@ -102,9 +103,11 @@ fn parse_worktrees(output: &str) -> Vec<Worktree> {
     output.split("\0\0").filter_map(|record| {
         let mut fields = record.split('\0');
         let path = fields.next()?.strip_prefix("worktree ")?.to_owned();
-        let mut worktree = Worktree { path, branch: String::new(), detached: false, locked: false, prunable: false };
+        let mut worktree = Worktree { path, head: String::new(), branch: String::new(), detached: false, locked: false, prunable: false };
         for field in fields {
-            if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+            if let Some(head) = field.strip_prefix("HEAD ") {
+                worktree.head = head.to_owned();
+            } else if let Some(branch) = field.strip_prefix("branch refs/heads/") {
                 worktree.branch = branch.to_owned();
             } else if field == "detached" {
                 worktree.branch = "(detached)".into();

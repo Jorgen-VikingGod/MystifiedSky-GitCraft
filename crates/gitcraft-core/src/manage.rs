@@ -366,8 +366,9 @@ pub fn gitflow_finish(dir: &Path, kind: &str, name: &str, keep: bool, tag_messag
     ok()
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CleanupBranch {
+    pub tip: String,
     pub name: String,
     pub time: i64,
     pub upstream: String,
@@ -375,10 +376,7 @@ pub struct CleanupBranch {
     pub merged: bool,
     pub patch_equivalent: bool,
     pub upstream_gone: bool,
-    #[serde(skip)]
-    pub remote: String,
-    #[serde(skip)]
-    pub remote_ref: String,
+    pub remote_branch: Option<crate::actions::RemoteBranch>,
 }
 
 pub(crate) fn default_branch(dir: &Path) -> Option<(String, String)> {
@@ -425,10 +423,11 @@ pub enum CleanupExclusion {
 pub fn cleanup_review(dir: &Path, detect_patches: bool) -> Result<CleanupReview, String> {
     let (target, default) = default_branch(dir)
         .ok_or(tr!("core-system-a-default-branch-could-not-be"))?;
-    let merged = git::run(dir, &["for-each-ref", "--merged", &target, "--format=%(refname)", "refs/heads/"]);
+    let merged = git::run(dir, &["for-each-ref", "--merged", &target, "--format=%(objectname)", "refs/heads/"]);
     if !merged.ok { return Err(merged.message()); }
     let merged: std::collections::HashSet<_> = merged.stdout.lines().collect();
-    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)%00", "refs/heads/"]);
+    let tracking = crate::actions::branch_deletion::TrackingRefs::read(dir)?;
+    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(worktreepath)%00%(upstream:track)%00", "refs/heads/"]);
     if !refs.ok { return Err(refs.message()); }
     let target_patches = if detect_patches {
         read_patch_ids(dir, &["log", "--first-parent", "--no-merges", "-n512", "--format=commit %H", "-p", "--no-ext-diff", "--no-textconv", &target])
@@ -441,6 +440,8 @@ pub fn cleanup_review(dir: &Path, detect_patches: bool) -> Result<CleanupReview,
         let reference = if first { reference } else { reference.strip_prefix('\n').ok_or(incomplete)? };
         first = false;
         if reference.is_empty() { break; }
+        let tip = fields.next().ok_or(incomplete)?;
+        let upstream_ref = fields.next().ok_or(incomplete)?;
         let time = fields.next().ok_or(incomplete)?;
         let remote = fields.next().ok_or(incomplete)?;
         let remote_ref = fields.next().ok_or(incomplete)?;
@@ -459,11 +460,12 @@ pub fn cleanup_review(dir: &Path, detect_patches: bool) -> Result<CleanupReview,
             Some(branch) if branch != default && !remote.is_empty() && remote != "." => format!("{remote}/{branch}"),
             _ => String::new(),
         };
-        let merged = merged.contains(reference);
+        let merged = merged.contains(tip);
+        let remote_branch = tracking.upstream(upstream_ref, remote, remote_ref);
         let patch_equivalent = detect_patches && !merged && crate::read_jobs::check().is_ok()
             && patch_equivalent(dir, &target, reference, &target_patches);
         review.candidates.push(CleanupBranch { name: name.into(), time: time.parse().unwrap_or_default(), upstream, merged,
-            patch_equivalent, upstream_gone: track == "[gone]", remote: remote.into(), remote_ref: remote_ref.into() });
+            patch_equivalent, upstream_gone: track == "[gone]", tip: tip.into(), remote_branch });
     }
     Ok(review)
 }

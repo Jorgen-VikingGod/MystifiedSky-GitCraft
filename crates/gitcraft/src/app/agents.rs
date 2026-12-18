@@ -324,7 +324,7 @@ impl App {
         };
         let mut worktrees: Vec<Worktree> = v.data.worktrees.clone();
         if !worktrees.iter().any(|w| same_folder(&w.path, &v.path)) {
-            worktrees.insert(0, Worktree { path: v.path.clone(), branch: v.data.head_branch.clone().unwrap_or_default(), detached: v.data.head_branch.is_none(), locked: false, prunable: false });
+            worktrees.insert(0, Worktree { path: v.path.clone(), head: v.data.head_sha.clone(), branch: v.data.head_branch.clone().unwrap_or_default(), detached: v.data.head_branch.is_none(), locked: false, prunable: false });
         }
         let roots: Vec<String> = worktrees.iter().map(|w| w.path.clone()).collect();
         let key = roots.join("\n");
@@ -757,7 +757,7 @@ mod tests {
 
     #[test]
     fn agent_reports_use_the_most_specific_worktree_boundary() {
-        let make = |path: &str| Worktree { path: path.into(), branch: String::new(), detached: false, locked: false, prunable: false };
+        let make = |path: &str| Worktree { path: path.into(), head: String::new(), branch: String::new(), detached: false, locked: false, prunable: false };
         let worktrees = [make("C:/repo"), make("C:/repo/worktrees/test")];
         assert_eq!(worktree_for_agent("c:\\REPO\\worktrees\\test\\src", &worktrees).unwrap().path, worktrees[1].path);
         assert_eq!(worktree_for_agent("C:/repo/worktrees/testing", &worktrees).unwrap().path, worktrees[0].path);

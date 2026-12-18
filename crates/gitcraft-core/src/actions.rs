@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod pull_guard;
+pub(crate) mod branch_deletion;
+pub use branch_deletion::RemoteBranch;
 
 /// Exact local and remote state reviewed before a destructive push.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,15 +236,6 @@ pub enum CheckoutChanges {
     Discard([u8; 32]),
 }
 
-/// A remote branch to delete, as it was reviewed: the local branch it is the upstream of, the
-/// remote, and the branch's name there (`refs/heads/...`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct RemoteBranch {
-    pub branch: String,
-    pub remote: String,
-    pub reference: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecomposeSource {
     pub base: String,
@@ -281,7 +274,7 @@ pub enum Action {
     CreateBranch { name: String, at: Option<String>, checkout: bool },
     DeleteBranch { name: String },
     DeleteMergedLocal { name: String, expected: String },
-    DeleteRemoteBranch { remote_branch: String },
+    DeleteRemoteBranch { remote_branch: String, expected: String },
     /// Delete a local branch and the remote branch it tracks (`remote_branch`, as reviewed in the menu).
     DeleteBranchAndRemote { name: String, remote_branch: String },
     RenameBranch { old: String, new: String },
@@ -350,7 +343,7 @@ pub enum Action {
     RemoteRemove { name: String },
     WorktreeAdd { path: String, branch: String, new_branch: bool, start: Option<String> },
     WorktreeRemove { path: String, force: bool, #[serde(default)] stale_only: bool },
-    WorktreeRemoveAndBranch { path: String, branch: String, remote_branch: Option<String>, stale_only: bool, #[serde(default)] force: bool },
+    WorktreeRemoveAndBranch { path: String, branch: String, expected: String, remote_branch: Option<RemoteBranch>, stale_only: bool, #[serde(default)] force: bool },
     WorktreeLock { path: String, message: String },
     WorktreeUnlock { path: String },
     SubmoduleAdd { url: String, path: String },
@@ -360,7 +353,7 @@ pub enum Action {
     SubmoduleRemove { path: String },
     /// "Clean Up Local Branches": delete local branches and, optionally, their remote branches.
     /// Delete local branches, and the remote branches reviewed with them.
-    DeleteBranches { names: Vec<String>, remotes: Vec<RemoteBranch> },
+    DeleteBranches { branches: Vec<crate::manage::CleanupBranch>, remotes: Vec<String> },
     GitflowInit { config: crate::manage::GitflowConfig },
     LfsInstall,
     /// "Compose commits with AI": commit the given groups of files one after another.
@@ -1395,8 +1388,8 @@ impl Engine {
         let dir = Path::new(repo);
         let operation = crate::operation::lock_for(dir);
         let _guard = operation.lock().unwrap_or_else(|e| e.into_inner());
-        if let Action::WorktreeRemoveAndBranch { path, branch, remote_branch, stale_only, force } = action {
-            let (removed, result) = self.remove_worktree_and_branch(repo, dir, &path, &branch, remote_branch, stale_only, force);
+        if let Action::WorktreeRemoveAndBranch { path, branch, expected, remote_branch, stale_only, force } = action {
+            let (removed, result) = self.remove_worktree_and_branch(repo, dir, &path, &branch, &expected, remote_branch, stale_only, force);
             return if removed { DesktopActionResult::WorktreeRemoved(result) } else { DesktopActionResult::Performed(result) };
         }
         if let Some(path) = self.checkout_worktree(dir, &action) {
@@ -1744,60 +1737,26 @@ impl Engine {
                 }
                 done(o, &tr!("core-git-deleted", name = name))
             }
-            Action::DeleteRemoteBranch { remote_branch } => {
-                let Some((remote, name)) = split_remote_branch(dir, &remote_branch) else {
-                    return done(git::GitOut::failed(tr!("core-git-the-remote-branch-is-no-longer")), "");
-                };
-                let reference = format!("refs/heads/{name}");
-                if !git::run(dir, &["check-ref-format", &reference]).ok { return done(git::GitOut::failed(tr!("core-git-the-remote-branch-name-is-invalid")), ""); }
-                done(self.job(repo, "push", dir, &["push", "--delete", "--", remote, &reference]), &tr!("core-git-deleted-2", remote_branch = remote_branch))
+            Action::DeleteRemoteBranch { remote_branch, expected } => {
+                let plan = RemoteBranch::from_tracking(dir, &remote_branch, expected)
+                    .and_then(|branch| self.prepare_remote_delete(repo, dir, branch, None));
+                let plan = match plan { Ok(plan) => plan, Err(message) => return ActionResult { ok: false, message } };
+                done(self.delete_remote(repo, dir, plan), &tr!("core-git-deleted-2", remote_branch = remote_branch))
             }
             Action::DeleteBranchAndRemote { name, remote_branch } => {
-                // Only the remote branch the menu showed: if the upstream changed since, nothing is deleted.
-                let upstream = git::run(dir, &["rev-parse", "--symbolic-full-name", "--verify", &format!("{name}@{{upstream}}")]);
-                if !upstream.ok || upstream.stdout.trim() != format!("refs/remotes/{remote_branch}") {
+                let Some(branch) = RemoteBranch::review(dir, &name).filter(|b| b.name() == remote_branch) else {
                     return done(git::GitOut::failed(tr!("core-git-the-branchs-upstream-changed-refresh-and")), "");
-                }
-                // The upstream's own remote and branch from the branch's configuration: the short name can be
-                // ambiguous when remote names overlap (`origin` and `origin/fork`). Several entries are refused, as
-                // Git and `config --get` would disagree on which one is the upstream.
-                let entries = |key: &str| git::run(dir, &["config", "--get-all", &format!("branch.{name}.{key}")]).stdout.lines().map(str::to_owned).collect::<Vec<_>>();
-                let (remotes, merges) = (entries("remote"), entries("merge"));
-                let ([remote], [reference]) = (remotes.as_slice(), merges.as_slice()) else {
-                    return done(git::GitOut::failed(tr!("core-git-the-branchs-upstream-configuration-has-several")), "");
                 };
-                if remote.is_empty() || remote == "." || !reference.starts_with("refs/heads/") || !git::run(dir, &["check-ref-format", reference]).ok {
-                    return done(git::GitOut::failed(tr!("core-git-the-branchs-upstream-isnt-a-remote")), "");
-                }
-                // One push destination, used both to check the default branch and to delete, so a separate `pushurl`
-                // (or several) can't make them reach different repositories.
-                let urls = git::run(dir, &["remote", "get-url", "--push", "--all", "--", remote]);
-                let urls: Vec<&str> = urls.stdout.lines().filter(|url| !url.is_empty()).collect();
-                let [url] = urls.as_slice() else {
-                    return done(git::GitOut::failed(&tr!("core-git-pushes-to-several-or-no-addresses", remote = remote, remote_branch = remote_branch)), "");
+                let plan = match self.prepare_remote_delete(repo, dir, branch, Some(&name)) {
+                    Ok(plan) => plan,
+                    Err(message) => return ActionResult { ok: false, message },
                 };
-                // Never the remote's default branch. The remote itself is asked, as the clone's
-                // refs/remotes/<remote>/HEAD can be missing or stale; if the default can't be told, nothing is deleted.
-                let head = self.job(repo, "ls-remote", dir, &["ls-remote", "--symref", "--", url, "HEAD"]);
-                if !head.ok {
-                    return done(git::GitOut::failed(&tr!("core-git-could-not-check-s-default-branch", remote = remote, message = head.message())), "");
-                }
-                let Some(default) = head.stdout.lines().find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD").map(str::to_owned)) else {
-                    return done(git::GitOut::failed(&tr!("core-git-doesnt-report-a-default-branch-so", remote = remote, remote_branch = remote_branch)), "");
-                };
-                if default == *reference {
-                    return done(git::GitOut::failed(&tr!("core-git-is-the-remotes-default-branch-delete", remote_branch = remote_branch, name = name)), "");
-                }
                 let local = self.perform_locked(repo, Action::DeleteBranch { name: name.clone() });
-                if !local.ok {
-                    return local;
-                }
-                let deleted = self.job(repo, "push", dir, &["push", "--delete", "--", url, reference]);
+                if !local.ok { return local; }
+                let deleted = self.delete_remote(repo, dir, plan);
                 if !deleted.ok {
                     return ActionResult { ok: false, message: tr!("core-git-deleted-locally-could-not-delete", name = name, remote_branch = remote_branch, message = deleted.message()) };
                 }
-                // A push to a URL doesn't update the remote-tracking branch, so drop it as a push to the remote would.
-                let _ = git::run(dir, &["update-ref", "-d", &format!("refs/remotes/{remote_branch}")]);
                 ActionResult { ok: true, message: tr!("core-git-deleted-and", name = name, remote_branch = remote_branch) }
             }
             Action::RenameBranch { old, new } => {
@@ -2417,8 +2376,8 @@ impl Engine {
             Action::WorktreeRemove { path, force, stale_only } => {
                 self.remove_worktree(dir, &path, force, stale_only)
             }
-            Action::WorktreeRemoveAndBranch { path, branch, remote_branch, stale_only, force } => {
-                self.remove_worktree_and_branch(repo, dir, &path, &branch, remote_branch, stale_only, force).1
+            Action::WorktreeRemoveAndBranch { path, branch, expected, remote_branch, stale_only, force } => {
+                self.remove_worktree_and_branch(repo, dir, &path, &branch, &expected, remote_branch, stale_only, force).1
             }
             Action::WorktreeLock { path, message } => {
                 let o = if message.trim().is_empty() { self.git(dir, &["worktree", "lock", &path]) } else { self.git(dir, &["worktree", "lock", "--reason", message.trim(), &path]) };
@@ -2462,41 +2421,8 @@ impl Engine {
                 }
                 done(self.git(dir, &["rm", "--", &path]), &tr!("core-git-removed-submodule", path = path))
             }
-            Action::DeleteBranches { names, remotes } => {
-                let reviewed = crate::manage::cleanup_list(dir);
-                let mut failed = Vec::new();
-                let mut remote_targets = HashMap::new();
-                for n in &names {
-                    let Some(branch) = reviewed.iter().find(|branch| branch.name == *n) else { failed.push(n.clone()); continue; };
-                    let sha = self.rev(dir, &format!("refs/heads/{n}"));
-                    let config=match branch_config(dir,n) {Ok(config)=>config,Err(_)=>{failed.push(n.clone());continue;}};
-                    if self.git(dir, &["branch", "-D", "--", n]).ok {
-                        self.push_undo(repo, UndoRec::DeleteBranch { name: n.clone(), sha, config });
-                        if !branch.upstream.is_empty() && !branch.upstream_gone { remote_targets.insert(branch.name.as_str(), (&branch.remote, &branch.remote_ref)); }
-                    } else {
-                        failed.push(n.clone());
-                    }
-                }
-                for r in &remotes {
-                    // Only the remote branch that was reviewed: if the branch's upstream changed
-                    // since, nothing is deleted on the remote.
-                    let Some((remote, reference)) = remote_targets.get(r.branch.as_str()) else { failed.push(r.branch.clone()); continue; };
-                    if **remote != r.remote || **reference != r.reference {
-                        failed.push(tr!("core-git-its-upstream-changed", branch = r.branch));
-                        continue;
-                    }
-                    let default = git::run(dir, &["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")]);
-                    let default_ref = default.stdout.trim().strip_prefix(&format!("refs/remotes/{remote}/")).map(|branch| format!("refs/heads/{branch}"));
-                    if default_ref.as_deref() == Some(reference.as_str()) || !self.job(repo, "push", dir, &["push", "--delete", "--", remote, reference]).ok {
-                        failed.push(r.branch.clone());
-                    }
-                }
-                if failed.is_empty() {
-                    ActionResult { ok: true, message: tr!("core-git-deleted-branches", count = names.len() + remotes.len()) }
-                } else {
-                    ActionResult { ok: false, message: tr!("core-git-could-not-delete-2", failed = failed.join(", ")) }
-                }
-            }
+            Action::DeleteBranches { branches, remotes } => self.delete_branches(repo, dir, branches, remotes)
+                .unwrap_or_else(|message| ActionResult { ok: false, message }),
             Action::ExternalDiff { file, staged, tool } => {
                 let mut a = vec!["--literal-pathspecs".to_string(), "difftool".into(), "-y".into()];
                 if staged {
@@ -3133,7 +3059,8 @@ impl Engine {
         dir: &Path,
         path: &str,
         branch: &str,
-        remote_branch: Option<String>,
+        expected: &str,
+        remote_branch: Option<RemoteBranch>,
         stale_only: bool,
         force: bool,
     ) -> (bool, ActionResult) {
@@ -3142,30 +3069,40 @@ impl Engine {
             Err(message) => return (false, ActionResult { ok: false, message }),
         };
         let Some(worktree) = worktrees.iter().skip(1).find(|worktree| {
-            worktree.has_branch(branch) && crate::worktrees::same_path(Path::new(&worktree.path), &dir.join(path))
+            worktree.has_branch(branch) && valid_undo_oid(expected) && worktree.head == expected
+                && crate::worktrees::same_path(Path::new(&worktree.path), &dir.join(path))
         }) else {
             let message = tr!("core-git-this-worktree-or-its-branch-changed").into();
             return (false, ActionResult { ok: false, message });
         };
-        if let Some(remote) = &remote_branch {
-            let upstream = self.git(dir, &["rev-parse", "--symbolic-full-name", "--verify", &format!("{branch}@{{upstream}}")]);
-            if !upstream.ok || upstream.stdout.trim() != format!("refs/remotes/{remote}") {
+        let plan = if let Some(remote) = remote_branch {
+            if RemoteBranch::review(dir, branch).as_ref() != Some(&remote) {
                 let message = tr!("core-git-the-branchs-upstream-changed-refresh-and-2").into();
                 return (false, ActionResult { ok: false, message });
             }
-        }
+            let plan = match self.prepare_remote_delete(repo, dir, remote, Some(branch)) {
+                Ok(plan) => plan,
+                Err(message) => return (false, ActionResult { ok: false, message }),
+            };
+            // The network check may have taken time. Confirm the checkout again before removing it.
+            if !git::try_worktrees(dir).is_ok_and(|trees| trees.iter().skip(1).any(|w| {
+                w.path == worktree.path && w.has_branch(branch) && w.head == expected
+            })) {
+                return (false, ActionResult { ok: false, message: tr!("core-git-this-worktree-or-its-branch-changed").into() });
+            }
+            Some(plan)
+        } else { None };
         let removal = self.remove_worktree(dir, &worktree.path, force, stale_only);
         if !removal.ok {
             return (false, removal);
         }
-        let local = self.perform_locked(repo, Action::DeleteBranch { name: branch.to_owned() });
-        if !local.ok {
-            return (true, ActionResult { ok: false, message: tr!("core-git-could-not-delete-3", message = removal.message, branch = branch, detail = local.message) });
+        if let Err(detail) = self.delete_reviewed_local(repo, dir, branch, expected) {
+            return (true, ActionResult { ok: false, message: tr!("core-git-could-not-delete-3", message = removal.message, branch = branch, detail = detail) });
         }
-        if let Some(remote_branch) = remote_branch {
-            let remote = self.perform_locked(repo, Action::DeleteRemoteBranch { remote_branch });
+        if let Some(plan) = plan {
+            let remote = self.delete_remote(repo, dir, plan);
             if !remote.ok {
-                return (true, ActionResult { ok: false, message: tr!("core-git-deleted-locally-could-not-delete-the", message = removal.message, branch = branch, detail = remote.message) });
+                return (true, ActionResult { ok: false, message: tr!("core-git-deleted-locally-could-not-delete-the", message = removal.message, branch = branch, detail = remote.message()) });
             }
         }
         (true, ActionResult { ok: true, message: tr!("core-git-deleted-4", message = removal.message, branch = branch) })
@@ -5239,7 +5176,7 @@ mod tests {
         assert!(e.perform(&repo, Action::CreateBranch { name: "old-work".into(), at: None, checkout: false }).ok);
         let list = crate::manage::cleanup_list(&d);
         assert!(list.iter().any(|b| b.name == "old-work" && b.merged));
-        assert!(e.perform(&repo, Action::DeleteBranches { names: vec!["old-work".into()], remotes: vec![] }).ok);
+        assert!(e.perform(&repo, Action::DeleteBranches { branches: list.into_iter().filter(|b| b.name == "old-work").collect(), remotes: vec![] }).ok);
         assert!(!crate::manage::cleanup_list(&d).iter().any(|b| b.name == "old-work"));
         assert!(e.perform(&repo, Action::Undo).ok);
         assert!(crate::manage::cleanup_list(&d).iter().any(|b| b.name == "old-work"));

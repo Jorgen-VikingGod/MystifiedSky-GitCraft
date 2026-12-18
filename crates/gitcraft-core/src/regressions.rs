@@ -3,6 +3,8 @@
 use crate::{actions::{Action, Engine}, git};
 use std::path::Path;
 
+mod branch_deletion;
+
 #[test]
 fn auto_fetch_shows_remote_main_while_another_branch_is_checked_out() {
     let author = fixture("gitcraft-remote-author-");
@@ -691,7 +693,7 @@ fn removes_only_the_selected_stale_worktree_and_keeps_its_files() {
     });
     assert!(!forced.ok && stale.join("keep.txt").is_file());
     let result = engine.perform_for_desktop(&dir.to_string_lossy(), Action::WorktreeRemoveAndBranch {
-        path: selected.path, branch: "stale".into(), remote_branch: None, stale_only: true, force: false,
+        path: selected.path, branch: "stale".into(), expected: selected.head, remote_branch: None, stale_only: true, force: false,
     });
     let crate::actions::DesktopActionResult::WorktreeRemoved(result) = result else {
         panic!("the desktop must be told the worktree was removed");
@@ -720,12 +722,13 @@ fn refused_worktree_removal_keeps_both_branches() {
     run(&["init", "--bare", "-q", remote.to_str().unwrap()]);
     run(&["remote", "add", "origin", remote.to_str().unwrap()]);
     run(&["worktree", "add", "-qb", "topic", worktree.to_str().unwrap()]);
-    run(&["push", "-qu", "origin", "topic"]);
+    run(&["push", "-qu", "origin", "main", "topic"]);
+    run(&["--git-dir", remote.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
     std::fs::write(worktree.join("keep.txt"), b"local work").unwrap();
 
     let engine = Engine::default();
     let remove = || Action::WorktreeRemoveAndBranch {
-        path: worktree.to_str().unwrap().to_owned(), branch: "topic".into(), remote_branch: Some("origin/topic".into()), stale_only: false, force: false,
+        path: worktree.to_str().unwrap().to_owned(), branch: "topic".into(), expected: head(dir), remote_branch: crate::actions::RemoteBranch::review(dir, "topic"), stale_only: false, force: false,
     };
     let result = engine.perform(&dir.to_string_lossy(), remove());
     assert!(!result.ok);
@@ -2292,7 +2295,7 @@ fn deleted_branch_undo_restores_configuration_and_refuses_external_changes() {
         let settings=[("remote","origin"),("merge","refs/heads/published"),("pushRemote","secondary"),("rebase","true"),("description","first line\nsecond line")];
         for (key,value) in settings {assert!(git::run(d,&["config",&format!("branch.feature.{key}"),value]).ok);}
         let engine=Engine::default();let repo=d.to_string_lossy();
-        let action=if bulk {Action::DeleteBranches {names:vec!["feature".into()],remotes:vec![]}} else {Action::DeleteBranch {name:"feature".into()}};
+        let action=if bulk {Action::DeleteBranches {branches:crate::manage::cleanup_list(d),remotes:vec![]}} else {Action::DeleteBranch {name:"feature".into()}};
         assert!(engine.perform(&repo,action).ok);assert!(engine.perform(&repo,Action::Undo).ok);
         assert_eq!(git::run(d,&["rev-parse","refs/heads/feature"]).stdout.trim(),tip);
         for (key,value) in settings {assert_eq!(git::run(d,&["config","--get",&format!("branch.feature.{key}")]).stdout.trim_end(),value);}

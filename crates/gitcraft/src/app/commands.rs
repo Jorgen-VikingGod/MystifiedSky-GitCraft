@@ -6,7 +6,7 @@ use super::dialogs::{Body, Dialog, Field, FieldKind, Values};
 use super::prefs_ui::Target;
 use super::repo::{HistoryMode, HistoryTarget, Selection};
 use super::widgets::Kind;
-use gitcraft_core::actions::Action;
+use gitcraft_core::actions::{Action, RemoteBranch};
 use gitcraft_core::git::{HistoryFilter, RefKind};
 use gitcraft_core::worktrees::{self, CreationCheck, RemovalState};
 use std::collections::{BTreeMap, HashMap};
@@ -830,10 +830,11 @@ impl App {
         self.dialog = Some(dialog);
         self.spawn(move || {
             let review = worktrees::review_removal(Path::new(&repo), &path);
+            let upstream = branch.as_deref().and_then(|name| RemoteBranch::review(Path::new(&repo), name));
             super::Msg::Apply(Box::new(move |app| {
                 if !app.finish_worktree_check(token, tab, &repo) { return }
                 match review {
-                    Ok((worktree, state)) => app.confirm_worktree_removal(tab, worktree, state, branch),
+                    Ok((worktree, state)) => app.confirm_worktree_removal(tab, worktree, state, branch, upstream),
                     Err(error) => app.dialog = Some(Dialog::new(tr!("commands-could-not-check-worktree"), Body::Text(error))),
                 }
             }))
@@ -846,7 +847,7 @@ impl App {
         self.repo(tab).is_some_and(|open| open.path == repo)
     }
 
-    fn confirm_worktree_removal(&mut self, tab: u64, worktree: gitcraft_core::git::Worktree, state: RemovalState, branch: Option<String>) {
+    fn confirm_worktree_removal(&mut self, tab: u64, worktree: gitcraft_core::git::Worktree, state: RemovalState, branch: Option<String>, upstream: Option<RemoteBranch>) {
         let wt = worktree.path;
         let (intro, stale_only) = match state {
             RemovalState::Locked => {
@@ -877,16 +878,15 @@ impl App {
             }));
             return;
         };
-        let upstream = self.repo(tab).and_then(|r| r.view.as_ref()).and_then(|v| v.data.refs.iter().find(|r| r.kind == gitcraft_core::git::RefKind::Local && r.name == branch).map(|r| r.upstream.clone())).filter(|u| !u.is_empty());
         let mut fields = vec![Field::new("local", &tr!("commands-also-delete-the-branch", branch = branch), FieldKind::Check)];
         if let Some(up) = &upstream {
-            fields.push(Field::new("remote", &tr!("commands-also-delete-from-the-remote", upstream = up), FieldKind::Check).when("local"));
+            fields.push(Field::new("remote", &tr!("commands-also-delete-from-the-remote", upstream = up.name()), FieldKind::Check).when("local"));
         }
         let d = Dialog::new(tr!("commands-remove-worktree-2"), Body::Form { intro, fields, grid: false })
             .choice(label, Kind::Danger, move |app, values| {
                 let action = if values.flag("local") {
                     Action::WorktreeRemoveAndBranch {
-                        path: wt, branch, stale_only, force: false,
+                        path: wt, branch, expected: worktree.head, stale_only, force: false,
                         remote_branch: upstream.filter(|_| values.flag("remote")),
                     }
                 } else {
@@ -921,7 +921,7 @@ impl App {
             Action::WorktreeRemoveAndBranch { path, branch, remote_branch, .. } => {
                 let mut branches = tr!("commands-local-branch-will-also-be-deleted", branch = branch);
                 if let Some(remote_branch) = remote_branch {
-                    branches.push_str(&tr!("commands-remote-branch-will-also-be-deleted", remote_branch = remote_branch));
+                    branches.push_str(&tr!("commands-remote-branch-will-also-be-deleted", remote_branch = remote_branch.name()));
                 }
                 (path, branches)
             }

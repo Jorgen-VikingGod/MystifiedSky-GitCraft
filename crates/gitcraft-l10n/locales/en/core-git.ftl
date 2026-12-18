@@ -516,3 +516,8 @@ core-git-stage-all-unmerged = Resolve the conflicts before staging all files. Yo
 core-git-finish-before-bulk-change = Finish or abort the current Git operation before discarding or unstaging changes.
 core-git-check-ignored-reset = Cannot safely reset over ignored files. Check ignored paths in the target commit before retrying.
 core-git-preserve-index-before-history = Stash or commit staged changes before undoing or redoing this operation. Your staged changes were kept.
+
+core-git-cleanup-review-changed = { $branch } changed after review. Review the branches again before deleting them.
+core-git-remote-delete-changed = The tip or destination of { $branch } changed. Fetch and review the branch again before deleting it.
+core-git-remote-delete-default = { $branch } is the remote’s default branch. Change the default branch on the hosting service before deleting it.
+core-git-ambiguous-remote-source = The fetch rules do not identify one source branch. Check the remote’s fetch settings before deleting this branch.

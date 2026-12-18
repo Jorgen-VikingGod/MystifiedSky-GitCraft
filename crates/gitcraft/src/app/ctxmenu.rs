@@ -461,8 +461,9 @@ impl App {
             }
         } else {
             let n = name.clone();
+            let expected = r.sha.clone();
             items.push(danger(tr!("commands-delete", name = name), move |app| {
-                app.confirm_act(tab, &tr!("commands-delete-from-the-remote", branch = n), tr!("commands-this-removes-the-branch-on-the"), tr!("commands-delete-3"), Action::DeleteRemoteBranch { remote_branch: n.clone() })
+                app.confirm_act(tab, &tr!("commands-delete-from-the-remote", branch = n), tr!("commands-this-removes-the-branch-on-the"), tr!("commands-delete-3"), Action::DeleteRemoteBranch { remote_branch: n.clone(), expected: expected.clone() })
             }));
         }
         items.push(Entry::Separator);
@@ -1168,7 +1169,7 @@ mod tests {
             path: "/repo/main".into(), name: "main".into(),
             data: gitcraft_core::git::RepoData {
                 worktrees: vec![gitcraft_core::git::Worktree {
-                    path: "/repo/linked".into(), branch: "dev".into(), detached: false, locked: false, prunable: false,
+                    path: "/repo/linked".into(), head: String::new(), branch: "dev".into(), detached: false, locked: false, prunable: false,
                 }],
                 ..Default::default()
             },
