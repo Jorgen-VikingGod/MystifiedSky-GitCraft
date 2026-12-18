@@ -1,0 +1,1 @@
+Hunk actions now target the selected copy of repeated text, preserve separate mode changes and support staging individual deletions. Untracked diffs show missing final newlines. Reverting a hunk respects CRLF checkouts, and undo and redo check the original checkout and line position.

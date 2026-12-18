@@ -388,6 +388,8 @@ fn feature_wsl_paths_preserve_distro_and_linux_filename() {
     assert!(wsl_location(Path::new(r"\\work\Ubuntu\repo")).is_none());
 }
 
+mod hunk_guards;
+
 fn fixture(label: &str) -> tempfile::TempDir {
     let folder = tempfile::Builder::new().prefix(label).tempdir().unwrap();
     for args in [vec!["init", "-q", "-b", "main"], vec!["config", "core.autocrlf", "false"], vec!["config", "user.name", "Test"], vec!["config", "user.email", "test@example.com"], vec!["config", "commit.gpgsign", "false"]] {

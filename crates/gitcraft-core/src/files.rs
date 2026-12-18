@@ -410,11 +410,21 @@ pub fn partial_patch(diff: &str, hunk: usize, lines: Option<&[usize]>, reverse: 
     if diff.lines().filter(|line| line.starts_with("diff --git ")).count() > 1 { return None; }
     let (head, hunks) = split_diff(diff);
     let h = hunks.get(hunk)?;
-    // Reversing a content selection must keep a staged rename, and a
-    // partially retained addition is now an edit of the destination file.
-    let mut out = if reverse && (head.lines().any(|l| l.starts_with("rename to "))
-        || head.lines().any(|l| l.starts_with("new file mode ")) && h.lines.iter().enumerate()
-            .any(|(i,l)| l.starts_with('+') && lines.is_some_and(|ls| !ls.contains(&i)))) {
+    // Turn a partial creation/deletion into an edit of the surviving
+    // file. Content selections must not also change modes or undo a rename.
+    let retained = |sign| h.lines.iter().enumerate()
+        .any(|(i, l)| l.starts_with(sign) && lines.is_some_and(|ls| !ls.contains(&i)));
+    let mut header = if !reverse && head.lines().any(|l| l.starts_with("deleted file mode ")) && retained('-') {
+        let from = head.lines().find_map(|l| l.strip_prefix("--- "))?;
+        let to = if let Some(path) = from.strip_prefix("a/") {
+            format!("b/{path}")
+        } else {
+            format!("\"b/{}", from.strip_prefix("\"a/")?)
+        };
+        format!("--- {from}\n+++ {to}\n")
+    } else if head.lines().any(|l| l.starts_with("old mode "))
+        || reverse && (head.lines().any(|l| l.starts_with("rename to "))
+            || head.lines().any(|l| l.starts_with("new file mode ")) && retained('+')) {
         let to = head.lines().find_map(|l| l.strip_prefix("+++ "))?;
         let from = if let Some(path) = to.strip_prefix("b/") {
             format!("a/{path}")
@@ -423,8 +433,7 @@ pub fn partial_patch(diff: &str, hunk: usize, lines: Option<&[usize]>, reverse: 
         };
         format!("--- {from}\n+++ {to}\n")
     } else { head };
-    out.push_str(&h.header);
-    out.push('\n');
+    let mut out = String::new();
     let mut previous_written = false;
     let mut converted = false;
     for (i, l) in h.lines.iter().enumerate() {
@@ -458,7 +467,20 @@ pub fn partial_patch(diff: &str, hunk: usize, lines: Option<&[usize]>, reverse: 
         out.push('\n');
         previous_written = true;
     }
-    Some(out)
+    // Git locates a hunk using the destination range. Earlier hunks in
+    // this diff are absent, so both sides start at the preimage offset.
+    let (ranges, suffix) = h.header.strip_prefix("@@ -")?.split_once(" @@")?;
+    let (old, new) = ranges.split_once(" +")?;
+    let source = if reverse { new } else { old };
+    let (start, count) = source.split_once(',').unwrap_or((source, "1"));
+    let offset = start.parse::<usize>().ok()?.checked_sub(usize::from(count != "0"))?;
+    let old_count = out.lines().filter(|l| l.starts_with([' ', '-'])).count();
+    let new_count = out.lines().filter(|l| l.starts_with([' ', '+'])).count();
+    let old_start = offset.checked_add(usize::from(old_count != 0))?;
+    let new_start = offset.checked_add(usize::from(new_count != 0))?;
+    header.push_str(&format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@{suffix}\n"));
+    header.push_str(&out);
+    Some(header)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
@@ -588,7 +610,7 @@ pub fn check_hunks_exact(text: &str, patch: &str, reverse: bool) -> Result<(), S
         if position < 0 {
             return Err(tr!("core-system-hunk-at-line-did-not-apply", start = start));
         }
-        let at = (position as usize).min(file.len());
+        let at = position as usize;
         let end = at.checked_add(pre.len()).ok_or(tr!("core-system-hunk-range-overflow"))?;
         if file.get(at..end) != Some(pre.as_slice()) {
             return Err(tr!("core-system-hunk-at-line-did-not-apply", start = start));
@@ -598,6 +620,19 @@ pub fn check_hunks_exact(text: &str, patch: &str, reverse: bool) -> Result<(), S
         shift += delta;
     }
     Ok(())
+}
+
+/// Check the same representation Git compares, including checkout line-ending conversion.
+pub(crate) fn check_worktree_hunk(dir: &Path, file: &str, patch: &str, reverse: bool) -> Result<(), String> {
+    let mut text = match std::fs::read_to_string(repo_file(dir, file)?) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.to_string()),
+    };
+    if text.contains("\r\n") && normalizes_worktree_crlf(dir, file) {
+        text = text.replace("\r\n", "\n");
+    }
+    check_hunks_exact(&text, patch, reverse)
 }
 
 pub fn apply_patch(dir: &Path, patch: &str, cached: bool, reverse: bool) -> Result<(), String> {
@@ -1501,7 +1536,7 @@ world
     fn whole_hunk_patch() {
         let p = partial_patch(DIFF, 1, None, false).unwrap();
         assert!(p.starts_with("diff --git"));
-        assert!(p.contains("@@ -9,1 +10,1 @@\n-x\n+y\n"));
+        assert!(p.contains("@@ -9,1 +9,1 @@\n-x\n+y\n"));
         assert!(!p.contains("+new"));
     }
 

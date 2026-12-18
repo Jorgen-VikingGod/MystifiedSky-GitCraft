@@ -1553,6 +1553,11 @@ fn file_diff_impl(dir: &Path, src: &DiffSource, path: &str, untracked: bool, par
                 t.push_str(l);
                 t.push('\n');
             }
+            if !s.is_empty() && !s.ends_with('\n') {
+                t.push_str("\\ ");
+                t.push_str(tr!("diff-formatter-no-final-newline"));
+                t.push('\n');
+            }
             t
         }
         _ => diff_text_impl(dir, src, path, parent, options, false, original).unwrap_or_default(),

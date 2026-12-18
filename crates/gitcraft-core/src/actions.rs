@@ -538,7 +538,7 @@ enum UndoRec {
     CreateTag { name: String, sha: String },
     DeleteTag { name: String, sha: String },
     Discard { stash: String, paths: Option<Vec<String>>, redo_state: Option<String>, #[serde(default)] source: Option<(String, String)> },
-    Patch { patch: String, cached: bool, reverse: bool, label: String },
+    Patch { patch: String, cached: bool, reverse: bool, label: String, #[serde(default)] file: String, #[serde(default)] source: Option<(String, String)> },
     /// History rewritten (rebase, cherry pick, fast-forward): move the branch back with reset --keep.
     Rewrite { before: String, after: String, label: String, branch: String, #[serde(default)] protect_index: bool },
     /// A branch that isn't checked out moved (fast-forward): update its ref.
@@ -550,6 +550,7 @@ impl UndoRec {
     // Ignore them on load so they cannot permanently block older actions.
     fn replayable(&self) -> bool {
         match self {
+            Self::Patch { file, source, .. } => !file.is_empty() && source.is_some(),
             Self::Checkout { commits, .. } => commits.iter().all(|id| valid_undo_oid(id)),
             Self::CreateBranch { from: Some(_), source, .. } => valid_undo_oid(source),
             _ => true,
@@ -2626,14 +2627,14 @@ impl Engine {
                 let Some(patch) = crate::files::partial_patch(&diff, hunk, lines.as_deref(), true) else {
                     return ActionResult { ok: false, message: tr!("core-git-that-change-could-not-be-found").into() };
                 };
-                let current = std::fs::read_to_string(dir.join(&file)).unwrap_or_default();
-                if let Err(e) = crate::files::check_hunks_exact(&current, &patch, true) {
+                let source = Some(self.checkout_start(dir));
+                if let Err(e) = crate::files::check_worktree_hunk(dir, &file, &patch, true) {
                     return ActionResult { ok: false, message: tr!("core-git-could-not-revert-the-hunk-has", error = e, file = file) };
                 }
                 self.log_note(Some(dir), msg!("core-git-operation-patch"), &format!("git apply --reverse (revert hunk of {file} from {})", &sha[..sha.len().min(7)]));
                 match crate::files::apply_patch(dir, &patch, false, true) {
                     Ok(()) => {
-                        self.push_undo(repo, UndoRec::Patch { patch, cached: false, reverse: true, label: tr!("core-git-revert-hunk-in", file = file) });
+                        self.push_undo(repo, UndoRec::Patch { patch, source, file: file.clone(), cached: false, reverse: true, label: tr!("core-git-revert-hunk-in", file = file) });
                         ActionResult { ok: true, message: tr!("core-git-reverted-the-change-in-it-is", file = file) }
                     }
                     Err(e) => ActionResult { ok: false, message: tr!("core-git-the-hunk-could-not-be-reverted", file = file, error = e) },
@@ -2956,11 +2957,12 @@ impl Engine {
                     crate::files::PatchOp::Discard => "discard",
                 };
                 self.log_note(Some(dir), msg!("core-git-operation-patch"), &format!("git apply ({verb} {what} of {file})"));
+                let source = (op == crate::files::PatchOp::Discard).then(|| self.checkout_start(dir));
                 match crate::files::apply_part_checked(dir, &file, untracked, op, hunk, lines.as_deref(), &expected, &options) {
                     Ok((patch, cached, reverse)) => {
                         // Staging is easy to reverse by hand; discards are recorded for Undo.
                         if op == crate::files::PatchOp::Discard {
-                            self.push_undo(repo, UndoRec::Patch { patch, cached, reverse, label: tr!("core-git-undo-discard", what = what, file = file) });
+                            self.push_undo(repo, UndoRec::Patch { patch, source, file: file.clone(), cached, reverse, label: tr!("core-git-undo-discard", what = what, file = file) });
                         }
                         let past = match op {
                             crate::files::PatchOp::Stage => tr!("core-git-staged"),
@@ -3860,9 +3862,15 @@ impl Engine {
                 }
                 self.git(dir, &["update-ref", name, target, expected])
             }
-            (UndoRec::Patch { patch, cached, reverse, .. }, undo) => {
-                // Undo applies the patch the other way round; redo applies it again.
+            (UndoRec::Patch { patch, cached, reverse, source, file, .. }, undo) => {
+                if source.as_ref() != Some(&self.checkout_start(dir)) {
+                    return git::GitOut::failed(tr!("core-git-return-to-the-original-branch-and"));
+                }
+                // Git can otherwise relocate the patch to an unrelated copy of the text.
                 let rev = if undo { !*reverse } else { *reverse };
+                if let Err(error) = crate::files::check_worktree_hunk(dir, file, patch, rev) {
+                    return git::GitOut::failed(&error);
+                }
                 match crate::files::apply_patch(dir, patch, *cached, rev) {
                     Ok(()) => git::GitOut { ok: true, stdout: String::new(), stderr: String::new() },
                     Err(e) => git::GitOut { ok: false, stdout: String::new(), stderr: e },
