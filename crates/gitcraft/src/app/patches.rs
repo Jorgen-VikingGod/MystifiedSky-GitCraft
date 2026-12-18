@@ -193,6 +193,13 @@ impl App {
             ui.add(egui::Label::new(egui::RichText::new(&shown_name).strong()).truncate()).on_hover_text(&full_path);
             if preview.mailbox {
                 ui.label(tr!("dialogs-mailbox-patch-git-checks-each-commit"));
+                ui.label(tr!("dialogs-mailbox-empty-commits"));
+                if !preview.omitted_messages.is_empty() {
+                    ui.colored_label(super::theme::WARN, tr!("dialogs-mailbox-message-omitted"));
+                    for message in &preview.omitted_messages {
+                        ui.add(egui::Label::new(egui::RichText::new(message).monospace()).wrap().selectable(true));
+                    }
+                }
             } else if let Some(error) = &preview.direct_error {
                 ui.colored_label(super::theme::WARN, tr!("dialogs-some-changes-do-not-apply-directly"));
                 ui.label(tr!("dialogs-git-can-try-a-three-way"));

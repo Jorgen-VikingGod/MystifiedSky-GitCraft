@@ -137,6 +137,7 @@ mod tests {
             summary: "Change".into(),
             line,
             text: text.into(),
+            terminator: "\n",
             previous: None,
         }
     }

@@ -1252,8 +1252,35 @@ pub struct BlameLine {
     pub summary: String,
     pub line: usize,
     pub text: String,
+    /// Exact source terminator, kept out of the rendered row.
+    #[serde(skip)]
+    pub terminator: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<BlameRevision>,
+}
+
+pub fn blame_text(lines: &[BlameLine]) -> String {
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(&line.text);
+        text.push_str(line.terminator);
+    }
+    text
+}
+
+// Git splits bytes at 0x0a. In UTF-16 that byte can occur within a
+// non-newline code unit, or leave a dangling NUL at the end of the file.
+// Map the start of each decoded line to its original porcelain row.
+fn blame_source_rows(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> Vec<usize> {
+    let little = encoding == encoding_rs::UTF_16LE;
+    if !little && encoding != encoding_rs::UTF_16BE { return Vec::new(); }
+    let mut rows = vec![1];
+    let mut row = 1;
+    for pair in bytes.chunks_exact(2) {
+        row += pair.iter().filter(|&&b| b == b'\n').count();
+        if pair == if little { b"\n\0" } else { b"\0\n" } { rows.push(row); }
+    }
+    rows
 }
 
 fn blame_path(raw: &str) -> Option<String> {
@@ -1294,9 +1321,15 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
         .checked(tr!("core-system-could-not-read-this-file-for"), tr!("core-system-this-file-exceeds-the-2-mb"))?;
     let line_count = bytes.iter().filter(|&&b| b == b'\n').count() + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"));
     if line_count > 100_000 { return Err(tr!("core-system-this-file-exceeds-the-100-000").into()); }
+    // Use the same decoded bytes as the file preview. Porcelain supplies
+    // ownership metadata only and always adds a line terminator.
+    let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
+    let (source, encoding, _) = configured.decode(&bytes);
+    let source_rows = blame_source_rows(&bytes, encoding);
+    let mut source_lines = source.split_inclusive('\n');
     let repository_list = ignore_revs && std::fs::symlink_metadata(dir.join(".git-blame-ignore-revs")).is_ok_and(|file| file.is_file());
     let run_blame = |ignore: Option<&str>| {
-        let mut args = vec!["--literal-pathspecs", "-c", "core.quotePath=false", "blame", "--porcelain"];
+        let mut args = vec!["--literal-pathspecs", "-c", "core.quotePath=false", "blame", "--porcelain", "--no-textconv"];
         if let Some(list) = ignore { args.extend(["--ignore-revs-file", list]); }
         if let Some(r) = rev { args.push(r); }
         args.extend(["--", file]);
@@ -1328,7 +1361,7 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
     let mut group_start = false;
     let mut has_filename = false;
     for l in o.stdout.lines() {
-        if let Some(t) = l.strip_prefix('\t') {
+        if l.starts_with('\t') {
             if group_start {
                 // Porcelain omits repeated commit metadata. A fresh filename marks
                 // a distinct origin, whose previous revision must come from its own group.
@@ -1338,9 +1371,17 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
                 info.entry(cur_sha.clone()).or_insert_with(|| current.clone());
                 group_start = false;
             }
+            let line = out.len() + 1;
+            if cur_line != source_rows.get(line - 1).copied().unwrap_or(line) { continue; }
+            let Some(raw) = source_lines.next() else { continue };
+            let (text, terminator) = if let Some(text) = raw.strip_suffix("\r\n") {
+                (text, "\r\n")
+            } else if let Some(text) = raw.strip_suffix('\n') {
+                (text, "\n")
+            } else { (raw, "") };
             out.push(BlameLine {
                 sha: cur_sha.clone(), author: current.author.clone(), time: current.time,
-                summary: current.summary.clone(), line: cur_line, text: t.to_owned(), previous: current.previous.clone(),
+                summary: current.summary.clone(), line, text: text.to_owned(), terminator, previous: current.previous.clone(),
             });
         } else if let Some(v) = l.strip_prefix("author ") {
             current.author = v.to_owned();
@@ -1367,6 +1408,9 @@ pub fn blame(dir: &Path, file: &str, rev: Option<&str>, ignore_revs: bool) -> Re
                 }
             }
         }
+    }
+    if source_lines.next().is_some() {
+        return Err(tr!("core-system-the-file-changed-outside-this-editor").into());
     }
     Ok(out)
 }
@@ -1614,13 +1658,13 @@ pub fn file_text(dir: &Path, file: &str, rev: Option<&str>) -> Result<String, St
     let source = rev.filter(|rev| !rev.is_empty()).unwrap_or(WORKDIR);
     let bytes = preview_contents(dir, source, file, COPY_CONTENTS_MAX)
         .checked(tr!("core-system-could-not-read-this-file-it"), tr!("core-system-this-file-is-too-large-to"))?;
-    if is_binary(&bytes) {
+    let configured = crate::prefs::encoding_for(dir).unwrap_or(encoding_rs::UTF_8);
+    let (text, encoding, loss) = configured.decode(&bytes);
+    let utf16 = encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
+    if (utf16 && (loss || is_binary(text.as_bytes()))) || (!utf16 && is_binary(&bytes)) {
         return Err(tr!("core-system-this-is-a-binary-file-so").into());
     }
-    Ok(match crate::prefs::encoding_for(dir) {
-        Some(e) => crate::prefs::decode(&bytes, e),
-        None => String::from_utf8_lossy(&bytes).into_owned(),
-    })
+    Ok(text.into_owned())
 }
 
 #[cfg(test)]

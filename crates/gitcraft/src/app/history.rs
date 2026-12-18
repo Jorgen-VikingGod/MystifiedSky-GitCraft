@@ -441,7 +441,7 @@ fn blame_view(ui: &mut Ui, lines: &[BlameLine], hover: &mut Option<String>, wrap
     ui.painter().galley(pos2(head.left() + 12.0, head.center().y - g.size().y / 2.0), g, c.fg3);
     let cr = ui.painter().text(pos2(head.left() + 12.0 + gw, head.center().y), Align2::LEFT_CENTER, tr!("repo-copy-file-text"), FontId::proportional(11.0), c.link);
     if ui.interact(cr, ui.scope_id().with("copy_blame"), Sense::click()).clicked() {
-        let all = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
+        let all = gitcraft_core::files::blame_text(lines);
         later.push(Box::new(move |app| app.copy(&all)));
     }
     let mut pick = None;

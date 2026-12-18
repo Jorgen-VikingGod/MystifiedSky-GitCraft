@@ -1466,6 +1466,30 @@ pub fn diff_text_checked_with(dir: &Path, src: &DiffSource, path: &str, parent: 
     diff_text_impl(dir, src, path, parent, options, true, None)
 }
 
+/// Only display text uses the configured encoding. Paths and structural
+/// headers are Git data, and mutations still require strict UTF-8.
+fn diff_output(dir: &Path, args: &[&str], strict: bool) -> Result<String, String> {
+    if strict { return run_utf8(dir, args); }
+    let Some(encoding) = crate::prefs::encoding_for(dir)
+        .filter(|&e| e != encoding_rs::UTF_16LE && e != encoding_rs::UTF_16BE)
+    else { return Ok(run(dir, args).stdout); };
+    let output = crate::read_jobs::run_bytes(git_command(dir, args), 64 * 1024 * 1024, None);
+    if !output.ok { return Err(String::from_utf8_lossy(&output.stderr).into_owned()); }
+    let mut in_hunk = false;
+    let mut text = String::new();
+    for line in output.stdout.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff --git ") { in_hunk = false; }
+        if line.starts_with(b"@@ ") { in_hunk = true; }
+        if in_hunk && matches!(line.first(), Some(b'+' | b'-' | b' ')) {
+            text.push(line[0] as char);
+            text.push_str(&encoding.decode(&line[1..]).0);
+        } else {
+            text.push_str(&String::from_utf8_lossy(line));
+        }
+    }
+    Ok(text)
+}
+
 /// `original`: the file's [`rename_source`] when the caller already has it, else it is looked up.
 fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>, options: &DiffOptions, strict: bool, original: Option<&str>) -> Result<String, String> {
     let options = options.args();
@@ -1486,7 +1510,7 @@ fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>
                 let mut a: Vec<&str> = vec!["--literal-pathspecs", "-c", "diff.noprefix=false", "show", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--format="];
                 a.extend(options.iter().map(String::as_str));
                 a.extend([sha.as_str(), "--", path]);
-                return if strict { run_utf8(dir, &a) } else { Ok(run(dir, &a).stdout) };
+                return diff_output(dir, &a, strict);
             }
         },
         DiffSource::Range(from, to) => {
@@ -1501,7 +1525,7 @@ fn diff_text_impl(dir: &Path, src: &DiffSource, path: &str, parent: Option<&str>
     args.push(path);
     let original = original.map_or_else(|| rename_source(dir, src, path, parent), str::to_owned);
     if original != path { args.push(&original); }
-    if strict { run_utf8(dir, &args) } else { Ok(run(dir, &args).stdout) }
+    diff_output(dir, &args, strict)
 }
 
 // Bound structured bridge allocations as well as the original file preview bytes.
@@ -1543,7 +1567,7 @@ fn file_diff_impl(dir: &Path, src: &DiffSource, path: &str, untracked: bool, par
             if content.contains(&0) {
                 return vec![DiffLine { kind: DiffLineKind::Meta, old_no: None, new_no: None, text: tr!("core-system-binary-file").into() }];
             }
-            let s = String::from_utf8_lossy(&content);
+            let (s, _) = crate::prefs::decode_preview(&content, crate::prefs::encoding_for(dir));
             // This synthetic patch is a single insertion group. Preserve every row
             // of a mixed group so its line numbers still match the working file.
             if options.whitespace == Whitespace::BlankLines && s.lines().all(is_blank_line) {

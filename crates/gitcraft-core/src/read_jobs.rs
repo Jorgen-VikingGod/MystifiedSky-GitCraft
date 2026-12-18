@@ -81,8 +81,8 @@ fn budget() -> &'static ReadBudget {
 }
 pub fn active_count() -> usize { *budget().active.lock().unwrap_or_else(|error| error.into_inner()) }
 fn stopped(context: &Context) -> bool { *context.cancelled.borrow() || Instant::now() >= context.deadline }
-pub struct ReadOutput { pub ok: bool, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
-impl ReadOutput { fn failed(error: &str) -> Self { Self { ok: false, stdout: vec![], stderr: error.as_bytes().to_vec() } } }
+pub struct ReadOutput { pub ok: bool, pub exit_code: Option<i32>, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
+impl ReadOutput { fn failed(error: &str) -> Self { Self { ok: false, exit_code: None, stdout: vec![], stderr: error.as_bytes().to_vec() } } }
 pub fn run(command: Command, limit: usize, input: Option<Vec<u8>>) -> GitOut {
     let output = run_bytes(command, limit, input);
     GitOut { ok: output.ok, stdout: String::from_utf8_lossy(&output.stdout).into_owned(), stderr: String::from_utf8_lossy(&output.stderr).into_owned() }
@@ -331,7 +331,8 @@ fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk
         }
     }
     if let Some(error) = failure { return (ReadOutput::failed(error), false); }
-    (ReadOutput { ok, stdout: out, stderr: err }, status.is_some_and(|s| s.code() == Some(128)))
+    let exit_code = status.and_then(|s| s.code());
+    (ReadOutput { ok, exit_code, stdout: out, stderr: err }, exit_code == Some(128))
 }
 
 /// Waits up to `timeout` until the lines `GITCRAFT_GIT_TRACE` has queued are handled; whether

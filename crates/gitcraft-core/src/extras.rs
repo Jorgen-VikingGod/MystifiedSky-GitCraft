@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 pub fn make_file_patch(dir: &Path, file: &str, staged: bool, untracked: bool) -> Result<Vec<u8>, String> {
     crate::files::repo_file(dir, file)?;
     let original = git::rename_source(dir, if staged { &git::DiffSource::Staged } else { &git::DiffSource::Unstaged }, file, None);
-    let mut args = vec!["--literal-pathspecs", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv"];
+    let mut args = vec!["--literal-pathspecs", "-c", "diff.noprefix=false", "diff", "--binary",
+        "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-textconv"];
     if untracked {
         args.extend(["--no-index", "--", "/dev/null", file]);
     } else {
@@ -22,7 +23,7 @@ pub fn make_file_patch(dir: &Path, file: &str, staged: bool, untracked: bool) ->
     }
     let output = crate::read_jobs::run_bytes(git::git_command(dir, &args), 64 * 1024 * 1024, None);
     // A successful --no-index comparison exits 1 when the two files differ.
-    if !output.ok && !(untracked && !output.stdout.is_empty() && output.stderr.is_empty()) {
+    if !output.ok && !(untracked && output.exit_code == Some(1) && !output.stdout.is_empty()) {
         return Err(git::redact_diagnostic(&String::from_utf8_lossy(&output.stderr)));
     }
     if output.stdout.is_empty() { return Err(tr!("core-system-this-file-has-no-changes-to").into()); }
@@ -44,7 +45,8 @@ pub fn make_patch(dir: &Path, shas: &[String]) -> Result<Vec<u8>, String> {
             let empty = git::run(dir, &["hash-object", "-w", "-t", "tree", "--stdin"]);
             if !empty.ok { return Err(empty.message()); } empty.stdout.trim().to_owned()
         };
-        let data = patch_bytes(&["diff", &baseline, "--binary", "--no-color", "--no-ext-diff", "--no-textconv", &context, &interhunk])?;
+        let data = patch_bytes(&["-c", "diff.noprefix=false", "diff", "--binary", "--src-prefix=a/", "--dst-prefix=b/",
+            "--no-color", "--no-ext-diff", "--no-textconv", &context, &interhunk, &baseline, "--"])?;
         if data.is_empty() {
             return Err(tr!("core-system-there-are-no-uncommitted-changes-to").into());
         }
@@ -57,12 +59,15 @@ pub fn make_patch(dir: &Path, shas: &[String]) -> Result<Vec<u8>, String> {
     let prefix = format!("--subject-prefix={PATCH_SUBJECT_PREFIX}");
     let start = format!("--start-number={PATCH_START_NUMBER}");
     for (i, sha) in shas.iter().enumerate() {
-        let parents = git::run(dir, &["rev-list", "--parents", "-n", "1", sha]);
+        let parents = git::run(dir, &["rev-list", "--parents", "-n", "1", sha, "--"]);
         if !parents.ok { return Err(parents.message()); }
         if parents.stdout.split_whitespace().count() > 2 {
             return Err(tr!("core-system-merge-commits-cannot-be-exported-as").into());
         }
-        let mut data = patch_bytes(&["format-patch", "-1", "--stdout", "--binary", &context, &interhunk, &prefix, "--no-numbered", "--no-cover-letter", &start, sha])?;
+        // A signature would become part of an empty commit's message.
+        let mut data = patch_bytes(&["-c", "format.useAutoBase=false", "-c", "diff.noprefix=false",
+            "format-patch", "-1", "--stdout", "--binary", "--src-prefix=a/", "--dst-prefix=b/",
+            &context, &interhunk, &prefix, "--no-numbered", "--no-cover-letter", "--no-signature", &start, sha, "--"])?;
         // Native indices are one-based: number = i_native - 1 + S, total = N - 1 + S.
         number_subject(&mut data, i + PATCH_START_NUMBER, total - 1 + PATCH_START_NUMBER);
         if out.len() + data.len() > 64 * 1024 * 1024 {
@@ -223,6 +228,7 @@ pub struct PatchPreview {
     pub summary: String,
     pub excerpt: String,
     pub excerpt_truncated: bool,
+    pub omitted_messages: Vec<String>,
     pub direct_error: Option<String>,
     pub digest: [u8; 32],
 }
@@ -253,6 +259,46 @@ fn snapshot_patch(file: &Path) -> Result<(tempfile::NamedTempFile, [u8; 32]), St
     copy().map_err(|error| tr!("core-system-could-not-read-the-patch-for", error = error))
 }
 
+/// Git mailinfo stops at the first "---" line. In a format-patch
+/// message the last one before the diffstat separates the real patch.
+/// Surface any intervening message text, even beyond the preview excerpt.
+fn omitted_messages(snapshot: &Path) -> Result<Vec<String>, String> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut input = BufReader::new(std::fs::File::open(snapshot).map_err(|e| e.to_string())?);
+    let mut omitted = Vec::new();
+    let mut message = Vec::new();
+    let mut line = Vec::new();
+    let mut in_message = false;
+    let mut last_separator = 0;
+    let mut budget = 24 * 1024;
+    loop {
+        line.clear();
+        // Bound each read even for a binary file with no line breaks.
+        let count = (&mut input).take(64 * 1024).read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
+        let envelope = line.starts_with(b"From ") && line.windows(8).any(|s| s == b"Mon Sep ");
+        if count == 0 || envelope || line.starts_with(b"diff --git ") {
+            if last_separator > 0 {
+                let bytes = &message[..last_separator.min(message.len())];
+                omitted.push(String::from_utf8_lossy(bytes).trim_end().to_owned());
+                budget -= bytes.len();
+                if budget == 0 { break; }
+            }
+            message.clear();
+            last_separator = 0;
+            in_message = envelope;
+            if count == 0 { break; }
+        } else if in_message {
+            let separator = matches!(line.as_slice(), b"---\n" | b"---\r\n");
+            if separator { last_separator = message.len(); }
+            if separator || !message.is_empty() {
+                let take = line.len().min(budget - message.len());
+                message.extend_from_slice(&line[..take]);
+            }
+        }
+    }
+    Ok(omitted)
+}
+
 pub fn preview_patch_file(dir: &Path, file: &Path) -> Result<PatchPreview, String> {
     use std::io::Read;
     const PREVIEW_BYTES: usize = 24 * 1024;
@@ -278,7 +324,8 @@ pub fn preview_patch_file(dir: &Path, file: &Path) -> Result<PatchPreview, Strin
     };
     let excerpt_truncated = bytes.len() > PREVIEW_BYTES;
     bytes.truncate(PREVIEW_BYTES);
-    Ok(PatchPreview { mailbox, summary, excerpt: String::from_utf8_lossy(&bytes).into_owned(), excerpt_truncated, direct_error, digest })
+    let omitted_messages = if mailbox { omitted_messages(snapshot.path())? } else { vec![] };
+    Ok(PatchPreview { mailbox, summary, omitted_messages, excerpt: String::from_utf8_lossy(&bytes).into_owned(), excerpt_truncated, direct_error, digest })
 }
 
 pub fn apply_reviewed_patch(dir: &Path, file: &Path, expected: [u8; 32], run: &dyn Fn(&[&str]) -> git::GitOut) -> git::GitOut {
@@ -307,7 +354,7 @@ pub fn apply_patch_file(dir: &Path, file: &Path, run: &dyn Fn(&[&str]) -> git::G
             }
         }
         // Keep a newly conflicted session so the user can resolve or explicitly abort it.
-        run(&["am", "--3way", "--", f])
+        run(&["am", "--3way", "--keep-cr", "--keep-non-patch", "--empty=keep", "--", f])
     } else {
         run(&["apply", "--3way", "--", f])
     }

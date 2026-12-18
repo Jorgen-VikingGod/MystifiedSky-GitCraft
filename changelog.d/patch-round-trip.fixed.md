@@ -1,0 +1,1 @@
+Patch exports handle custom Git prefixes and automatic base settings, files named HEAD and line-ending warnings. Import Commits keeps CRLF bytes, bracketed subject tags and empty commits. The preview flags message text Git may drop after a separator.
