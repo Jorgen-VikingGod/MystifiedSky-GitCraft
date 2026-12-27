@@ -192,7 +192,7 @@ pub(crate) fn run_formatter(command: Command, input: Vec<u8>, limit: usize, dead
 
 /// A wrapper can exit while a detached helper still owns any of stdin, stdout or stderr.
 /// Wait for useful output until the original deadline, never join a blocked pipe on timeout.
-fn formatter_drained(context: &Context, overflow: &AtomicBool, done: impl Fn() -> bool) -> bool {
+fn pipes_drained(context: &Context, overflow: &AtomicBool, done: impl Fn() -> bool) -> bool {
     while !done() {
         if stopped(context) || overflow.load(Ordering::Acquire) {
             return false;
@@ -239,13 +239,45 @@ fn formatter_pipes_share_the_original_deadline() {
     let (tx, rx) = mpsc::channel::<()>();
     let held = std::thread::spawn(move || rx.recv().unwrap());
     scope_for(None, Duration::from_millis(20), || {
-        assert!(!formatter_drained(&context().unwrap(), &overflow, || held.is_finished()));
+        assert!(!pipes_drained(&context().unwrap(), &overflow, || held.is_finished()));
     });
     tx.send(()).unwrap();
     scope_for(None, Duration::from_secs(2), || {
-        assert!(formatter_drained(&context().unwrap(), &overflow, || held.is_finished()));
+        assert!(pipes_drained(&context().unwrap(), &overflow, || held.is_finished()));
     });
     held.join().unwrap();
+}
+
+const STDERR_LIMIT: usize = 64 * 1024;
+
+/// Git may emit a warning per path. Keep reading so a full pipe cannot stop an
+/// index update. Preserve the first diagnostics and the final error in place.
+fn git_stderr(mut pipe: impl Read) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let _ = (&mut pipe).take(STDERR_LIMIT as u64).read_to_end(&mut bytes);
+    if bytes.len() < STDERR_LIMIT { return bytes; }
+
+    const GAP: &[u8] = b"\n[...]\n";
+    let (head, tail) = bytes.split_at_mut(STDERR_LIMIT / 2);
+    let mut next = 0;
+    let mut truncated = false;
+    loop {
+        match pipe.read(&mut tail[next..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                truncated = true;
+                next = (next + n) % tail.len();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if truncated {
+        tail.rotate_left(next);
+        let start = head.len() - GAP.len();
+        head[start..].copy_from_slice(GAP);
+    }
+    bytes
 }
 
 /// Also tells whether Git itself stopped with a fatal error (exit code 128).
@@ -268,7 +300,18 @@ fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk
     fn reader(mut pipe: impl Read + Send + 'static, limit: usize, overflow: Arc<AtomicBool>, closed: std::sync::mpsc::Sender<()>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || { let mut bytes = Vec::new(); let _ = (&mut pipe).take(limit as u64 + 1).read_to_end(&mut bytes); if bytes.len() > limit { overflow.store(true, Ordering::Release); bytes.truncate(limit); } let _ = closed.send(()); bytes })
     }
-    let stderr = reader(child.stderr.take().unwrap(), 64 * 1024, overflow.clone(), closed.clone());
+    let stderr = child.stderr.take().unwrap();
+    let stderr = match invocation {
+        Invocation::Formatter => reader(stderr, STDERR_LIMIT, overflow.clone(), closed.clone()),
+        Invocation::Git(_) => {
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let bytes = git_stderr(stderr);
+                let _ = closed.send(());
+                bytes
+            })
+        }
+    };
     let (stdout, writer) = match talk {
         // The conversation reads stdout itself; stderr still says when Git exits.
         Some(talk) => {
@@ -307,23 +350,31 @@ fn execute_once(mut command: Command, limit: usize, input: Option<Vec<u8>>, talk
         }
     };
     let exited = Instant::now();
-    if matches!(invocation, Invocation::Formatter) {
-        let done = || stderr.is_finished()
-            && stdout.as_ref().is_none_or(|pipe| pipe.is_finished())
-            && writer.as_ref().is_none_or(|pipe| pipe.is_finished());
-        if failure.is_some() || !formatter_drained(context, &overflow, done) || overflow.load(Ordering::Acquire) {
-            // Dropping the tree stops tracked helpers. A reader still blocked on an
-            // untracked helper ends independently when that helper closes its pipe.
-            let error = if overflow.load(Ordering::Acquire) { tr!("core-system-formatter-output-limit") } else { timeout };
-            return (ReadOutput::failed(error), false);
-        }
+    // Git helpers in the tracked tree must close their pipes now. Formatter
+    // wrappers may still have a helper producing the requested output.
+    if matches!(invocation, Invocation::Git(_)) { drop(tree); }
+    let done = || stderr.is_finished()
+        && stdout.as_ref().is_none_or(|pipe| pipe.is_finished())
+        && writer.as_ref().is_none_or(|pipe| pipe.is_finished());
+    // An escaped descendant may still hold any pipe. Never join a blocked
+    // worker after cancellation, overflow or the original deadline.
+    let drained = failure.is_none() && pipes_drained(context, &overflow, done);
+    if overflow.load(Ordering::Acquire) {
+        failure = Some(match invocation {
+            Invocation::Git(_) => tr!("core-system-git-output-exceeded-the-read-budget"),
+            Invocation::Formatter => tr!("core-system-formatter-output-limit"),
+        });
+    } else if !drained {
+        failure = Some(timeout);
     }
-    // Stop descendants which inherited the pipes even if the direct child already exited.
-    drop(tree);
-    let out = stdout.map(|pipe| pipe.join().unwrap_or_default()).unwrap_or_default();
-    let err = stderr.join().unwrap_or_default();
-    if let Some(writer) = writer { let _ = writer.join(); }
-    if overflow.load(Ordering::Acquire) { failure = Some(tr!("core-system-git-output-exceeded-the-read-budget")); }
+    let (out, err) = if failure.is_none() {
+        let out = stdout.map(|pipe| pipe.join().unwrap_or_default()).unwrap_or_default();
+        let err = stderr.join().unwrap_or_default();
+        if let Some(writer) = writer { let _ = writer.join(); }
+        (out, err)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let ok = failure.is_none() && status.is_some_and(|s| s.success());
     if let Invocation::Git(queued) = invocation {
         if trace::enabled() {
@@ -508,6 +559,121 @@ mod tests {
             assert_eq!(run(command, 4096, None).ok, ok, "{script}");
             assert!(started.elapsed() >= Duration::from_millis(900), "{script} was reported before it exited");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_stderr_obeys_deadline_and_keeps_late_diagnostics() {
+        use std::io::Write;
+        use std::os::unix::process::CommandExt;
+        const ROLE: &str = "GITCRAFT_TEST_STDERR_HELPER";
+        if let Ok(delay) = std::env::var(ROLE) {
+            std::io::stderr().write_all(&vec![b'x'; STDERR_LIMIT + 1]).unwrap();
+            // A separate group escapes Git's process-tree cleanup. Only stderr
+            // is inherited and the helper exits on its own.
+            #[allow(clippy::zombie_processes)]
+            let _helper = Command::new("sh").process_group(0)
+                .args(["-c", "sleep \"$1\"; echo final >&2", "sh", &delay])
+                .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+            return;
+        }
+        let run_helper = |delay: &str, timeout| {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "read_jobs::tests::detached_stderr_obeys_deadline_and_keeps_late_diagnostics", "--nocapture"]);
+            command.env(ROLE, delay);
+            scope_for(None, timeout, || run_bytes(command, 4096, None))
+        };
+        let quick = run_helper("1", Duration::from_secs(5));
+        assert!(quick.ok && quick.stderr.ends_with(b"final\n"));
+        let start = Instant::now();
+        let slow = run_helper("5", Duration::from_secs(1));
+        assert!(!slow.ok && slow.exit_code.is_none());
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn git_drain_releases_the_permit_before_a_blocked_worker_finishes() {
+        use std::sync::mpsc;
+        for cancel_request in [false, true] {
+            let budget = Arc::new(ReadBudget::default());
+            let held = budget.clone();
+            let (ready, exited) = mpsc::channel();
+            let (release, wait) = mpsc::channel::<()>();
+            let request = format!("git-drain-{cancel_request}");
+            let id = request.clone();
+            let worker = std::thread::spawn(move || {
+                let timeout = Duration::from_secs(if cancel_request { 20 } else { 2 });
+                scope_for(Some(id), timeout, || {
+                    let mut command = Command::new("git");
+                    command.arg("--version");
+                    talk_with_budget(command, Box::new(move |_, mut stdout| {
+                        let mut version = String::new();
+                        stdout.read_to_string(&mut version).unwrap();
+                        ready.send(version).unwrap();
+                        // Simulate a worker that cannot finish when the process tree is dropped.
+                        let _ = wait.recv_timeout(Duration::from_secs(8));
+                    }), &held)
+                })
+            });
+            assert!(exited.recv_timeout(Duration::from_secs(5)).unwrap().starts_with("git version"));
+            if cancel_request {
+                std::thread::sleep(Duration::from_millis(100));
+                cancel(&request);
+            }
+            let start = Instant::now();
+            let result = worker.join().unwrap();
+            drop(release);
+            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(!result.ok && result.exit_code.is_none());
+            assert_eq!(*budget.active.lock().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn diagnostics_preserve_short_output_and_wrap_the_tail() {
+        for len in [0, STDERR_LIMIT - 1, STDERR_LIMIT, STDERR_LIMIT + 1, 4 * STDERR_LIMIT + 37] {
+            let input: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let output = git_stderr(input.as_slice());
+            if len <= STDERR_LIMIT {
+                assert_eq!(output, input);
+            } else {
+                assert_eq!(output.len(), STDERR_LIMIT);
+                assert!(output.starts_with(&input[..STDERR_LIMIT / 2 - 7]));
+                assert!(output.ends_with(&input[len - STDERR_LIMIT / 2..]));
+            }
+        }
+    }
+
+    #[test]
+    fn staging_many_line_ending_warnings_preserves_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        assert!(crate::git::run(path, &["init", "-q"]).ok);
+        std::fs::write(path.join(".gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+        for i in 0..1000 {
+            std::fs::write(path.join(format!("example-file-{i:04}.txt")), b"line\n").unwrap();
+        }
+        let result = crate::git::run(path, &["-c", "core.safecrlf=warn", "add", "-A"]);
+        assert!(result.ok, "{}", result.stderr);
+        assert!(result.stderr.contains("example-file-0000.txt"));
+        assert!(result.stderr.contains("example-file-0999.txt"));
+        assert!(result.stderr.len() <= 64 * 1024);
+        let files = crate::git::run(path, &["ls-files", "-z"]);
+        assert!(files.ok);
+        assert_eq!(files.stdout.matches('\0').count(), 1001);
+    }
+
+    #[test]
+    fn noisy_git_failure_keeps_the_real_error_and_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = crate::git::git_cmd(dir.path());
+        command.args(["-c", "alias.noisy=!echo first >&2; i=0; while test $i -lt 3000; do echo another-long-warning-message >&2; i=$((i+1)); done; echo last >&2; exit 42", "noisy"]);
+        let result = run_bytes(command, 64, None);
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, Some(42));
+        assert!(result.stderr.starts_with(b"first"));
+        assert!(result.stderr.ends_with(b"last\n"));
+        assert!(result.stderr.len() <= 64 * 1024);
     }
 
     #[test]
