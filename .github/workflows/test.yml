@@ -49,9 +49,9 @@ jobs:
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: tests-${{ matrix.runner }}
-      - name: Test release notes
+      - name: Test release notes and versioning
         if: runner.os == 'Linux'
-        run: node --test scripts/changelog-release.test.mjs scripts/changelog-fragments.test.mjs
+        run: node --test scripts/changelog-release.test.mjs scripts/changelog-fragments.test.mjs scripts/release-version.test.mjs
       - name: Test PR disclosure validation
         if: runner.os == 'Linux'
         run: node --test scripts/pr-ai-disclosure.test.mjs

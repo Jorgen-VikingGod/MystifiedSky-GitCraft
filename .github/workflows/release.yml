@@ -49,26 +49,19 @@ jobs:
           node-version: 22
       - name: Assign the build version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
         shell: bash
         run: |
-          number=$(node --input-type=module - <<'NODE'
-          import { readFileSync } from 'node:fs';
-          const cargo = readFileSync('Cargo.toml', 'utf8');
-          const updates = readFileSync('crates/gitcraft-core/src/updates.rs', 'utf8');
-          const pubkey = /pub const PUBLIC_KEY: &str = "([^"]+)";/.exec(updates)?.[1];
-          const version = /^\[workspace\.package\]\r?\n(?:[^\[\r\n][^\r\n]*\r?\n)*?version = "([^"]+)"/m.exec(cargo)?.[1];
-          const base = /^(\d+)\.(\d+)\.(\d+)$/.exec(version ?? '');
-          if (!base || !pubkey) {
-            throw new Error('Set a stable base version in Cargo.toml ([workspace.package]) and the update public key in crates/gitcraft-core/src/updates.rs.');
-          }
-          const patch = Number(base[3]) + Number(process.env.GITHUB_RUN_NUMBER);
-          if (!Number.isInteger(patch) || patch > 65535 || Number(base[1]) > 255 || Number(base[2]) > 255) {
-            throw new Error('Release version exceeds Windows MSI version limits.');
-          }
-          console.log(`${base[1]}.${base[2]}.${patch}`);
-          NODE
-          )
+          releases='[]'
+          if [[ "$CHANNEL" != macos-dry-run ]]; then
+            releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              | jq -c '[.[][] | {tag_name, draft}]')
+          fi
+          number=$(node scripts/release-version.mjs <<< "$releases")
           echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "Building GitCraft $number ($CHANNEL)."
       - name: Reuse passing push tests for this commit
         id: tests
         if: inputs.channel != 'macos-dry-run'
@@ -244,28 +237,37 @@ jobs:
               ;;
           esac
           tag="v$VERSION"
-          if release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
-            if [[ $(jq -r .targetCommitish <<<"$release") != "$GITHUB_SHA" ]]; then
-              echo "::error::Release $tag already belongs to a different commit."
-              exit 1
-            fi
-            if [[ $(jq -r .isDraft <<<"$release") != true ]]; then
-              echo "Release $tag is already published."
-              exit 0
-            fi
-          fi
-
-          # Use a published tag as the baseline, even when several builds
-          # started before main's changelog could be archived.
-          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-          versions=$(printf '%s\n' "$published" "$tag" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vu)
-          newest=$(tail -n 1 <<<"$versions")
-          if [[ "$newest" != "$tag" ]]; then
-            echo "Skipping $tag because $newest is already published."
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -c '[.[][] | {tag_name, draft, prerelease, target_commitish}]')
+          published=$(jq '[.[] | select(.draft == false and
+            (.tag_name | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))]' <<< "$releases")
+          newest=$(jq -r '.[].tag_name' <<< "$published" | sort -V | tail -n 1)
+          if [[ -n "$newest" && $(printf '%s\n' "$newest" "$tag" | sort -V | tail -n 1) == "$newest" ]]; then
+            echo "::notice::Skipping $tag because $newest is already published."
             exit 0
           fi
-          previous=$(awk -v target="$tag" '$0 == target { print prev; exit } { prev = $0 }' <<<"$versions")
+          if [[ -n "$newest" ]] && ! git merge-base --is-ancestor "refs/tags/$newest" "$GITHUB_SHA"; then
+            echo "::error::The selected commit does not include the published release $newest."
+            exit 1
+          fi
+          if jq -e --arg tag "$tag" 'any(.[]; .tag_name == $tag)' <<< "$releases" > /dev/null; then
+            echo "::error::A draft already uses $tag. Review it before publishing."
+            exit 1
+          fi
+          # An existing Git tag takes precedence over target_commitish in the Releases API.
+          if existing=$(git ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}"); then
+            target=$(awk 'END { print $1 }' <<< "$existing")
+            if [[ "$target" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $tag already points to a different commit."
+              exit 1
+            fi
+          else
+            status=$?
+            [[ "$status" == 2 ]] || exit "$status"
+          fi
+
+          # Use the previous stable release for the notes on both channels.
+          previous=$(jq -r '.[] | select(.prerelease == false) | .tag_name' <<< "$published" | sort -V | tail -n 1)
           baseline="$RUNNER_TEMP/previous-changelog.md"
           current="$RUNNER_TEMP/current-changelog.md"
           generated="$RUNNER_TEMP/generated-release-notes.md"
@@ -287,28 +289,41 @@ jobs:
           node scripts/changelog-release.mjs assemble "$GITHUB_SHA" "$GITHUB_REPOSITORY" > "$current"
           node scripts/changelog-release.mjs publish-notes "$current" "$baseline" \
             "$GITHUB_REPOSITORY" "$tag" "$previous" "$generated" > release-notes.md
-          if [[ -n "${release:-}" ]]; then
-            gh release edit "$tag" --notes-file release-notes.md
-          else
-            if ! created=$(gh release create "$tag" --draft --target "$GITHUB_SHA" --title "GitCraft $tag" --notes-file release-notes.md "${draft_flags[@]}" 2>&1); then
-              printf '%s\n' "$created" >&2
-              case "$created" in
-                *'HTTP 403: Resource not accessible by integration'*|*'HTTP 404:'*) ;;
-                *) exit 1 ;;
-              esac
-              # The workflow token cannot tag an older commit with different workflow files.
-              git fetch --no-tags origin refs/heads/main
-              if git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github/workflows/; then
-                exit 1
-              else
-                diff_status=$?
-                [[ "$diff_status" == 1 ]] || exit "$diff_status"
-              fi
-              echo "::notice::Skipping $tag because main has a newer release workflow."
-              exit 0
-            fi
-            printf '%s\n' "$created"
-          fi
-          gh release upload "$tag" release-assets/* --clobber
 
-          gh release edit "$tag" --draft=false "${channel_flags[@]}"
+          write_release() {
+            local response diff_status
+            if response=$(gh release "$@" 2>&1); then
+              printf '%s\n' "$response"
+              return
+            fi
+            printf '%s\n' "$response" >&2
+            case "$response" in
+              *'HTTP 403: Resource not accessible by integration'*|*'HTTP 404:'*) ;;
+              *) exit 1 ;;
+            esac
+            # The workflow token cannot tag an older commit with different workflow files.
+            git fetch --no-tags origin refs/heads/main
+            diff_status=0
+            git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github/workflows/ || diff_status=$?
+            [[ "$diff_status" == 1 ]] || exit 1
+            echo "::notice::Skipping $tag because main has a newer release workflow."
+            exit 0
+          }
+
+          # A failed upload can leave a draft. Give it a run-specific name so
+          # a fresh run can reuse the published version without touching it.
+          draft="gitcraft-draft-$GITHUB_RUN_ID-$tag"
+          if jq -e --arg draft "$draft" 'any(.[]; .tag_name == $draft)' <<< "$releases" > /dev/null; then
+            if ! jq -e --arg draft "$draft" --arg sha "$GITHUB_SHA" \
+              'any(.[]; .tag_name == $draft and .draft == true and .target_commitish == $sha)' <<< "$releases" > /dev/null; then
+              echo "::error::Release $draft is not a draft for this commit."
+              exit 1
+            fi
+            write_release edit "$draft" --notes-file release-notes.md
+          else
+            write_release create "$draft" --draft --target "$GITHUB_SHA" --title "GitCraft $tag" \
+              --notes-file release-notes.md "${draft_flags[@]}"
+          fi
+          gh release upload "$draft" release-assets/* --clobber
+
+          write_release edit "$draft" --tag "$tag" --target "$GITHUB_SHA" --draft=false "${channel_flags[@]}"

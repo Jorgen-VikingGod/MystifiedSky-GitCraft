@@ -3,8 +3,8 @@ members = ["crates/gitcraft", "crates/gitcraft-core", "crates/gitcraft-l10n"]
 default-members = ["crates/gitcraft", "crates/gitcraft-core", "crates/gitcraft-l10n"]
 resolver = "2"
 
-# The base version of every GitCraft build. The Release workflow adds its run number to the patch
-# component (see RELEASING.md).
+# The base version of every GitCraft build and the minimum for the next published release.
+# See RELEASING.md for release numbering.
 [workspace.package]
 version = "0.1.0"
 

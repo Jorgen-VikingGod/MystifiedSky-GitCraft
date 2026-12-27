@@ -1,18 +1,18 @@
 # Releasing GitCraft
 
-Run **Release** from Actions on `main` and select **preview** or **stable**. The workflow builds the selected commit and adds the workflow run number to the patch component of the base version in `Cargo.toml` (`[workspace.package]`). For example, base `0.1.0` plus run 1 yields `0.1.1`. The workflow updates the version in its checkout only. It creates a version tag at the source commit when it publishes, so no version bump commits or manually pushed tags are needed.
+Run **Release** from Actions on `main` and select **preview** or **stable**. Both channels share one version sequence. The workflow uses the base version in `Cargo.toml` (`[workspace.package]`) for the first release or when raising the version floor. Otherwise it increments the patch of the highest published version. For example, if `v0.1.80` is published and a build of `v0.1.81` fails, the next build still uses `v0.1.81`. The workflow updates the version in its checkout and assigns the final version tag to the source commit when it publishes the completed draft.
 
 The workflow reuses the passing **Tests** push run on `main` for the exact release commit. It runs the full test matrix if that result is unavailable.
 
 The workflow builds Windows x64 (NSIS and MSI) and ARM64 (NSIS), macOS (a universal app, as a DMG and an update archive), and Linux x64 and ARM64 (AppImage, DEB, and RPM). Separate macOS jobs compile Apple silicon and Intel binaries in parallel, then `lipo` combines them. [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) makes every package except the RPM, from the `[package.metadata.packager]` settings in [crates/gitcraft/Cargo.toml](crates/gitcraft/Cargo.toml). [cargo-generate-rpm](https://github.com/cat-in-136/cargo-generate-rpm) makes the RPM from `[package.metadata.generate-rpm]`. The workflow signs the updater bundles, checks that all expected assets are present, and verifies signatures with the app's public key before publishing to [GitHub Releases](https://github.com/MystifiedSky/GitCraft/releases/latest). Until that succeeds, installed copies continue to see the previous release.
 
-For a macOS packaging rehearsal, dispatch **macos-dry-run** from the branch to test. It builds and checks both architectures and uploads an unsigned universal DMG as a workflow artifact. The dry run uses a release run number and has no publishing step.
+For a macOS packaging rehearsal, dispatch **macos-dry-run** from the branch to test. It builds at the base version, checks both architectures, and uploads an unsigned universal DMG as a workflow artifact.
 
 Use **preview** for changes that benefit from testing on installed builds. Share the prerelease URL with volunteers and ask them to exercise the changed workflows on disposable repositories. Preview releases omit the updater manifest and the stable updater stays on the latest stable release. Preview users can reinstall the current stable version manually. The updater offers stable again once its version is newer than the installed preview.
 
 When a preview is ready for everyone, dispatch **stable** on `main` after verifying that its tip is the commit you tested. The stable run builds a new version and publishes its updater manifest. Treat a different tip as a new candidate.
 
-Use **Re-run failed jobs** in Actions to retry a failed release with the same version. If a higher version has already published, the retry skips publication. Use **Run workflow** on `main` if you need a fresh build. To change the base version, set it with `node scripts/set-version.mjs <version>` and commit the changed manifests and lockfiles. Keep the next calculated version higher than the current release.
+Use **Re-run failed jobs** in Actions to retry a release with its original build version. A retry skips publication if that version or a higher one has already shipped. Use **Run workflow** on `main` for a fresh build and version calculation. If an upload failed, the incomplete draft uses a run-specific name and can be reused by that run. To raise the minimum version or start a new version series, set the base with `node scripts/set-version.mjs <version>` and commit the changed manifests and lockfiles.
 
 ## Changelog
 
