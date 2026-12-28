@@ -1,0 +1,1 @@
+- Limit how much memory GitCraft keeps for Difference view masks when browsing multiple images.

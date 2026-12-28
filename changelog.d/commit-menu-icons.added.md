@@ -1,0 +1,1 @@
+Every entry in the commit right-click menu now shows an icon, so commands such as cherry-pick, revert, reset, bisect and the copy actions are easier to tell apart at a glance. The icons come from the Lucide set the app already uses, sit in a column before the labels like the ticks of on/off menus, and fade with a disabled command.

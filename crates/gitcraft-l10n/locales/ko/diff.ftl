@@ -175,14 +175,40 @@ diff-fold-line =
 diff-go-to-sticky-line = { $line }번 줄로 가기
 diff-fold-all = 전체 접기
 diff-unfold-all = 전체 펼치기
-diff-overlay = 오버레이
 diff-side-by-side = 나란히
+# A picture comparison that slides the after picture over the before one behind a divider.
+diff-swipe = 스와이프
+# A picture comparison that fades the after picture over the before one.
+diff-onion-skin = 어니언 스킨
+# A picture comparison that highlights the pixels the two versions disagree on.
+diff-difference = 차이
+# The Image pane of a picture change, beside File and Diff.
+diff-image-view = 이미지
+# What a screen reader calls the swipe divider, and how to move and pan it.
+diff-swipe-position = 스와이프 위치
+diff-swipe-how-to = 구분선을 드래그하여 이동하고, Shift를 누른 채 드래그하여 화면을 이동하거나, 포커스를 맞춘 후 방향 키를 사용하세요.
+# Why the Swipe, Onion skin and Difference modes are off when one version of the picture is missing.
+diff-needs-both-versions = 두 버전 모두 필요
 diff-fit = 맞춤
 diff-actual-size = 실제 크기
 diff-show-one-image-pixel-per-screen = 화면 픽셀당 하나의 이미지 픽셀 보이기
 diff-linked-zoom = 연결된 확대/축소
 diff-after-opacity = 불투명도 후
 diff-drag-to-pan-both-images = 두 이미지 모두 이동하여 보기
+diff-drag-to-pan = 드래그하여 이동
+# How large a difference per colour channel still counts as unchanged in Difference mode.
+diff-image-sensitivity = 민감도
+diff-image-sensitivity-tip = 픽셀이 얼마나 달라야 변경으로 간주하는지를 결정합니다. 낮을수록 엄격합니다.
+# Shown while the two versions of a picture are compared off the interface thread.
+diff-comparing-images = 이미지 비교 중…
+# How much of the picture changed: $count pixels of $percent per cent.
+diff-image-pixels-changed = 변경된 픽셀 { $count }개 ({ $percent } %)
+diff-images-identical = 두 이미지가 동일합니다.
+diff-image-different-sizes = 두 이미지의 크기가 다릅니다. 겹치는 영역 밖은 변경된 것으로 간주됩니다.
+diff-image-compared-reduced = 축소된 크기로 비교했습니다.
+diff-could-not-compare-images = 이 이미지들을 비교할 수 없습니다: { $error }
+# Shown when a picture's pixels are too many to compare pixel by pixel.
+diff-image-too-large = { $width } × { $height }픽셀은 너무 커서 렌더링할 수 없습니다
 diff-no-image = 이미지 없음
 diff-loading-image = 이미지 읽는 중…
 diff-could-not-preview-this-image = 이 이미지를 미리 볼 수 없습니다

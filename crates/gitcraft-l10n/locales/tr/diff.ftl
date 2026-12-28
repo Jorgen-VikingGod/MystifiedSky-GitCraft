@@ -241,14 +241,46 @@ diff-fold-line =
 diff-go-to-sticky-line = { $line }. satırına git.
 diff-fold-all = Hepsini Katla
 diff-unfold-all = Hepsini Aç
-diff-overlay = Üstüne Bindir
 diff-side-by-side = Yan yana
+# Yeni resmin öncekinin üzerinde bir ayırıcı arkasında kaydığı resim karşılaştırması.
+diff-swipe = Kaydırma
+# Yeni resmin öncekinin üzerinde yumuşakça belirdiği resim karşılaştırması.
+diff-onion-skin = Soğan zarı
+# İki sürümün farklı olduğu pikselleri vurgulayan resim karşılaştırması.
+diff-difference = Fark
+# Bir resim değişikliğinde Dosya ve Fark bölmelerinin yanındaki Resim bölmesi.
+diff-image-view = Resim
+# Ekran okuyucunun kaydırma ayırıcısına verdiği ad ve onu taşıma ile kaydırma yolu.
+diff-swipe-position = Kaydırma konumu
+diff-swipe-how-to = Ayırıcıyı taşımak için sürükleyin, kaydırmak için Shift tuşunu basılı tutup sürükleyin veya üzerine odaklanıp ok tuşlarını kullanın.
+# Resmin bir sürümü eksik olduğunda Kaydırma, Soğan zarı ve Fark modlarının neden kapalı olduğu.
+diff-needs-both-versions = Her iki sürüm de gerekli
 diff-fit = Sığdır
 diff-actual-size = Gerçek boyut
 diff-show-one-image-pixel-per-screen = Ekran pikseline bir resim pikselini göster
 diff-linked-zoom = Bağlı yakınlaştırma
 diff-after-opacity = Opaklıktan Sonra
 diff-drag-to-pan-both-images = Her iki görüntüyü de kaydırmak için çek
+diff-drag-to-pan = Kaydırmak için sürükleyin
+# Fark modunda renk kanalı başına ne kadar farkın hâlâ değişmemiş sayıldığı.
+diff-image-sensitivity = Duyarlılık
+diff-image-sensitivity-tip = Bir pikselin değişmiş sayılması için ne kadar farklı olması gerektiği. Düşük değer daha katıdır.
+# İki resim sürümü arayüz iş parçacığı dışında karşılaştırılırken gösterilir.
+diff-comparing-images = Resimler karşılaştırılıyor…
+
+# Resmin ne kadarının değiştiği: $count piksel, yüzde $percent.
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } piksel değişti (%{ $percent })
+       *[other] { $count } piksel değişti (%{ $percent })
+    }
+
+diff-images-identical = Resimler birbirinin aynı.
+diff-image-different-sizes = Resimlerin boyutları farklı; örtüşmeyen kısımlar değişmiş sayılır.
+diff-image-compared-reduced = Küçültülmüş boyutta karşılaştırıldı.
+diff-could-not-compare-images = Bu resimler karşılaştırılamadı: { $error }
+# Resmin pikselleri tek tek karşılaştırmak için çok fazla olduğunda gösterilir.
+diff-image-too-large = { $width } × { $height } piksellik resim görüntülemek için çok büyük
 diff-no-image = Resim Yok
 diff-loading-image = Resim yükleniyor…
 diff-could-not-preview-this-image = Bu resim önizlenemedi

@@ -1,0 +1,1 @@
+- Preserve saved hosting lists when several GitCraft windows refresh different lists, and keep older requests from undoing a cache clear.

@@ -241,14 +241,35 @@ diff-fold-line =
 diff-go-to-sticky-line = Ir para a linha { $line }
 diff-fold-all = Dobrar tudo
 diff-unfold-all = Desdobrar tudo
-diff-overlay = Sobreposição
 diff-side-by-side = Lado a lado
+diff-swipe = Deslizar
+diff-onion-skin = Papel cebola
+diff-difference = Diferença
+diff-image-view = Imagem
+diff-swipe-position = Posição de deslizamento
+diff-swipe-how-to = Arraste para mover o divisor, segure Shift e arraste para deslocar, ou focalize-o e use as teclas de seta.
+diff-needs-both-versions = Precisa das duas versões
 diff-fit = Ajustar
 diff-actual-size = Tamanho real
 diff-show-one-image-pixel-per-screen = Mostrar um pixel de imagem por pixel de tela
 diff-linked-zoom = Zoom vinculado
 diff-after-opacity = Após a opacidade
 diff-drag-to-pan-both-images = Arraste para deslocar ambas as imagens
+diff-drag-to-pan = Arraste para deslocar
+diff-image-sensitivity = Sensibilidade
+diff-image-sensitivity-tip = O quanto um pixel precisa ser diferente para ser considerado alterado. Quanto menor, mais estrito.
+diff-comparing-images = Comparando imagens…
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel alterado ({ $percent }%)
+        [many] { $count } pixels alterados ({ $percent }%)
+       *[other] { $count } pixels alterados ({ $percent }%)
+    }
+diff-images-identical = As imagens são idênticas.
+diff-image-different-sizes = As imagens têm tamanhos diferentes; as áreas fora da sobreposição são consideradas alteradas.
+diff-image-compared-reduced = Comparadas em tamanho reduzido.
+diff-could-not-compare-images = Não foi possível comparar estas imagens: { $error }
+diff-image-too-large = { $width } × { $height } pixels são grandes demais para renderizar
 diff-no-image = Sem imagem
 diff-loading-image = Carregando imagem...…
 diff-could-not-preview-this-image = Não foi possível visualizar esta imagem

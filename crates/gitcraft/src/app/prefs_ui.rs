@@ -3,6 +3,7 @@
 //! app. Repo-Specific Preferences follow for the repository in front.
 
 use super::widgets::Tip;
+use super::ctxmenu;
 use super::App;
 use super::icons::{self, Icon};
 use super::repo::Loaded;
@@ -68,9 +69,17 @@ pub struct PrefsData {
     pub config: HashMap<String, Loaded<HashMap<String, String>>>,
     pub account: Option<Loaded<gitcraft_core::accounts::AccountInfo>>,
     pub statuses: Option<Loaded<Vec<gitcraft_core::hosting::ServiceStatus>>>,
+    statuses_request: u64,
     /// The preferences task running, which turns its buttons off.
     /// The tasks running, by name: Find Automatically and Test Connection (and the rest) never share one flag.
     pub busy: Vec<String>,
+}
+
+impl PrefsData {
+    pub(super) fn invalidate_statuses(&mut self) {
+        self.statuses = None;
+        self.statuses_request = 0;
+    }
 }
 
 /// How a field's edit is saved.
@@ -259,6 +268,13 @@ fn enabled_label(enabled: bool) -> &'static str {
 const PULL_MODES: [(&str, &str); 4] = [
     ("ff", msg!("prefs-fast-forward-if-possible")), ("ffonly", msg!("prefs-fast-forward-only")),
     ("rebase", msg!("prefs-rebase")), ("fetch", msg!("prefs-fetch-only")),
+];
+
+/// How long the dialogs keep the repository and destination lists they read (`hostedCacheTtl`).
+const HOSTED_TTLS: [(&str, &str); 6] = [
+    ("session", msg!("prefs-hosted-cache-until-closed")), ("5m", msg!("prefs-hosted-cache-5-minutes")),
+    ("15m", msg!("prefs-hosted-cache-15-minutes")), ("1h", msg!("prefs-hosted-cache-1-hour")),
+    ("1d", msg!("prefs-hosted-cache-1-day")), ("refresh", msg!("prefs-hosted-cache-until-refreshed")),
 ];
 
 fn pull_mode_label(mode: &str) -> &str {
@@ -475,7 +491,7 @@ impl App {
                 }
                 i[k] = value;
                 self.settings.set("integrations", i);
-                self.prefs_data.statuses = None;
+                self.prefs_data.invalidate_statuses();
             }
         }
     }
@@ -522,11 +538,15 @@ impl App {
             return;
         }
         p.statuses = Some(Loaded::Loading);
-        self.spawn(|| {
+        let request = super::unique_id();
+        p.statuses_request = request;
+        self.spawn(move || {
             let handles: Vec<_> = SERVICES.iter().map(|s| std::thread::spawn(move || gitcraft_core::hosting::status(s.id))).collect();
             let list: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
             super::Msg::Apply(Box::new(move |app: &mut App| {
-                app.prefs_data.statuses = Some(Loaded::Ready(list));
+                if app.prefs_data.statuses_request == request {
+                    app.prefs_data.statuses = Some(Loaded::Ready(list));
+                }
             }))
         });
     }
@@ -1452,6 +1472,23 @@ impl App {
                         pui.versions = None;
                     }
                 });
+                sub(ui, tr!("prefs-hosting-data-cache"));
+                note(ui, tr!("prefs-hosting-data-cache-about"));
+                row(ui, tr!("prefs-hosted-cache-lifetime"), tr!("prefs-hosted-cache-lifetime-help"), None, None, false, |ui| {
+                    self.select(ui, s("hostedCacheTtl"), &texts(&HOSTED_TTLS));
+                });
+                row(ui, tr!("prefs-hosting-cache-on-disk"), tr!("prefs-hosting-cache-on-disk-help"), None, None, false, |ui| {
+                    self.toggle(ui, s("hostedCacheOnDisk"), true);
+                });
+                row(ui, tr!("prefs-clear-hosting-cache"), tr!("prefs-clear-hosting-cache-help"), None, None, false, |ui| {
+                    if pbutton(ui, tr!("prefs-clear-hosting-cache"), Kind::Default, true) {
+                        // The session lists and their on-disk copies both go, wherever they came from.
+                        self.clone_repos.hosting_changed();
+                        self.init_targets.hosting_changed();
+                        self.forget_all_hosted();
+                        self.toast(true, tr!("prefs-cleared-hosting-cache"));
+                    }
+                });
             }
         }
     }
@@ -1512,7 +1549,7 @@ impl App {
     fn profiles_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {
         let c = p();
         h(ui, tr!("prefs-profiles"));
-        note(ui, tr!("prefs-profiles-store-preferences-and-git-author"));
+        note(ui, tr!("prefs-profiles-store-preferences-git-author-and-signing"));
         self.want_account();
         egui::Frame::new().fill(c.white(0.04)).corner_radius(CornerRadius::same(crate::app::theme::radius::SM)).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(750.0_f32.min(ui.available_width()));
@@ -1522,7 +1559,7 @@ impl App {
             if widgets::checkbox(ui, &mut keep, tr!("prefs-keep-my-gitconfig-updated-with-my"), crate::app::theme::text::SMALL).clicked() {
                 self.settings.set("keepGitconfigUpdated", keep);
             }
-            ui.label(egui::RichText::new(tr!("prefs-when-enabled-switching-to-a-profile")).size(text::CAPTION).color(c.fg3));
+            ui.label(egui::RichText::new(tr!("prefs-when-enabled-switching-updates-author-and-signing")).size(text::CAPTION).color(c.fg3));
         });
         ui.add_space(crate::app::theme::space::LG);
         if pbutton(ui, tr!("prefs-add-a-profile"), Kind::Default, true) {
@@ -1550,6 +1587,7 @@ impl App {
         }
         ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, c.white(0.1)));
         let count = sorted.len();
+        let mut later: Vec<ctxmenu::Later> = Vec::new();
         for (index, prof) in sorted {
             let is_active = active == index;
             let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
@@ -1587,16 +1625,15 @@ impl App {
             let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(mr).id_salt(("profile_menu", index)));
             let m = crate::app::widgets::icon_button(&mut menu_ui, Icon::EllipsisVertical, crate::app::theme::size::ICON, tr!("prefs-profile-options"));
             egui::Popup::menu(&m).show(|ui| {
-                if ui.button(tr!("prefs-edit-profile")).clicked() {
-                    self.edit_profile_dialog(index);
-                }
-                if ui.add_enabled(!is_active, egui::Button::new(tr!("prefs-switch-to-this-profile"))).clicked() {
-                    self.switch_profile(index);
-                }
-                if ui.add_enabled(!is_active && count > 1, egui::Button::new(egui::RichText::new(tr!("prefs-delete-profile")).color(REMOVED))).clicked() {
-                    self.remove_profile(index);
-                }
+                ctxmenu::show(ui, vec![
+                    ctxmenu::item(tr!("prefs-edit-profile"), move |app| app.edit_profile_dialog(index)),
+                    ctxmenu::off(ctxmenu::item(tr!("prefs-switch-to-this-profile"), move |app| app.switch_profile(index)), is_active),
+                    ctxmenu::off(ctxmenu::danger(tr!("prefs-delete-profile"), move |app| app.remove_profile(index)), !is_active && count > 1),
+                ], &mut later);
             });
+        }
+        for run in later {
+            run(self);
         }
         ui.add_space(crate::app::theme::space::XL);
         ui.label(egui::RichText::new(tr!("prefs-current-profile-identity-global-git-config")).size(text::SMALL).color(c.fg2));
@@ -1776,7 +1813,6 @@ impl App {
             gitcraft_core::hosting::whoami_id(id)
         }, move |app, _| {
             app.toast(true, if method == "gh" { tr!("prefs-connected-to-with-the-github-cli", service = label) } else { tr!("prefs-connected-to", service = label) });
-            app.prefs_data.statuses = None;
             app.hosting_changed();
             app.refresh_init_connection(id);
         });
@@ -1795,7 +1831,6 @@ impl App {
             Ok(())
         }, move |app, ()| {
             app.toast(true, ok);
-            app.prefs_data.statuses = None;
             app.hosting_changed();
             app.refresh_init_connection(id);
         });
@@ -1803,6 +1838,7 @@ impl App {
 
     fn signing_section(&mut self, ui: &mut Ui, pui: &mut PrefsUi) {
         h(ui, tr!("prefs-commit-signing"));
+        note(ui, tr!("prefs-signing-settings-follow-profile"));
         let keys = ["gpg.program", "gpg.format", "user.signingkey", "commit.gpgsign", "tag.gpgSign", "gpg.ssh.program", "gpg.ssh.allowedSignersFile"];
         self.want_config("global", None, &keys);
         self.want_account();
@@ -2741,6 +2777,36 @@ mod tests {
         render(&mut app, vec![click(false)]);
         assert_eq!(app.prefs.as_ref().unwrap().section, "general");
         assert_eq!(app.settings.num("editorFontSize", 12.0), 19.0);
+    }
+
+    #[test]
+    fn headless_hosting_cache_preferences_show_lifetime_disk_and_clear() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, super::super::StartOptions::default(), crate::settings::Store::in_memory());
+        app.open_prefs(Some("experimental"));
+        let texts = |app: &mut App| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 4000.0))),
+                ..Default::default()
+            }, |_| app.draw_prefs(&ctx));
+            output.textures_delta.clear();
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        texts(&mut app);
+        let rendered = texts(&mut app);
+        assert!(rendered.iter().any(|t| t.contains("Hosting data cache")), "the section has its heading");
+        assert!(rendered.iter().any(|t| t.contains("Keep lists for")), "the lifetime row is there");
+        assert!(rendered.iter().any(|t| t.contains("Until GitCraft closes")), "the session lifetime is the choice shown");
+        assert!(rendered.iter().any(|t| t.contains("Until refreshed")), "every lifetime is offered");
+        assert!(rendered.iter().any(|t| t.contains("Keep the cache on disk")), "the on-disk row is there");
+        assert!(rendered.iter().any(|t| t.contains("Clear cached data")), "the clear row is there");
+        // Nothing was saved by rendering: the defaults hold until a choice is made.
+        assert_eq!(app.settings.string("hostedCacheTtl", "session"), "session");
+        assert!(!app.settings.flag("hostedCacheOnDisk", false));
     }
 
     #[test]

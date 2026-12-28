@@ -274,10 +274,10 @@ pub(super) fn edit(
         let mut replacement = None;
         out.response.context_menu(|ui| {
             if correction.suggestions.is_empty() {
-                ui.label(tr!("panels-no-spelling-suggestions"));
+                crate::app::widgets::menu_heading(ui, tr!("panels-no-spelling-suggestions"));
             }
             for suggestion in &correction.suggestions {
-                if ui.button(suggestion).clicked() {
+                if crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, suggestion, None, false).clicked() {
                     replacement = Some(suggestion.clone());
                     ui.close();
                 }

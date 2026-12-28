@@ -1,0 +1,1 @@
+The Clone dialog now shows a turning loading indicator while it reads a service's repositories, instead of a line of text, and its Sources header has a cleaner look with an icon and a count of the sources.

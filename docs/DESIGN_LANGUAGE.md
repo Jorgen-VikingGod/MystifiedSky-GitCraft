@@ -153,7 +153,7 @@ Every component paints these states the same way, and a custom one must match th
 - **Disabled:** the whole control fades to `widgets::DISABLED` (40 %), ignores the pointer, and reports itself as disabled. Its tooltip still shows, so use it to say why the control can't be used yet. Components follow `ui.is_enabled()`, so wrap a disabled group in `ui.add_enabled_ui(false, …)` rather than passing a flag to each control.
 - **Selected:** `selrow` for rows, the raised thumb for segments, an accent tick in menus, `ACCENT_FILL` for checks.
 - **Pointer:** the pointing hand appears only on links: `widgets::link`, and text styled like one in `c.link`, such as the moved-line pills of a diff. Buttons, rows and toggles keep the arrow, as on macOS and Windows 11.
-- **Motion:** none beyond egui's defaults. State changes are immediate. The one exception is the activity indicator: a toolbar button whose job is running and the status bar show a turning arc while background work runs. Everywhere else, show waiting as text ("Loading…") or as a disabled control with a tooltip that says what it waits for. Don't use `ui.spinner`; a test checks it.
+- **Motion:** none beyond egui's defaults. State changes are immediate. The one exception is the activity indicator (`widgets::activity_arc`): a toolbar button whose job is running, the status bar, the Clone dialog while its repository list loads, and the New Repository dialog while its destination list loads (`widgets::loading`) show a turning arc while background work runs. Everywhere else, show waiting as text ("Loading…") or as a disabled control with a tooltip that says what it waits for. Don't use `ui.spinner`; a test checks it.
 
 ## Components
 
@@ -180,13 +180,15 @@ A command is a button, never a link: Refresh, Retry, Load more, Clear, Select al
 
 - **`toggle_chip`** is an option that stays on, such as Inline Blame, Outline, Aa or Fit. It looks like a Default button and turns accent-tinted while on. Use it in toolbars instead of `toggle_value`, and use a checkbox when the setting is part of a form.
 - **`icon_toggle`** is the icon-only version for a dense toolbar, such as the diff view's display toggles. It is bare like an icon button while off.
-- **`segmented`** shows two to five mutually exclusive views or values, such as Path or Tree, HTTPS or SSH, or Side by Side or Overlay. It is a recessed track with the chosen segment raised on a thumb. Pass a width to spread the segments evenly, or `None` to size them to their labels. Use it instead of `selectable_label` rows, hand-painted halves or a row of buttons with a Primary one.
+- **`segmented`** shows two to five mutually exclusive views or values, such as Path or Tree, HTTPS or SSH, or Side by side or Onion skin. It is a recessed track with the chosen segment raised on a thumb. Pass a width to spread the segments evenly, or `None` to size them to their labels. Use it instead of `selectable_label` rows, hand-painted halves or a row of buttons with a Primary one.
+- **`segmented_choices`** is the version whose items can each be off: pass items of `(icon, label, enabled, tooltip)` and a disabled segment sits faded and inert, with its tooltip saying why and its Tab node announced as unavailable. The Image pane's modes and a text file's panes use it.
+- **`segmented_compact`** is the version for a painted row, such as the rebase plan's action keys: 22 × 20 px segments in a track edged with a faint line, each a radio choice to screen readers, tinted with its own status colour while chosen, its letter in bold `CAPTION`, with the choice's name as its accessible name and tooltip. Pass the track rectangle, an id, the `(letter, colour, name)` items and the chosen index.
 
 ### Checkbox: `widgets::checkbox`
 
 A 16 px rounded box. Unchecked, it is an outlined field; checked, it is an `ACCENT_FILL` square with a white tick. The box is centred on its label's line and the whole row toggles it. When disabled, the box and label fade together. Write the label as a sentence that reads correctly when checked, and put help text below it, not inside it. For a checkbox drawn inside a custom row, such as the conflict tool's line picks, paint it with `widgets::paint_check` so it matches. Don't use `ui.checkbox`.
 
-### Text fields: `widgets::field`, `field_with_id`, `masked_field`, `text_area`, `paint_field_frame`
+### Text fields: `widgets::field`, `field_with_id`, `masked_field`, `text_area`, `search_field`, `paint_field_frame`
 
 The field colour, an `MD` radius, an edge that brightens under the pointer, and an `ACCENT` edge with a soft outer ring while focused. The placeholder is `fg3`, and it says what to type rather than what the field is called.
 
@@ -194,7 +196,8 @@ The field colour, an `MD` radius, an edge that brightens under the pointer, and 
 - Use `field_with_id` when other code focuses the field or checks its focus.
 - `masked_field` hides a password or token.
 - `text_area` is the multi-line field. Pass `code` for monospace.
-- Custom fields, such as a search box with an icon, paint their frame with `paint_field_frame`, passing whether the pointer is over it, and put a `TextEdit` with `Frame::NONE` inside.
+- `search_field` is a search or filter field: the field frame with a Search mark inside it, leading the text or at its right end. Say `escape_clears` when Escape clears the field, as the sidebar's filter does. `SearchMark::Clear` keeps the Search mark at the left and, once the field has text, a clear X at its right end that empties the field, so a filter and its X never sit in a row of two controls.
+- Custom fields, such as a field that holds more than a text edit, paint their frame with `paint_field_frame`, passing whether the pointer is over it, and put a `TextEdit` with `Frame::NONE` inside.
 
 - `field_with_font` is the single-line field in any font, such as monospace for a key; the other single-line fields build on it.
 - `text_area_with_id` is `text_area` with an id that other code focuses or reads.
@@ -225,7 +228,7 @@ A notification count over an icon, such as on the bell or a toolbar button, uses
 
 ### Rows and navigation: `widgets::nav_row_bg`, `sidebar_row_bg`, `clickable`
 
-- **Navigation sidebars**, such as the preference sections and the clone dialog's sources, use `nav_row_bg` at `NAV_ROW`: an inset rounded highlight, with a short accent pill on the selected row as in Windows 11 navigation.
+- **Navigation sidebars**, such as the preference sections and the dialogs' sources lists, use `nav_row_bg` at `NAV_ROW`: an inset rounded highlight, with a short accent pill on the selected row as in Windows 11 navigation.
 - **Sidebar trees**, such as branches, remotes and worktrees, use `sidebar_row_bg` at `ROW`: the same inset highlight without the bar, as in macOS sidebars.
 - **Table-like lists**, such as the graph, file lists and diff lines, keep full-width square rows so that columns and lines stay continuous.
 
@@ -256,6 +259,18 @@ The left sidebar has its own header, `left::section_head` (and `section_inner` i
 - Rows under it are `section_row` for items, and `action_row` for commands such as "Apply a patch file…": an icon and a label that ends with an ellipsis when the sidebar is narrow, with the full text as the tooltip. Don't put links or a row of buttons with a fixed indent in a sidebar section: they can't shrink.
 - A control among the rows, such as the Pull Requests state filter, is a child too. Put `space::XS` above and below it, start it at `left::child_indent(depth)` (where the rows' icons start: 12 px plus 16 per level), end it `left::ROW_PAD` (12 px) before the right edge, and raise `interact_size.y` to `CONTROL_SM`. Rows that paint themselves take their indent and right padding from the same two values, so nothing drifts out of line.
 
+### Pane headers: `widgets::pane_header`
+
+The bar over a pane that opens over another view: the merge conflict tool, file history, the diff's path bar, a pull request or issue, the rebase plan. One `size::BAR` row across the pane, filled with the toolbar colour at `widgets::PANE_HEADER_FILL` (60 %), one step from the panel under it, with a shade line (`black(0.3)`) under that. It holds, in order:
+
+- A 14 px leading mark at 12 px: an icon in a colour, or a painted mark such as `status_mark`. With no mark, the title starts at 12 px instead.
+- The title at 34 px, in semibold `BODY` and the full ink. A path title keeps its own shape: a whole path is body text cut short from the middle with the full path as its tooltip, and the diff's path bar splits the directory (secondary colour) from the file name (full ink). An optional detail follows 8 px behind the title, in `ROW` and the secondary colour — a file path or a count.
+- The pane's actions right to left, and the close button at the far right: an `icon_button` whose tooltip is also its accessible name, and names Esc where the pane closes on Escape.
+
+The title and detail end with an ellipsis 8 px before what the actions leave of them. Escape is opt-in with `EscapeClose`: `UNLESS_TYPING` ignores it while a field has the keyboard, `UNLESS_IDLE` also while a dialog or pop-up is open, and screens with rules of their own — the conflict tool hands Escape to its output editor and find bar first, the rebase plan closes from its key block — keep that handling and pass `NEVER`. Give each header its own id.
+
+The right panel's `panel_header` (see [Window chrome](#window-chrome)) stays its own piece: it is a section header with no fill and a centred composition, so it doesn't build on `pane_header`.
+
 ### Row actions: `ctxmenu::attach_row`
 
 A row with a context menu also gets a "⋮" button at its right end (`ROW_ACTIONS_W` wide) that opens the same menu, so that the menu is reachable without a right click. Leave that room free when you lay out the row.
@@ -270,7 +285,8 @@ Menus come from craft-menu, and pop-ups and combo lists from `egui::Popup`. They
 
 **Context menus** are built as a list of `ctxmenu::Entry` and shown with `ctxmenu::show` (at least 220 px wide), or attached to a response with `ctxmenu::attach` (right click) or `ctxmenu::attach_row` (right click and the "⋮" button):
 
-- `item(label, run)` is a command; `danger(label, run)` is a destructive one, in red; `off(entry, enabled)` disables an entry; `sub(label, entries)` opens a submenu; `Entry::Heading` and `Entry::Separator` group entries.
+- `item(label, run)` is a command; `danger(label, run)` is a destructive one, in red; `keyed(label, shortcut, run)` shows the keyboard shortcut after the label, as the menu bar's items do; `off(entry, enabled)` disables an entry; `.with_icon(Icon::X)` gives an item or submenu its icon; `sub(label, entries)` opens a submenu; `Entry::Heading` and `Entry::Separator` group entries.
+- A pop-up whose actions must run in the same frame, because they touch frame-local state a `Later` closure cannot reach, keeps its `egui::Popup::menu` or `context_menu` shell but draws every row with the shared pieces: `widgets::menu_row` (or `ctxmenu::check_row` when its siblings are check rows), `widgets::menu_row_danger` for a destructive row, and `widgets::menu_heading` over a group. Never put a raw `ui.button` in a pop-up.
 - `act(tab, action)` makes the `run` of an item that only performs a Git action on a tab.
 - `check_column(on)` is the leading column of a hand-built row, with the tick when `on`.
 
@@ -279,6 +295,7 @@ Menus come from craft-menu, and pop-ups and combo lists from `egui::Popup`. They
 - **On/off options and choices in `ctxmenu` menus:** `ctxmenu::check(label, on, run)` for an entry, or `ctxmenu::check_row(ui, label, on, choice)` in a hand-built pop-up. A row with `on: None` keeps the column empty, and `ctxmenu::check_sub` opens a submenu from such a row. Screen readers hear a check item, or with `choice` a radio item.
 - **Hand-built menus of one-of-a-set choices**, such as the zoom presets: `widgets::menu_row` with a `MenuLead` and `column: true`, which screen readers hear as a radio item. Size the pop-up with `widgets::menu_width`, and put `widgets::menu_heading` (semibold `CAPTION`) over a group.
 - **When the rows already have icons**, mark the current one with a badge after its label using `widgets::menu_row_tagged`, as the profile menu does with "In Use".
+- **Icons in a `ctxmenu` menu**, such as the commit menu: `.with_icon(Icon::X)` marks an item or submenu. When any entry of a level has an icon, `show` reserves the column on every row of that level, and a checked entry without an icon draws its accent tick in that column instead. An icon is decorative — the label stays the accessible name — it fades with a disabled row, and a destructive item keeps its icon red.
 - **The menu bar:** craft-menu only draws text, so `menu.rs` keeps one leading column free in every row and paints into it after the menus are drawn. A check item that is on gets the accent tick; craft-menu's own mark is a space that only tells the row apart. Each File, Edit and Help item gets an icon. When you add an item to one of those menus, give its command an icon in `item_icon`; a test fails until you do. The test checks each menu's own items, not those in submenus.
 
 ### Window chrome
@@ -300,27 +317,49 @@ Use `.tip(text)` from `widgets::Tip`, never `on_hover_text`. It draws the themed
 
 Reach for these before painting your own:
 
+- `color_swatches`: the workspace colour swatches, one round dot per lane colour with the selected one ringed.
+- `progress`: the small progress pill for a job that reports its percentage.
+- `note`: a quiet `fg3` note, such as an empty list's hint or a loading note.
 - `chevron`: the disclosure chevron of trees and headers.
+- `activity_arc`: the turning arc shown while background work runs (see [Motion](#states)); `loading` is the form version: the arc with its waiting label under it, centred in the room the form has left, and the label as its accessible name.
 - `status_mark`: the 14 px file-status mark.
 - `counts`: the "✎ n + n − n" change counts.
 - `paint_avatar_source` and `paint_avatar_url`: a round author picture, or initials on the author's colour (`author_color`, `initials`).
 - `lane_color`, `mix` and `mix_over`: graph lane colours, and a colour blended over the app background or a given one.
 - `avatar_url`: the picture address for an author, used with `paint_avatar_url`.
 - `splitter`: a draggable divider between panes.
+- `drag_grip`: a 100 × 4 px pill that lights in `ACCENT` under the pointer or while dragged, for dragging the height of a form or a description; the drag state stays with the caller.
 - `format_date` and `timeline`: dates and "n days ago".
 
-### Notifications
+### Notifications: `widgets::toast`
 
-A toast is a `panel2` card with an `LG` radius and an edge in its status colour. It has a painted status icon (`CheckCircle2` in `GOOD`, `AlertTriangle` in `BAD`), the message in `SMALL`, and an `icon_button` to dismiss it. Don't put typed signs such as ✓ or × in its text.
+A toast (`widgets::toast`) is a `panel2` card with an `LG` radius and an edge in its status colour. It has a painted status icon (`CheckCircle2` in `GOOD`, `AlertTriangle` in `BAD`), the message in `SMALL`, and an `icon_button` to dismiss it. Don't put typed signs such as ✓ or × in its text.
+
+### Overlay shell: `widgets::overlay_scrim`, `overlay_header`
+
+The two parts every full-window overlay shares, so its dimmed window and title line don't drift:
+
+- **`overlay_scrim`** fills the window's content area with the `SCRIM` and reports whether it was clicked. The caller decides what a click means, so a busy dialog can stay open.
+- **`overlay_header`** is the overlay's title line, 40 px tall (`widgets::OVERLAY_HEAD`): the title in semibold `TITLE` a `space::LG` from the left, ending with an ellipsis when it doesn't fit, a `line` edge under it, and a 22 px close box centred 24 px from the right edge, with a 16 px X and the icon button's hover fill under the pointer. It returns the close button, so the caller decides what clicking it does, and its tooltip is also its accessible name.
+
+The dialogs and the Keyboard Shortcuts overlay use both. The command palette is also an overlay but keeps its own header field and deeper shadow, as [Exceptions](#exceptions) records.
 
 ### Dialogs: `dialogs::Dialog`
 
 A semibold `TITLE` with a close button, then the body, then a footer with the actions on the right: Cancel, then the primary action last. Form dialogs lay their fields out in a label column and a control column, one `CONTROL` line per field. Use the existing `Dialog` and `Field` kinds rather than building a window. In that grid:
 
+- The Clone, New/Init and Add Remote dialogs (those with a source sidebar and a picker) keep one body height whatever they show, so switching sources or waiting for a list doesn't move the dialog: the form scrolls inside it, and the source sidebar fills the same height. Other dialogs size their body to their content.
+
+- A **sources sidebar** (`dialogs::sources`) is shared by every dialog that picks where a repository lives. Its header (`sources::sidebar_header`) is one `size::BAR` line in `panel2`: a cloud mark in `ACCENT`, the semibold `BODY` title, and a badge counting the hosting services ("N/M" connected once a scan or read has said so, accent when one is), with the icon actions (Refresh `RotateCcw`, Connect/Manage `Plug`) at the right on the same line; a local or URL source shows the header without actions. Each source's mark comes from `sources::icon`, and while the chosen service is not ready, the form's room shows `sources::status_panel` — the service's name in semibold `TITLE` over a `BODY` `fg2` message — instead of buttons; its actions live in the header.
+
 - A **folder field** (`FieldKind::Folder`) has a Browse button with a folder icon, `space::SM` after the field, ending on the same right edge as the fields above and below.
 - A **destination** (`FieldKind::Destination`) is a read-only well, not a line of text: a faint fill with a `line` edge, a folder mark (accent once there is a path), and the path in monospace, shortened from the middle (`fit_path`) with the full path as its tooltip. On Windows it shows one separator throughout.
 - **Check boxes** form one group under a single grid label, **Options**, each named beside its box. Give each a `help` line: it shows under the label, where the label starts, and as the box's tooltip. Fields that only apply while a box is on (`when`) follow it directly.
 - Every field that isn't obvious from its label gets a `help` line, in `CAPTION` and `fg2`. The askpass window is a separate process, but it uses the same style, title, field and buttons.
+
+### Image comparison: `diff/image_view.rs`
+
+The Image pane of a picture change shows the two versions over a checkered backdrop (`paint_image_backdrop`), in canvases edged with a faint line and rounded at `radius::SM`. Its toolbar is one `CONTROL_SM` row: the mode as a `segmented_choices` track, then Fit as a `toggle_chip`, Actual size, and the linked zoom slider. A version missing turns the modes that need both off with the reason as their tooltip, and the pane falls back to side by side. Swipe draws one accent divider with a round handle, announced as a slider (drag anywhere to move it, Shift-drag to pan, arrow keys step it 5 % while focused) with "Before"/"After" in chips on the app background at its corners; Onion skin fades the after version over the before one by its opacity slider; Difference paints changed pixels in `ACCENT` and sums the result up in `note`s. Each side's caption reads "Before · 2 × 2 px · 86 bytes" in `SMALL` and `fg2`, cut short with the whole line as its tooltip.
 
 ## Layout
 

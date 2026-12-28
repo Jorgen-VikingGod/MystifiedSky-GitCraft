@@ -5,7 +5,6 @@
 use super::widgets::Tip;
 use super::App;
 use std::collections::HashMap;
-use super::icons::{self, Icon};
 use super::repo::Selection;
 use super::theme::{ACCENT, WARN, p};
 use super::widgets::{self, Kind};
@@ -952,13 +951,9 @@ impl App {
         let screen = ctx.content_rect();
         let width = 600.0_f32.min(screen.width() - 32.0);
         let mut close = false;
-        egui::Area::new(egui::Id::NULL.with("shortcuts_shade")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, crate::app::theme::SCRIM);
-            if resp.clicked() {
-                close = true;
-            }
-        });
+        if widgets::overlay_scrim(ctx, egui::Id::NULL.with("shortcuts_shade")).clicked() {
+            close = true;
+        }
         let custom: std::collections::HashMap<String, String> = self.settings.get("keybindings").unwrap_or_default();
         let mut reset: Option<&'static str> = None;
         let mut record: Option<&'static str> = None;
@@ -966,12 +961,7 @@ impl App {
             egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.white(0.12))).corner_radius(CornerRadius::same(crate::app::theme::radius::LG)).show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let (head, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
-                ui.painter().text(pos2(head.left() + 16.0, head.center().y), Align2::LEFT_CENTER, tr!("commands-keyboard-shortcuts"), super::fonts::semibold(text::TITLE), c.white(1.0));
-                ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, c.line));
-                let x = Rect::from_center_size(pos2(head.right() - 24.0, head.center().y), Vec2::splat(22.0));
-                let xr = widgets::clickable(ui, x, ui.scope_id().with("close"), egui::Role::Button, tr!("commands-close"), CornerRadius::same(crate::app::theme::radius::SM));
-                icons::paint(ui, x, Icon::X, 16.0, if xr.hovered() { c.white(1.0) } else { c.fg2 });
+                let xr = widgets::overlay_header(ui, width, tr!("commands-keyboard-shortcuts"), tr!("commands-close"));
                 if xr.clicked() {
                     close = true;
                 }

@@ -254,14 +254,35 @@ diff-fold-line =
 diff-go-to-sticky-line = Mergi la linia { $line }
 diff-fold-all = Pliază tot
 diff-unfold-all = Dezfășură Tot
-diff-overlay = Suprapune
 diff-side-by-side = Lângă Lângă
+diff-swipe = Glisare
+diff-onion-skin = Piele de ceapă
+diff-difference = Diferență
+diff-image-view = Imagine
+diff-swipe-position = Poziția glisării
+diff-swipe-how-to = Glisați pentru a muta separatorul, țineți apăsat Shift și trageți pentru a panorama, sau focusați-l și folosiți tastele cu săgeți.
+diff-needs-both-versions = Necesită ambele versiuni
 diff-fit = Ajustează
 diff-actual-size = Dimensiunea reală
 diff-show-one-image-pixel-per-screen = Afișează un pixel de imagine pe pixel de ecran
 diff-linked-zoom = Zoom Legat
 diff-after-opacity = După Opacitate
 diff-drag-to-pan-both-images = Trageți pentru a panorama ambele imagini
+diff-drag-to-pan = Trageți pentru a panorama
+diff-image-sensitivity = Sensibilitate
+diff-image-sensitivity-tip = Cât de diferit trebuie să fie un pixel pentru a fi considerat modificat. O valoare mai mică este mai strictă.
+diff-comparing-images = Comparare imagini…
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel modificat ({ $percent }%)
+        [few] { $count } pixeli modificați ({ $percent }%)
+       *[other] { $count } de pixeli modificați ({ $percent }%)
+    }
+diff-images-identical = Imaginile sunt identice.
+diff-image-different-sizes = Imaginile au dimensiuni diferite; zonele din afara suprapunerii se consideră modificate.
+diff-image-compared-reduced = Comparate la o dimensiune redusă.
+diff-could-not-compare-images = Nu am putut compara aceste imagini: { $error }
+diff-image-too-large = { $width } × { $height } pixeli sunt prea mulți pentru a fi randați
 diff-no-image = Nici o imagine
 diff-loading-image = Se încarcă imaginea…
 diff-could-not-preview-this-image = Nu am putut previzualiza această imagine

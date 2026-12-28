@@ -933,13 +933,7 @@ impl App {
             }
             if total > 1 || !wu.file_filter.is_empty() {
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let width = (ui.available_width() - crate::app::theme::size::CONTROL_SM - crate::app::theme::space::SM).max(30.0);
-                        widgets::field(ui, &mut wu.file_filter, tr!("panels-filter-changed-files"), width, crate::app::theme::size::CONTROL_SM, text::SMALL);
-                        if !wu.file_filter.is_empty() && widgets::icon_button(ui, Icon::X, crate::app::theme::size::ICON, tr!("panels-clear")).clicked() {
-                            wu.file_filter.clear();
-                        }
-                    });
+                    widgets::search_field(ui, ui.scope_id().with("file_filter"), &mut wu.file_filter, tr!("panels-filter-changed-files"), ui.available_width().max(30.0), crate::app::theme::size::CONTROL_SM, text::SMALL, widgets::SearchMark::Clear, false);
                 });
             }
             let search = wu.file_filter.trim().to_lowercase();
@@ -1047,14 +1041,7 @@ impl App {
         let form_top = ui.cursor().top();
         let form_h = ui.available_height().min((ui.clip_rect().bottom() - form_top).max(0.0));
         let grip_w = ui.available_width();
-        let (grip, _) = ui.allocate_exact_size(vec2(grip_w, 20.0), Sense::hover());
-        let response = ui.interact(grip, egui::Id::NULL.with(("work_form_split", tab)), Sense::drag());
-        let lit = response.hovered() || response.dragged();
-        let bar = Rect::from_center_size(grip.center(), vec2(100.0, 4.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(crate::app::theme::radius::pill(bar.height().min(bar.width()))), if lit { ACCENT } else { c.white(0.1) });
-        if lit {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        }
+        let response = widgets::drag_grip(ui, egui::Id::NULL.with(("work_form_split", tab)), grip_w, 20.0);
         if let Some(height) = super::screen::dragged_details_size(&response, box_h, false) {
             let base = clamped_base_height(height, min_h, options_extra);
             later.push(Box::new(move |app| app.settings.set(WORK_FORM_HEIGHT, base.round())));
@@ -1145,12 +1132,7 @@ impl App {
                                     if ai.clicked() {
                                         later.push(Box::new(move |app| app.ai_commit_message(tab)));
                                     }
-                                    ai.context_menu(|ui| {
-                                        if ui.button(tr!("panels-review-ai-context")).clicked() {
-                                            later.push(Box::new(move |app| app.preview_commit_ai_context(tab)));
-                                            ui.close();
-                                        }
-                                    });
+                                    ctxmenu::attach(&ai, later, || vec![ctxmenu::item(tr!("panels-review-ai-context"), move |app| app.preview_commit_ai_context(tab))]);
                                 }
                             });
                             // The description takes the room left under the summary, so the form only
@@ -1657,14 +1639,7 @@ impl App {
                     show_commit_body(ui, &commit.body, r.side.issue_base.as_deref(), later);
                 });
                 // Grip: drag it to give the description more or less height.
-                let (grip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
-                let response = ui.interact(grip, ui.scope_id().with(("commit_body_split", tab)), Sense::drag());
-                let lit = response.hovered() || response.dragged();
-                let bar = Rect::from_center_size(grip.center(), vec2(100.0, 4.0));
-                ui.painter().rect_filled(bar, CornerRadius::same(crate::app::theme::radius::pill(bar.height().min(bar.width()))), if lit { ACCENT } else { c.white(0.1) });
-                if lit {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-                }
+                let response = widgets::drag_grip(ui, ui.scope_id().with(("commit_body_split", tab)), ui.available_width(), 10.0);
                 let start_id = ui.scope_id().with(("commit_body_start", tab));
                 if response.drag_started() {
                     ui.data_mut(|data| data.insert_temp(start_id, height));

@@ -238,14 +238,44 @@ diff-fold-line =
 diff-go-to-sticky-line = Go to line { $line }
 diff-fold-all = Fold All
 diff-unfold-all = Unfold All
-diff-overlay = Overlay
 diff-side-by-side = Side by side
+# A picture comparison that slides the after picture over the before one behind a divider.
+diff-swipe = Swipe
+# A picture comparison that fades the after picture over the before one.
+diff-onion-skin = Onion skin
+# A picture comparison that highlights the pixels the two versions disagree on.
+diff-difference = Difference
+# The Image pane of a picture change, beside File and Diff.
+diff-image-view = Image
+# What a screen reader calls the swipe divider, and how to move and pan it.
+diff-swipe-position = Swipe position
+diff-swipe-how-to = Drag to move the divider, hold Shift and drag to pan, or focus it and use the arrow keys.
+# Why the Swipe, Onion skin and Difference modes are off when one version of the picture is missing.
+diff-needs-both-versions = Needs both versions
 diff-fit = Fit
 diff-actual-size = Actual size
 diff-show-one-image-pixel-per-screen = Show one image pixel per screen pixel
 diff-linked-zoom = Linked zoom
 diff-after-opacity = After opacity
 diff-drag-to-pan-both-images = Drag to pan both images
+diff-drag-to-pan = Drag to pan
+# How large a difference per colour channel still counts as unchanged in Difference mode.
+diff-image-sensitivity = Sensitivity
+diff-image-sensitivity-tip = How different a pixel must be to count as changed. Lower is stricter.
+# Shown while the two versions of a picture are compared off the interface thread.
+diff-comparing-images = Comparing images…
+# How much of the picture changed: $count pixels of $percent per cent.
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel changed ({ $percent } %)
+       *[other] { $count } pixels changed ({ $percent } %)
+    }
+diff-images-identical = The images are identical.
+diff-image-different-sizes = The images have different sizes; areas outside the overlap count as changed.
+diff-image-compared-reduced = Compared at a reduced size.
+diff-could-not-compare-images = Couldn't compare these images: { $error }
+# Shown when a picture's pixels are too many to compare pixel by pixel.
+diff-image-too-large = { $width } × { $height } pixels are too large to render
 diff-no-image = No image
 diff-loading-image = Loading image…
 diff-could-not-preview-this-image = Could not preview this image

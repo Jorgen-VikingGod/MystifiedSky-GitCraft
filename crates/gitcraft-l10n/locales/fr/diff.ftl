@@ -230,14 +230,45 @@ diff-fold-line =
 diff-go-to-sticky-line = Aller à la ligne { $line }
 diff-fold-all = Tout replier
 diff-unfold-all = Tout déplier
-diff-overlay = Superposition
 diff-side-by-side = Côte à côte
+# A picture comparison that slides the after picture over the before one behind a divider.
+diff-swipe = Balayage
+# A picture comparison that fades the after picture over the before one.
+diff-onion-skin = Pelure d’oignon
+# A picture comparison that highlights the pixels the two versions disagree on.
+diff-difference = Différence
+# The Image pane of a picture change, beside File and Diff.
+diff-image-view = Image
+# What a screen reader calls the swipe divider, and how to move and pan it.
+diff-swipe-position = Position du séparateur
+diff-swipe-how-to = Faites glisser pour déplacer le séparateur, maintenez Maj enfoncée et faites glisser pour déplacer les images, ou donnez-lui le focus et utilisez les touches fléchées.
+# Why the Swipe, Onion skin and Difference modes are off when one version of the picture is missing.
+diff-needs-both-versions = Nécessite les deux versions
 diff-fit = Ajuster
 diff-actual-size = Taille réelle
 diff-show-one-image-pixel-per-screen = Afficher un pixel d’image par pixel d’écran
 diff-linked-zoom = Zoom lié
 diff-after-opacity = Opacité de l’image modifiée
 diff-drag-to-pan-both-images = Faites glisser pour déplacer les deux images
+diff-drag-to-pan = Faites glisser pour déplacer
+# How large a difference per colour channel still counts as unchanged in Difference mode.
+diff-image-sensitivity = Sensibilité
+diff-image-sensitivity-tip = Écart à partir duquel un pixel est considéré comme modifié. Plus c’est bas, plus c’est strict.
+# Shown while the two versions of a picture are compared off the interface thread.
+diff-comparing-images = Comparaison des images…
+# How much of the picture changed: $count pixels of $percent per cent.
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel modifié ({ $percent } %)
+        [many] { $count } de pixels modifiés ({ $percent } %)
+       *[other] { $count } pixels modifiés ({ $percent } %)
+    }
+diff-images-identical = Les images sont identiques.
+diff-image-different-sizes = Les images sont de tailles différentes ; les zones hors du chevauchement comptent comme modifiées.
+diff-image-compared-reduced = Comparaison effectuée à taille réduite.
+diff-could-not-compare-images = Impossible de comparer ces images : { $error }
+# Shown when a picture's pixels are too many to compare pixel by pixel.
+diff-image-too-large = { $width } × { $height } pixels sont trop grands pour être affichés
 diff-no-image = Aucune image
 diff-loading-image = Chargement de l’image…
 diff-could-not-preview-this-image = Impossible de prévisualiser cette image

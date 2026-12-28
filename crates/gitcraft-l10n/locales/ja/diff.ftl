@@ -175,14 +175,40 @@ diff-fold-line =
 diff-go-to-sticky-line = 行 { $line } に移動
 diff-fold-all = 全て折りたたむ
 diff-unfold-all = 全て展開
-diff-overlay = オーバーレイ
 diff-side-by-side = サイドバイサイド
+# A picture comparison that slides the after picture over the before one behind a divider.
+diff-swipe = スワイプ
+# A picture comparison that fades the after picture over the before one.
+diff-onion-skin = オニオンスキン
+# A picture comparison that highlights the pixels the two versions disagree on.
+diff-difference = 差分
+# The Image pane of a picture change, beside File and Diff.
+diff-image-view = 画像
+# What a screen reader calls the swipe divider, and how to move and pan it.
+diff-swipe-position = スワイプ位置
+diff-swipe-how-to = ドラッグで仕切りを移動し、Shift を押しながらドラッグしてパンするか、フォーカスを当てて矢印キーで操作します。
+# Why the Swipe, Onion skin and Difference modes are off when one version of the picture is missing.
+diff-needs-both-versions = 両方のバージョンが必要です
 diff-fit = フィット
 diff-actual-size = 実際のサイズ
 diff-show-one-image-pixel-per-screen = スクリーンピクセルごとに画像ピクセ尔を表示
 diff-linked-zoom = リンクされたズーム
 diff-after-opacity = 不透明度の後
 diff-drag-to-pan-both-images = 両画像をパノラマにドラッグ
+diff-drag-to-pan = ドラッグで移動
+# How large a difference per colour channel still counts as unchanged in Difference mode.
+diff-image-sensitivity = 感度
+diff-image-sensitivity-tip = ピクセルがどれだけ違えば変更とみなすかの基準です。低いほど厳密です。
+# Shown while the two versions of a picture are compared off the interface thread.
+diff-comparing-images = 画像を比較中…
+# How much of the picture changed: $count pixels of $percent per cent.
+diff-image-pixels-changed = { $count } ピクセルが変更されました（{ $percent } %）
+diff-images-identical = 画像は同一です。
+diff-image-different-sizes = 画像のサイズが異なります。重なり部分の外側の領域は変更とみなされます。
+diff-image-compared-reduced = 縮小したサイズで比較しています。
+diff-could-not-compare-images = これらの画像を比較できませんでした：{ $error }
+# Shown when a picture's pixels are too many to compare pixel by pixel.
+diff-image-too-large = { $width } × { $height } ピクセルは大きすぎて描画できません
 diff-no-image = 画像なし
 diff-loading-image = 画像を読み込み中…
 diff-could-not-preview-this-image = この画像のプレビューを行えませんでした

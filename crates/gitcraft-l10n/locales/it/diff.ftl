@@ -241,14 +241,35 @@ diff-fold-line =
 diff-go-to-sticky-line = Vai alla linea { $line }
 diff-fold-all = Ripiegare tutto
 diff-unfold-all = Srotola tutto
-diff-overlay = Sovrapposizione
 diff-side-by-side = Fianco a fianco
+diff-swipe = Scorrimento
+diff-onion-skin = Carta cipolla
+diff-difference = Differenza
+diff-image-view = Immagine
+diff-swipe-position = Posizione del divisore
+diff-swipe-how-to = Trascinare per spostare il divisore, tenere premuto Shift e trascinare per eseguire la panoramica, oppure spostare il focus sul divisore e usare i tasti freccia.
+diff-needs-both-versions = Richiede entrambe le versioni
 diff-fit = Adatta
 diff-actual-size = Dimensione effettiva
 diff-show-one-image-pixel-per-screen = Mostra un pixel di immagine per pixel dello schermo
 diff-linked-zoom = Zoom collegato
 diff-after-opacity = Dopo l'opacità
 diff-drag-to-pan-both-images = Trascinare per eseguire la panoramica di entrambe le immagini
+diff-drag-to-pan = Trascinare per eseguire la panoramica
+diff-image-sensitivity = Sensibilità
+diff-image-sensitivity-tip = Quanto deve essere diverso un pixel per essere considerato modificato. Più il valore è basso, più è severo.
+diff-comparing-images = Confronto delle immagini…
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel modificato ({ $percent } %)
+        [many] { $count } di pixel modificati ({ $percent } %)
+       *[other] { $count } pixel modificati ({ $percent } %)
+    }
+diff-images-identical = Le immagini sono identiche.
+diff-image-different-sizes = Le immagini hanno dimensioni diverse; le aree fuori dalla sovrapposizione contano come modificate.
+diff-image-compared-reduced = Confronto eseguito a dimensioni ridotte.
+diff-could-not-compare-images = Impossibile confrontare queste immagini: { $error }
+diff-image-too-large = { $width } × { $height } pixel sono troppo grandi per essere visualizzati
 diff-no-image = Nessuna immagine disponibile
 diff-loading-image = Caricamento immagine in corso…
 diff-could-not-preview-this-image = Impossibile visualizzare l'anteprima di questa immagine

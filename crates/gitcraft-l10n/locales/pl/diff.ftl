@@ -267,14 +267,48 @@ diff-fold-line =
 diff-go-to-sticky-line = Przejdź do linii { $line }
 diff-fold-all = Złożyć wszystko
 diff-unfold-all = Rozwiń wszystko
-diff-overlay = Nakładka
 diff-side-by-side = Obok siebie
+# Porównanie obrazów, w którym nowszy obraz przesuwa się po starszym za linią podziału.
+diff-swipe = Przesuwanie
+# Porównanie obrazów, w którym nowszy obraz przenika ze starszym.
+diff-onion-skin = Skórka cebulowa
+# Porównanie obrazów, które wyróżnia piksele, w których obie wersje się różnią.
+diff-difference = Różnica
+# Panel Obraz dla zmiany pliku graficznego, obok paneli pliku i różnic.
+diff-image-view = Obraz
+# Jak czytnik ekranu nazywa linię podziału przesuwania i jak ją przesuwać oraz przemieszczać widok.
+diff-swipe-position = Pozycja przesuwania
+diff-swipe-how-to = Przeciągnij, aby przesunąć linię podziału, przytrzymaj Shift i przeciągnij, aby przesunąć obrazy, albo zaznacz ją i użyj klawiszy strzałek.
+# Dlaczego tryby Przesuwanie, Skórka cebulowa i Różnica są wyłączone, gdy brakuje jednej wersji obrazu.
+diff-needs-both-versions = Wymaga obu wersji
 diff-fit = Dopasuj
 diff-actual-size = Rzeczywisty rozmiar
 diff-show-one-image-pixel-per-screen = Pokaż jeden piksel obrazu na piksel ekranu
 diff-linked-zoom = Zoom powiązany
 diff-after-opacity = Po przezroczystości
 diff-drag-to-pan-both-images = Przeciągnij, aby przesunąć oba obrazy
+diff-drag-to-pan = Przeciągnij, aby przesunąć
+# Jak duża różnica na kanał koloru jest jeszcze traktowana jako brak zmiany w trybie Różnica.
+diff-image-sensitivity = Czułość
+diff-image-sensitivity-tip = Jak bardzo piksel musi się różnić, aby uznać go za zmieniony. Niższa wartość jest bardziej rygorystyczna.
+# Pokazywane, gdy dwie wersje obrazu są porównywane poza wątkiem interfejsu.
+diff-comparing-images = Porównywanie obrazów…
+
+# Jak dużo obrazu się zmieniło: $count pikseli, $percent procent.
+diff-image-pixels-changed =
+    { $count ->
+        [one] Zmieniono { $count } piksel ({ $percent } %)
+        [few] Zmieniono { $count } piksele ({ $percent } %)
+        [many] Zmieniono { $count } pikseli ({ $percent } %)
+       *[other] Zmieniono { $count } pikseli ({ $percent } %)
+    }
+
+diff-images-identical = Obrazy są identyczne.
+diff-image-different-sizes = Obrazy mają różne rozmiary; obszary poza wspólną częścią liczą się jako zmienione.
+diff-image-compared-reduced = Porównano w zmniejszonym rozmiarze.
+diff-could-not-compare-images = Nie można porównać tych obrazów: { $error }
+# Pokazywane, gdy pikseli obrazu jest za dużo, aby porównywać je pojedynczo.
+diff-image-too-large = Obraz { $width } × { $height } pikseli jest zbyt duży, aby go wyświetlić
 diff-no-image = Brak obrazu
 diff-loading-image = Ładowanie obrazu…
 diff-could-not-preview-this-image = Nie można było wyświetlić podglądu tego obrazu

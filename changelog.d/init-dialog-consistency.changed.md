@@ -1,0 +1,1 @@
+The New Repository dialog now keeps the destinations of each hosting service for the session like the Clone dialog, shows the same Sources header above its source list — with the connected-services badge and the Refresh and Connect buttons — and starts its form at the same height for every source, with the connection actions moved out of its status message and into the header.

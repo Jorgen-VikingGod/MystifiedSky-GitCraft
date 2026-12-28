@@ -241,14 +241,34 @@ diff-fold-line =
 diff-go-to-sticky-line = Gå till linje { $line }
 diff-fold-all = Vik ihop alla
 diff-unfold-all = Utveckla alla
-diff-overlay = Överlägg
 diff-side-by-side = Sida vid sida
+diff-swipe = Svep
+diff-onion-skin = Lökskal
+diff-difference = Skillnad
+diff-image-view = Bild
+diff-swipe-position = Svepposition
+diff-swipe-how-to = Dra för att flytta avdelaren, håll Skift och dra för att panorera, eller fokusera den och använd piltangenterna.
+diff-needs-both-versions = Behöver båda versionerna
 diff-fit = Anpassa
 diff-actual-size = Faktisk storlek
 diff-show-one-image-pixel-per-screen = Visa en bildpixel per skärmpixel
 diff-linked-zoom = Länkad zoom
 diff-after-opacity = Efter opacitet
 diff-drag-to-pan-both-images = Dra för att panorera båda bilderna
+diff-drag-to-pan = Dra för att panorera
+diff-image-sensitivity = Känslighet
+diff-image-sensitivity-tip = Hur olika en pixel måste vara för att räknas som ändrad. Lägre värde är mer strikt.
+diff-comparing-images = Jämför bilder…
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel ändrad ({ $percent }%)
+       *[other] { $count } pixlar ändrade ({ $percent }%)
+    }
+diff-images-identical = Bilderna är identiska.
+diff-image-different-sizes = Bilderna har olika storlekar; områden utanför överlappningen räknas som ändrade.
+diff-image-compared-reduced = Jämfördes i reducerad storlek.
+diff-could-not-compare-images = Kunde inte jämföra dessa bilder: { $error }
+diff-image-too-large = { $width } × { $height } pixlar är för många för att renderas
 diff-no-image = Ingen bild hittades
 diff-loading-image = Laddar bild…
 diff-could-not-preview-this-image = Kunde inte förhandsgranska denna bild

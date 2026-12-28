@@ -391,7 +391,7 @@ gitcraft/src/main.rs: Unknown option {other}. Try --help.
 gitcraft/src/main.rs: GitCraft already started
 
 # Unit symbols shown with numbers, the same in every language: pixels and milliseconds.
-gitcraft/src/app/diff.rs: {width} × {height} px
+gitcraft/src/app/diff/image_view.rs: {name}  ·  {width} × {height} px
 gitcraft/src/app/manage.rs: {ms} ms
 
 # Key names in the Keyboard Shortcuts dialog, which name the keys on the keyboard.

@@ -4,7 +4,11 @@
 //! values entered. Folder fields browse with the system's folder picker (craft-dialogs).
 
 mod clone_picker;
+pub(super) mod hosted_cache;
+pub(super) mod hosted_disk;
+mod sources;
 use super::icons::{self, Icon};
+use super::repo::Loaded;
 use super::theme::p;
 use super::widgets::{self, Kind, REMOVED, Tip};
 use super::App;
@@ -99,6 +103,11 @@ pub struct Choice {
 /// Tells dialogs apart, so work a dialog started only changes that same dialog.
 static NEXT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// The body height of the Clone and New/Init dialogs (those with a source sidebar and a picker):
+/// one height whatever the form or its state shows, so switching sources or waiting for a list
+/// doesn't move the dialog. The form scrolls when it is taller; the screen clamps it.
+const PICKER_BODY_HEIGHT: f32 = 580.0;
+
 #[allow(clippy::type_complexity)]
 pub enum Body {
     /// Text and buttons.
@@ -145,6 +154,11 @@ pub struct Dialog {
     hosted_init: Option<HostedInit>,
     clone_picker: Option<clone_picker::Picker>,
     clone_suggestion: Option<CloneSuggestion>,
+    /// What each hosting service in the sidebar's account is (connected), once a background scan or
+    /// a picker read has said so: the sources badge counts them. `None` until then.
+    connections: Option<HashMap<String, bool>>,
+    /// The connection scan in flight, so it starts once and its reply only fits this request.
+    connections_request: u64,
     first_frame: bool,
     picked: Option<(std::rc::Rc<dyn Fn(&mut App, usize)>, usize)>,
 }
@@ -158,13 +172,40 @@ struct HostedInit {
     publish_existing: bool,
 }
 
-#[derive(Default)]
-enum InitTargets {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) enum InitTargets {
     #[default]
     Loading,
     Disconnected,
     Ready(Vec<publishing::Target>),
     Failed(String),
+}
+
+/// What the Clone dialog last loaded for a service, kept for the whole session in memory.
+/// A failed read is never kept, so Refresh can try again.
+pub(super) enum CloneRepos {
+    Disconnected,
+    Ready(Vec<clone_picker::Choice>),
+}
+
+impl CloneRepos {
+    fn state(&self) -> clone_picker::State {
+        match self {
+            CloneRepos::Disconnected => clone_picker::State::Disconnected,
+            CloneRepos::Ready(repos) => clone_picker::State::Ready(repos.clone()),
+        }
+    }
+}
+
+/// The cache holds exactly what a picker shows while it rests on that service.
+impl PartialEq<clone_picker::State> for CloneRepos {
+    fn eq(&self, state: &clone_picker::State) -> bool {
+        match (self, state) {
+            (CloneRepos::Disconnected, clone_picker::State::Disconnected) => true,
+            (CloneRepos::Ready(ours), clone_picker::State::Ready(theirs)) => ours == theirs,
+            _ => false,
+        }
+    }
 }
 
 impl HostedInit {
@@ -175,9 +216,32 @@ impl HostedInit {
         }
     }
 
+    /// What the sources header shows for `source`: Refresh waits for a list that can be read
+    /// again; Connect is there while no publish runs.
+    fn header_actions(&self, source: &str, busy: bool) -> sources::Actions {
+        let hosted = source != "local";
+        let status = if self.source == source { &self.targets } else { &InitTargets::Loading };
+        sources::Actions {
+            refresh: hosted && !busy && !matches!(status, InitTargets::Loading | InitTargets::Disconnected),
+            connect: hosted && !busy,
+            disconnected: matches!(status, InitTargets::Disconnected),
+        }
+    }
+
     fn reload(&mut self) {
         self.request = 0;
         self.targets = InitTargets::Loading;
+    }
+}
+
+impl InitTargets {
+    /// What to keep for the session: a failed read is retried from Refresh instead.
+    fn cached(&self) -> Option<InitTargets> {
+        match self {
+            InitTargets::Ready(targets) => Some(InitTargets::Ready(targets.clone())),
+            InitTargets::Disconnected => Some(InitTargets::Disconnected),
+            InitTargets::Failed(_) | InitTargets::Loading => None,
+        }
     }
 }
 
@@ -200,6 +264,8 @@ impl Dialog {
             hosted_init: None,
             clone_picker: None,
             clone_suggestion: None,
+            connections: None,
+            connections_request: 0,
             first_frame: true,
             picked: None,
         }
@@ -715,6 +781,7 @@ impl App {
 
     fn review_existing_publish(&mut self, tab: u64, path: &str, request: publishing::PublishRequest, destination: String) {
         let previous = self.dialog.take();
+        let generation = self.init_targets.generation();
         let visibility = publishing::visibility_options(&request.service, &request.target)
             .iter().find(|(id, _)| *id == request.visibility).map_or(request.visibility.as_str(), |(_, name)| gitcraft_l10n::text(name));
         let reference = format!("refs/heads/{}", request.branch);
@@ -728,10 +795,21 @@ impl App {
         let path = path.to_owned();
         let label = if request.head.is_empty() { tr!("dialogs-create-and-attach") } else { tr!("dialogs-create-and-push") };
         let mut dialog = Dialog::new(tr!("dialogs-review-hosted-publishing"), Body::Info(summary)).width(590.0)
-            .choice(tr!("dialogs-back"), Kind::Default, move |app, _| app.dialog = previous)
+            .choice(tr!("dialogs-back"), Kind::Default, move |app, _| {
+                app.dialog = previous;
+                if app.init_targets.generation() != generation {
+                    app.reset_hosted_dialog();
+                }
+            })
             .retry_choice(label, Kind::Primary, move |app, values| {
                 let Some(dialog) = app.dialog.as_mut() else { return };
                 let saved_url = values.text("createdUrl");
+                // Resuming an already-created repository uses its recorded URL. A new
+                // publish must still have the connection whose destination was reviewed.
+                if saved_url.is_empty() && app.init_targets.generation() != generation {
+                    dialog.error = Some(tr!("dialogs-hosted-publish-connection-changed").into());
+                    return;
+                }
                 dialog.error = None;
                 dialog.busy = Some(if saved_url.is_empty() { tr!("dialogs-creating-repository") } else { tr!("dialogs-connecting-remote") }.into());
                 let token = dialog.token;
@@ -799,46 +877,184 @@ impl App {
         if !publishing::visibility_options(source, &selected).iter().any(|(id, _)| *id == visibility) {
             dialog.values.0.insert("visibility".into(), Value::Text("private".into()));
         }
-        // A request is already running or its result is cached for the selected source.
-        if init.request != 0 { return; }
+        // A list read this session is shown at once, whatever this dialog asked before.
+        if let Some(cached) = self.init_targets.get(source).cloned() {
+            if init.targets != cached {
+                init.targets = cached;
+                // As a reply would, pick the one destination of a service that has only that.
+                if let InitTargets::Ready(targets) = &init.targets
+                    && let [target] = targets.as_slice()
+                    && dialog.values.text("owner").is_empty()
+                {
+                    dialog.values.0.insert("owner".into(), Value::Text(target.id.clone()));
+                }
+            }
+            return;
+        }
+        // One read per service at a time; a read that failed waits for Refresh (its request stays set).
+        if init.request != 0 || dialog.busy.is_some() || self.init_targets.reading(source) {
+            return;
+        }
+        let generation = self.init_targets.generation();
         let request = NEXT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         init.request = request;
-        let (token, source) = (dialog.token, source.clone());
+        self.init_targets.begin(source, request);
+        let (token, service) = (dialog.token, source.clone());
+        let disk = self.hosted_disk_generation(&service);
         self.spawn(move || {
-            let targets = match hosting::has_connection(&source).and_then(|connected| {
-                if connected { publishing::targets(&source).map(Some) } else { Ok(None) }
+            let disk_generation = disk.and_then(|reply| reply.recv_timeout(std::time::Duration::from_secs(1)).ok());
+            let targets = match hosting::has_connection(&service).and_then(|connected| {
+                if connected { publishing::targets(&service).map(Some) } else { Ok(None) }
             }) {
                 Ok(Some(targets)) => InitTargets::Ready(targets),
                 Ok(None) => InitTargets::Disconnected,
                 Err(error) => InitTargets::Failed(error),
             };
             super::Msg::Apply(Box::new(move |app| {
-                let Some(dialog) = app.dialog.as_mut().filter(|d| d.token == token) else { return };
-                let Some(init) = dialog.hosted_init.as_mut().filter(|init| init.request == request) else { return };
-                if let InitTargets::Ready(targets) = &targets
-                    && let [target] = targets.as_slice()
-                {
-                    dialog.values.0.insert("owner".into(), Value::Text(target.id.clone()));
-                }
-                init.targets = targets;
+                app.init_targets_loaded(&service, token, generation, request, disk_generation, targets);
             }))
         });
     }
 
+    /// An Init destinations read for `service` came back: keep it for the session unless it
+    /// failed or a connect or disconnect (an older generation) overtook it, and give it to the
+    /// open dialog. As with a clone, only the dialog that asked (`token`) changes.
+    fn init_targets_loaded(&mut self, service: &str, token: u64, generation: u64, request: u64, disk_generation: Option<hosted_disk::Generation>, targets: InitTargets) {
+        if !self.init_targets.finish(service, generation, request) {
+            return;
+        }
+        // The read also says whether the service's account is connected, which the sources badge
+        // counts without a scan of its own.
+        match &targets {
+            InitTargets::Ready(_) => self.merge_dialog_connection(service, true),
+            InitTargets::Disconnected => self.merge_dialog_connection(service, false),
+            InitTargets::Failed(_) | InitTargets::Loading => {}
+        }
+        if let Some(cached) = targets.cached() {
+            self.init_targets.insert(service, cached);
+        }
+        // The same answer is mirrored into the on-disk copy, where the preference asks for it.
+        if let (Some(generation), InitTargets::Ready(targets)) = (disk_generation, &targets) {
+            self.keep_hosted_targets(generation, service, targets);
+        }
+        if let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.token == token)
+            && let Some(init) = dialog.hosted_init.as_mut().filter(|init| init.request == request)
+        {
+            if let InitTargets::Ready(targets) = &targets
+                && let [target] = targets.as_slice()
+            {
+                dialog.values.0.insert("owner".into(), Value::Text(target.id.clone()));
+            }
+            init.targets = targets;
+        }
+    }
+
+    /// How long the dialogs keep their hosted lists, from Preferences > Experimental.
+    pub(super) fn hosted_ttl(&self) -> hosted_cache::Ttl {
+        hosted_cache::Ttl::of(&self.settings.string("hostedCacheTtl", "session"))
+    }
+
     pub(super) fn refresh_init_connection(&mut self, service: &str) {
+        // The Clone dialog reads the service again, and its cached list is out of date.
+        self.clone_repos.remove(service);
+        // So are the New/Init and Add Remote dialogs' cached destinations.
+        self.init_targets.remove(service);
+        // The on-disk copies of both go with them.
+        self.forget_hosted(service);
+        // The sources badge counts the accounts again rather than showing a stale connected count.
+        self.reset_dialog_connections();
+        if let Some(dialog) = &mut self.dialog {
+            Self::reset_hosted_source(dialog, service);
+        }
+    }
+
+    pub(super) fn reset_hosted_dialog(&mut self) {
+        self.reset_dialog_connections();
         if let Some(dialog) = &mut self.dialog
-            && let Some(picker) = &mut dialog.clone_picker
+            && let Some((_, source)) = &dialog.sidebar
+            && !matches!(source.as_str(), "local" | "url")
+        {
+            let source = source.clone();
+            Self::reset_hosted_source(dialog, &source);
+        }
+    }
+
+    fn reset_hosted_source(dialog: &mut Dialog, service: &str) {
+        if let Some(picker) = &mut dialog.clone_picker
             && picker.matches(service)
         {
             picker.reset(&mut dialog.values);
         }
-        if let Some(dialog) = &mut self.dialog
-            && dialog.busy.is_none()
-            && let Some(init) = &mut dialog.hosted_init
+        if let Some(init) = &mut dialog.hosted_init
             && init.source == service
         {
             dialog.values.0.remove("owner");
             init.reload();
+        }
+    }
+
+    /// Scan the sidebar's hosting services for connected accounts, once per dialog, away from the
+    /// window: the sources badge counts them. What the Integrations page already read is used as it
+    /// is, and a picker or destinations read that answers first keeps the badge up to date cheaply.
+    fn update_dialog_connections(&mut self, dialog: &mut Dialog) {
+        let Some(sidebar) = &dialog.sidebar else { return };
+        let services: Vec<String> = sidebar.0.iter().map(|(id, _, _)| id.clone())
+            .filter(|id| id != "url" && id != "local").collect();
+        if services.is_empty() || dialog.connections.is_some() || dialog.connections_request != 0 {
+            return;
+        }
+        if let Some(Loaded::Ready(list)) = &self.prefs_data.statuses {
+            let states: HashMap<String, bool> = services.iter().filter_map(|service| {
+                list.iter().find(|status| &status.id == service).map(|status| (service.clone(), status.connected))
+            }).collect();
+            if states.len() == services.len() {
+                dialog.connections = Some(states);
+                return;
+            }
+        }
+        let request = NEXT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dialog.connections_request = request;
+        let token = dialog.token;
+        self.spawn(move || {
+            // One read per service, as the Integrations page does; a service whose account cannot
+            // be looked up is simply not connected.
+            let handles: Vec<_> = services.iter().map(|service| {
+                let service = service.clone();
+                std::thread::spawn(move || (service.clone(), hosting::has_connection(&service).unwrap_or(false)))
+            }).collect();
+            let mut states: HashMap<String, bool> = services.iter().map(|service| (service.clone(), false)).collect();
+            for handle in handles {
+                if let Ok((service, connected)) = handle.join() {
+                    states.insert(service, connected);
+                }
+            }
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                let Some(dialog) = app.dialog.as_mut().filter(|d| d.token == token) else { return };
+                if dialog.connections_request != request { return; }
+                dialog.connections_request = 0;
+                dialog.connections = Some(states);
+            }))
+        });
+    }
+
+    /// The accounts changed: the sources badge reads them again instead of showing a stale count.
+    pub(super) fn reset_dialog_connections(&mut self) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.connections = None;
+            dialog.connections_request = 0;
+        }
+    }
+
+    /// A Clone read for `service` came back and shows whether its account is connected: fold it
+    /// into the open dialog's badge without a scan.
+    fn merge_dialog_connection(&mut self, service: &str, connected: bool) {
+        let Some(dialog) = &mut self.dialog else { return };
+        let Some(sidebar) = &dialog.sidebar else { return };
+        if !sidebar.0.iter().any(|(id, _, _)| id == service) {
+            return;
+        }
+        if let Some(states) = &mut dialog.connections {
+            states.insert(service.to_owned(), connected);
         }
     }
 
@@ -877,6 +1093,7 @@ impl App {
             picker.reset(&mut dialog.values);
         }
         self.update_clone_source(&mut dialog);
+        self.update_dialog_connections(&mut dialog);
         if let Some(init) = &mut dialog.hosted_init {
             if init.connecting && self.prefs.is_some() {
                 self.dialog = Some(dialog);
@@ -906,14 +1123,10 @@ impl App {
         }
         // Select menus share the foreground order and must be able to sit above the form.
         ctx.set_sublayer(shade_layer, dialog_layer);
-        // The dimmed window behind; a click on it closes the dialog.
-        egui::Area::new(shade_id).order(shade_layer.order).fixed_pos(screen.min).show(ctx, |ui| {
-            let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, crate::app::theme::SCRIM);
-            if response.clicked() && dialog.busy.is_none() {
-                close = true;
-            }
-        });
+        // The dimmed window behind; a click on it closes the dialog, unless the dialog is busy.
+        if widgets::overlay_scrim(ctx, shade_id).clicked() && dialog.busy.is_none() {
+            close = true;
+        }
         let width = dialog.width.min(screen.width() - 32.0);
         let left = screen.center().x - width / 2.0;
         let resizable_height = dialog.resizable_height;
@@ -945,42 +1158,68 @@ impl App {
                 } else {
                     0.0
                 };
-                // Header.
-                let (head, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
-                ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, c.line));
-                let title = widgets::fit(ui, &dialog.title, super::fonts::semibold(text::TITLE), c.white(1.0), width - 56.0);
-                ui.painter().galley(pos2(head.left() + 16.0, head.center().y - title.size().y / 2.0), title, c.white(1.0));
-                let x = Rect::from_center_size(pos2(head.right() - 24.0, head.center().y), Vec2::splat(22.0));
-                let xr = widgets::clickable(ui, x, ui.scope_id().with("close"), egui::Role::Button, tr!("dialogs-close"), CornerRadius::same(crate::app::theme::radius::SM));
-                if xr.hovered() {
-                    ui.painter().rect_filled(x, CornerRadius::same(crate::app::theme::radius::SM), c.white(0.09));
-                }
-                icons::paint(ui, x, Icon::X, 16.0, if xr.hovered() { c.white(1.0) } else { c.fg2 });
+                // Header: the shared overlay line; the busy rule still gates its close click.
+                let xr = widgets::overlay_header(ui, width, &dialog.title, tr!("dialogs-close"));
                 if xr.clicked() && dialog.busy.is_none() {
                     close = true;
                 }
-                let body_height = (max_height - 40.0 - footer_height - 32.0).max(0.0);
+                let body_height = (max_height - widgets::OVERLAY_HEAD - footer_height - 32.0).max(0.0);
                 let sidebar_width = if stacked { width } else { 195.0 };
-                // Beside the form, the source list runs its full height: as tall as the form was last
-                // frame, at least 320 px, and never taller than the dialog has room for.
+                let margin = if resizable_height.is_some() { 12 } else { 16 };
+                // Beside the form, the source list runs the body's full height. The Clone and
+                // New/Init dialogs (those with a `clone_picker` or `hosted_init`) keep one height
+                // whatever they show, so switching sources or waiting for a list doesn't move the
+                // dialog: the form scrolls when it is taller. The others match the form's height as
+                // it was last frame, at least 320 px, and never taller than the dialog has room for.
                 let body_height_id = egui::Id::NULL.with(("dialog_body_height", token));
                 let last_body = ui.data(|data| data.get_temp::<f32>(body_height_id)).unwrap_or(0.0);
-                let sidebar_height = if stacked { (body_height / 3.0).min(100.0) } else { last_body.max(320.0).min(body_height) };
+                let fixed_body = dialog.clone_picker.is_some() || dialog.hosted_init.is_some();
+                let fixed_content = PICKER_BODY_HEIGHT.min(body_height);
+                let sidebar_height = if stacked {
+                    (body_height / 3.0).min(100.0)
+                } else if fixed_body {
+                    fixed_content + 2.0 * f32::from(margin)
+                } else {
+                    last_body.max(320.0).min(body_height)
+                };
                 let body_width = if dialog.sidebar.is_some() && !stacked {
                     width - sidebar_width - ui.spacing().item_spacing.x
                 } else {
                     width
                 };
-                let body_height = if stacked { body_height - sidebar_height } else { body_height };
+                let body_height = if stacked { body_height - sidebar_height } else if fixed_body { fixed_content } else { body_height };
                 let layout = if stacked { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
+                // The sources header above the source list: which actions the chosen source
+                // offers, and the count the badge reads — how many of the sidebar's hosting
+                // services have an account, once a background scan or a read has said so. Until
+                // then the badge shows only the total rather than a wrong connected count.
+                let busy = dialog.busy.is_some();
+                let sources_header = dialog.sidebar.as_ref().and_then(|(_, source)| {
+                    if let Some(init) = &dialog.hosted_init {
+                        Some(init.header_actions(source, busy))
+                    } else {
+                        dialog.clone_picker.as_ref().map(|picker| picker.header_actions(source, busy))
+                    }
+                });
+                let connections = dialog.connections.as_ref()
+                    .map(|states| (states.values().filter(|connected| **connected).count(), states.len()));
                 ui.with_layout(layout, |ui| {
                     if let Some((items, active)) = dialog.sidebar.as_mut() {
                         // Its own scroll area, so every source stays reachable when the dialog is short.
                         ui.vertical(|ui| {
                             ui.set_width(sidebar_width);
-                            egui::ScrollArea::vertical().id_salt(("sources", token)).min_scrolled_height(0.0).max_height(sidebar_height).auto_shrink([false, false]).show(ui, |ui| {
+                            let list_height = (sidebar_height - if sources_header.is_some() { crate::app::theme::size::BAR } else { 0.0 }).max(0.0);
+                            if let Some(actions) = sources_header {
+                                let chosen = active.clone();
+                                match sources::sidebar_header(ui, token, items, connections, actions) {
+                                    Some(sources::Action::Connect) => connect = Some(chosen),
+                                    Some(sources::Action::Refresh) => reload_targets = true,
+                                    None => {}
+                                }
+                            }
+                            egui::ScrollArea::vertical().id_salt(("sources", token)).min_scrolled_height(0.0).max_height(list_height).auto_shrink([false, false]).show(ui, |ui| {
                                 let row_h = crate::app::theme::size::NAV_ROW;
-                                let (side, _) = ui.allocate_exact_size(vec2(ui.available_width(), (items.len() as f32 * row_h + 8.0).max(sidebar_height)), Sense::hover());
+                                let (side, _) = ui.allocate_exact_size(vec2(ui.available_width(), (items.len() as f32 * row_h + 8.0).max(list_height)), Sense::hover());
                                 ui.painter().rect_filled(side, CornerRadius::ZERO, c.panel2);
                                 ui.painter().line_segment([side.right_top(), side.right_bottom()], Stroke::new(1.0, c.line));
                                 for (i, (id, label, enabled)) in items.iter().enumerate() {
@@ -991,13 +1230,7 @@ impl App {
                                     let on = active == id;
                                     widgets::nav_row_bg(ui, row, on, r.hovered() && *enabled);
                                     let fade = if *enabled { 1.0 } else { widgets::DISABLED };
-                                    let icon = match id.as_str() {
-                                        "url" => Icon::Globe,
-                                        "local" => Icon::Laptop,
-                                        s if s.starts_with("github") => Icon::Github,
-                                        s if s.starts_with("gitlab") => Icon::Gitlab,
-                                        _ => Icon::Cloud,
-                                    };
+                                    let icon = sources::icon(id);
                                     icons::paint(ui, Rect::from_min_size(pos2(row.left() + 16.0, row.center().y - 7.0), Vec2::splat(crate::app::theme::size::ICON)), icon, crate::app::theme::size::ICON, c.white(0.8).gamma_multiply(fade));
                                     let x = row.left() + 16.0 + crate::app::theme::size::ICON + crate::app::theme::space::SM;
                                     let ink = if on { c.white(1.0) } else { c.fg.gamma_multiply(fade) };
@@ -1012,7 +1245,6 @@ impl App {
                     }
                     let body_rect = ui.vertical(|ui| {
                         ui.set_width(body_width);
-                        let margin = if resizable_height.is_some() { 12 } else { 16 };
                         egui::Frame::new().inner_margin(egui::Margin::same(margin)).show(ui, |ui| {
                             let draw_body = |ui: &mut Ui| {
                                 ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
@@ -1020,30 +1252,24 @@ impl App {
                                 if let Some(init) = dialog.hosted_init.as_ref().filter(|_| source != "local") {
                                     let status = if init.source == source { &init.targets } else { &InitTargets::Loading };
                                     let label = hosting::label(&source);
+                                    if matches!(status, InitTargets::Loading) {
+                                        // Waiting for the service: the activity arc with its
+                                        // label, centred in the room the form has left, as the
+                                        // Clone picker shows while its list loads.
+                                        widgets::loading(ui, tr!("dialogs-fetching-data"));
+                                        return;
+                                    }
                                     let message = match status {
-                                        InitTargets::Loading => Some(tr!("dialogs-loading-destinations").to_owned()),
-                                        InitTargets::Disconnected => Some(tr!("dialogs-connect-your-account-to-create-a", service = label)),
+                                        InitTargets::Disconnected => Some(tr!("dialogs-connect-button-to-create-a", service = label)),
                                         InitTargets::Ready(targets) if targets.is_empty() => Some(tr!("dialogs-no-destinations-are-available-for-this").into()),
                                         InitTargets::Failed(error) => Some(error.clone()),
                                         _ => None,
                                     };
                                     if let Some(message) = message {
-                                        ui.label(RichText::new(label).font(crate::app::fonts::semibold(text::TITLE)).color(c.white(1.0)));
-                                        ui.add_space(crate::app::theme::space::SM);
-                                        ui.add(egui::Label::new(RichText::new(message).size(text::BODY).color(c.fg2)).wrap());
-                                        if !matches!(status, InitTargets::Loading) {
-                                            ui.add_space(crate::app::theme::space::MD);
-                                            ui.horizontal_wrapped(|ui| {
-                                                let disconnected = matches!(status, InitTargets::Disconnected);
-                                                let action = if disconnected { tr!("dialogs-connect-account") } else { tr!("dialogs-manage-connection") };
-                                                if widgets::button(ui, Kind::Default, Some(Icon::Plug), action, crate::app::theme::size::CONTROL, true).clicked() {
-                                                    connect = Some(source.clone());
-                                                }
-                                                if !disconnected && widgets::button(ui, Kind::Default, None, tr!("dialogs-retry"), crate::app::theme::size::CONTROL, true).clicked() {
-                                                    reload_targets = true;
-                                                }
-                                            });
-                                        }
+                                        // The service's name over the message, as the form's own
+                                        // heading sits; Refresh and Connect sit in the sources
+                                        // header above the list.
+                                        sources::status_panel(ui, Some(label), &message);
                                         return;
                                     }
                                 } else if let Some(picker) = &dialog.clone_picker {
@@ -1051,29 +1277,22 @@ impl App {
                                     if !picker.matches(&source) { return; }
                                     if picker.hosted() {
                                         let status = match &picker.state {
-                                            State::Loading => Some(tr!("dialogs-loading-repositories").to_owned()),
-                                            State::Disconnected => Some(tr!("dialogs-connect-to-browse", service = hosting::label(&source))),
+                                            State::Loading => Some(tr!("dialogs-fetching-data").to_owned()),
+                                            State::Disconnected => Some(tr!("dialogs-connect-button-to-browse", service = hosting::label(&source))),
                                             State::Failed(error) => Some(error.clone()),
                                             State::Ready(repos) if repos.is_empty() => Some(tr!("dialogs-no-clone-repositories").to_owned()),
                                             State::Ready(_) => None,
                                         };
                                         if let Some(message) = &status {
-                                            ui.add(egui::Label::new(message.as_str()).wrap());
-                                        }
-                                        if !matches!(picker.state, State::Loading) && dialog.busy.is_none() {
-                                            ui.horizontal_wrapped(|ui| {
-                                                let disconnected = matches!(picker.state, State::Disconnected);
-                                                if !disconnected && widgets::button(ui, Kind::Default, None, tr!("repo-refresh"), 26.0, true).clicked() {
-                                                    reload_targets = true;
-                                                }
-                                                let label = if disconnected { tr!("dialogs-connect-account") } else { tr!("dialogs-manage-connection") };
-                                                if widgets::button(ui, Kind::Default, Some(Icon::Plug), label, 26.0, true).clicked() {
-                                                    connect = Some(source.clone());
-                                                }
-                                            });
+                                            if matches!(picker.state, State::Loading) {
+                                                // Waiting for the service: the activity arc with its
+                                                // label, centred in the room the form has left.
+                                                widgets::loading(ui, message);
+                                            } else {
+                                                sources::status_panel(ui, None, message);
+                                            }
                                         }
                                         if status.is_some() { return; }
-                                        ui.add_space(crate::app::theme::space::SM);
                                     }
                                 }
                                 if let Body::Custom(draw) = &mut dialog.body {
@@ -1165,13 +1384,25 @@ impl App {
             return;
         }
         if reload_targets && let Some(picker) = &mut dialog.clone_picker {
+            // Refresh reads the service again: the session cache for it is out of date.
+            if let Some((_, source)) = &dialog.sidebar {
+                self.clone_repos.remove(source);
+            }
             picker.reset(&mut dialog.values);
             dialog.error = None;
         }
         if reload_targets
             && let Some(init) = &mut dialog.hosted_init {
+                // Refresh reads the destinations again: the session cache for the service is out of date.
+                if let Some((_, source)) = &dialog.sidebar {
+                    self.init_targets.remove(source);
+                }
                 init.reload();
             }
+        // Both on-disk copies for the service go with the session ones.
+        if reload_targets && let Some((_, source)) = &dialog.sidebar {
+            self.forget_hosted(source);
+        }
         if let Some((pick, i)) = dialog.picked.take() {
             pick(self, i);
             return;
@@ -1605,6 +1836,8 @@ fn headless_repository_dialogs_keep_the_form_beside_the_sidebar() {
             (false, "Clone with URL", "Clone a Repo", "Clone Repository"),
         ] {
             if init { app.init_dialog(); } else { app.clone_dialog("https://example.invalid/project.git"); }
+            // A scan marker keeps the renders below from reading the accounts in the background.
+            app.dialog.as_mut().unwrap().connections_request = 1;
             if !init {
                 app.dialog.as_mut().unwrap().values.0.insert("shallow".into(), Value::Flag(true));
             }
@@ -1632,8 +1865,213 @@ fn headless_repository_dialogs_keep_the_form_beside_the_sidebar() {
 }
 
 #[test]
+fn headless_sources_badge_counts_connected_services_once_known() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    app.clone_dialog("");
+    {
+        let d = app.dialog.as_mut().unwrap();
+        // A scan marker keeps the renders below from reading the accounts in the background.
+        d.connections_request = 1;
+    }
+    let render = |app: &mut App, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1160.0, 860.0))), events, ..Default::default() },
+            |_| app.draw_dialog(&ctx),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    // A first frame warms the context up; it paints nothing of the dialog yet.
+    render(&mut app, Vec::new());
+    // Until the counts are known, the badge shows only how many services there are.
+    let output = render(&mut app, Vec::new());
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "11")), "the badge shows the service count alone");
+    // Once known, the badge reads "connected/total" and says so to a screen reader.
+    {
+        let d = app.dialog.as_mut().unwrap();
+        let mut states: HashMap<String, bool> = SERVICE_SOURCES.iter().map(|(id, _)| (id.to_string(), false)).collect();
+        for id in ["github", "gitlab", "codeberg"] {
+            states.insert(id.into(), true);
+        }
+        d.connections = Some(states);
+    }
+    let output = render(&mut app, Vec::new());
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "3/11")), "the badge counts the connected services");
+    let tip = tr!("dialogs-sources-connected-tooltip", connected = 3, total = 11);
+    assert!(
+        output.platform_output.accesskit_update.expect("accessibility tree").nodes.iter()
+            .any(|(_, node)| node.role() == egui::Role::Label
+                && [node.label(), node.value()].contains(&Some(tip.as_str()))),
+        "the badge is announced with its count"
+    );
+}
+
+/// One destination, as a small service answers.
+#[cfg(test)]
+fn one_target() -> InitTargets {
+    InitTargets::Ready(vec![publishing::Target { id: "org:team".into(), label: "Team".into() }])
+}
+
+#[test]
+fn a_cached_list_fills_the_destinations_without_a_new_request() {
+    let (mut app, _ctx) = init_app("github");
+    app.init_targets.insert("github", one_target());
+    let mut d = app.dialog.take().unwrap();
+    app.update_init_source(&mut d);
+    {
+        let init = d.hosted_init.as_ref().unwrap();
+        assert_eq!(init.targets, one_target(), "the cache filled the destinations");
+        assert_eq!(init.request, 0, "the cache answers without a request");
+    }
+    assert_eq!(d.values.text("owner"), "org:team", "the one destination is picked, as a reply would");
+    assert!(!app.init_targets.reading("github"));
+    // The frames after it keep reading from the cache instead of asking the service again.
+    app.update_init_source(&mut d);
+    assert_eq!(d.hosted_init.as_ref().unwrap().request, 0);
+    assert!(!app.init_targets.reading("github"));
+}
+
+#[test]
+fn a_failed_destinations_read_is_never_cached_or_retried_on_its_own() {
+    let (mut app, _ctx) = init_app("github");
+    // A read marker keeps the switch below from asking the service.
+    app.init_targets.begin("github", 42);
+    let mut d = app.dialog.take().unwrap();
+    app.update_init_source(&mut d);
+    let token = d.token;
+    // A read for the dialog is in flight.
+    d.hosted_init.as_mut().unwrap().request = 42;
+    app.update_init_source(&mut d);
+    assert!(app.init_targets.reading("github"));
+    // The read fails.
+    app.dialog = Some(d);
+    app.init_targets_loaded("github", token, app.init_targets.generation(), 42, None, InitTargets::Failed("offline".into()));
+    let mut d = app.dialog.take().unwrap();
+    assert!(!app.init_targets.get("github").is_some(), "failures are never cached");
+    assert!(!app.init_targets.reading("github"), "the failed read released its place");
+    assert!(matches!(d.hosted_init.as_ref().unwrap().targets, InitTargets::Failed(_)));
+    // The dialog does not start another read by itself; only Refresh does.
+    app.update_init_source(&mut d);
+    assert_eq!(d.hosted_init.as_ref().unwrap().request, 42, "the failed read keeps its request");
+    assert!(!app.init_targets.reading("github"));
+}
+
+#[test]
+fn refresh_and_connection_events_forget_one_cached_destinations_list() {
+    let (mut app, _ctx) = init_app("github");
+    app.init_targets.insert("github", one_target());
+    app.init_targets.insert("gitlab", InitTargets::Disconnected);
+    app.refresh_init_connection("gitlab");
+    assert!(!app.init_targets.get("gitlab").is_some());
+    assert!(app.init_targets.get("github").is_some(), "only that service is forgotten");
+    app.refresh_init_connection("github");
+    assert!(!app.init_targets.get("github").is_some());
+    // The open dialog's chosen source reads again.
+    let init = app.dialog.as_ref().unwrap().hosted_init.as_ref().unwrap();
+    assert!(matches!(init.targets, InitTargets::Loading) && init.request == 0);
+}
+
+#[test]
+fn a_connection_change_clears_every_cached_destinations_list() {
+    let (mut app, _ctx) = init_app("github");
+    app.init_targets.insert("github", InitTargets::Disconnected);
+    app.init_targets.insert("gitlab", one_target());
+    app.init_targets.begin("azure", 3);
+    let generation = app.init_targets.generation();
+    app.hosting_changed();
+    assert!(
+        !app.init_targets.get("github").is_some() && !app.init_targets.get("gitlab").is_some(),
+        "the whole cache is cleared"
+    );
+    assert_ne!(app.init_targets.generation(), generation, "reads in flight are now of an older generation");
+    // The read that was running when the accounts changed cannot refill the cache.
+    app.init_targets_loaded("azure", 0, generation, 3, None, one_target());
+    assert!(!app.init_targets.get("azure").is_some());
+    assert!(!app.init_targets.reading("azure"), "the stale read released its place");
+    // A read of the new generation is kept.
+    app.init_targets.begin("gitlab", 4);
+    app.init_targets_loaded("gitlab", 0, app.init_targets.generation(), 4, None, InitTargets::Disconnected);
+    assert!(matches!(app.init_targets.get("gitlab"), Some(InitTargets::Disconnected)));
+}
+
+#[test]
+fn changing_a_configured_host_retires_the_open_dialogs_destinations() {
+    let (mut app, _) = init_app("gitlab-self");
+    app.settings.set("integrations", serde_json::json!({"gitlabHost": "old.example.com"}));
+    app.sync_backend();
+    let mut dialog = app.dialog.take().unwrap();
+    app.init_targets.insert("gitlab-self", one_target());
+    app.update_init_source(&mut dialog);
+    assert_eq!(dialog.values.text("owner"), "org:team");
+    app.dialog = Some(dialog);
+
+    let previous = app.init_targets.generation();
+    app.settings.set("integrations", serde_json::json!({"gitlabHost": "new.example.com"}));
+    app.sync_backend();
+
+    assert_ne!(app.init_targets.generation(), previous);
+    assert!(app.init_targets.get("gitlab-self").is_none());
+    let dialog = app.dialog.as_ref().unwrap();
+    assert!(dialog.values.text("owner").is_empty());
+    assert!(matches!(dialog.hosted_init.as_ref().unwrap().targets, InitTargets::Loading));
+}
+
+/// An app with the New/Init dialog open and `source` chosen, as a click on the sidebar row would.
+#[cfg(test)]
+fn init_app(source: &str) -> (App, egui::Context) {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    app.init_dialog();
+    let mut d = app.dialog.take().unwrap();
+    d.sidebar.as_mut().unwrap().1 = source.into();
+    // A scan marker keeps the renders below from reading the accounts in the background.
+    d.connections_request = 1;
+    app.dialog = Some(d);
+    (app, ctx)
+}
+
+/// Renders the open dialog and returns its accessibility tree.
+#[cfg(test)]
+fn render_dialog_tree(
+    app: &mut App,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<(egui::accesskit::NodeId, egui::accesskit::Node)> {
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1160.0, 860.0))),
+            events,
+            ..Default::default()
+        },
+        |_| app.draw_dialog(ctx),
+    );
+    out.textures_delta.clear();
+    out.platform_output.accesskit_update.expect("accessibility tree").nodes
+}
+
+/// Clicks the accessible control named `label`.
+#[cfg(test)]
+fn click_dialog_at(app: &mut App, ctx: &egui::Context, tree: &[(egui::accesskit::NodeId, egui::accesskit::Node)], label: &str) {
+    let (_, node) = tree.iter().find(|(_, node)| node.label() == Some(label))
+        .unwrap_or_else(|| panic!("no accessible control named {label}"));
+    let bounds = node.bounds().expect("control bounds");
+    let pos = pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+    let button = |pressed| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+    };
+    render_dialog_tree(app, ctx, vec![egui::Event::PointerMoved(pos), button(true)]);
+    render_dialog_tree(app, ctx, vec![button(false)]);
+}
+
+#[test]
 fn headless_hosted_create_prompts_for_connection_and_requires_a_destination() {
     let ctx = egui::Context::default();
+    ctx.enable_accesskit();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let mut settings = crate::settings::Store::in_memory();
     settings.set("defaultCloneFolder", "/tmp/projects");
@@ -1645,27 +2083,33 @@ fn headless_hosted_create_prompts_for_connection_and_requires_a_destination() {
             |_| app.draw_dialog(&ctx),
         );
         output.textures_delta.clear();
-        output
+        output.platform_output.accesskit_update.expect("accessibility tree").nodes
+    };
+    let click_at = |app: &mut App, tree: &[(egui::accesskit::NodeId, egui::accesskit::Node)], label: &str| {
+        let (_, node) = tree.iter().find(|(_, node)| node.label() == Some(label))
+            .unwrap_or_else(|| panic!("no accessible control named {label}"));
+        let bounds = node.bounds().expect("control bounds");
+        let pos = pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        let button = |pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        render(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        render(app, vec![button(false)]);
     };
     app.init_dialog();
     let dialog = app.dialog.as_mut().unwrap();
+    // A scan marker keeps the renders below from reading the accounts in the background.
+    dialog.connections_request = 1;
     dialog.values.0.insert("name".into(), Value::Text("draft-project".into()));
     dialog.sidebar.as_mut().unwrap().1 = "github".into();
     dialog.hosted_init = Some(HostedInit {
         source: "github".into(), request: 1, targets: InitTargets::Disconnected, ..Default::default()
     });
     assert!(dialog.blocked().is_some());
+    // A first frame warms the context up; it paints nothing of the dialog yet.
     render(&mut app, Vec::new());
-    let output = render(&mut app, Vec::new());
-    let connect = output.shapes.iter().find_map(|shape| match &shape.shape {
-        egui::Shape::Text(text) if text.galley.text() == "Connect Account" => Some(text.visual_bounding_rect().center()),
-        _ => None,
-    }).expect("unlinked service has a Connect Account button");
-    let click = |pressed| egui::Event::PointerButton {
-        pos: connect, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-    };
-    render(&mut app, vec![egui::Event::PointerMoved(connect), click(true)]);
-    render(&mut app, vec![click(false)]);
+    let tree = render(&mut app, Vec::new());
+    click_at(&mut app, &tree, tr!("dialogs-connect-account"));
     assert_eq!(app.prefs.as_ref().unwrap().section, "integrations");
     assert_eq!(app.prefs.as_ref().unwrap().service, "github");
     let dialog = app.dialog.as_mut().unwrap();
@@ -1680,6 +2124,150 @@ fn headless_hosted_create_prompts_for_connection_and_requires_a_destination() {
     dialog.values.0.insert("owner".into(), Value::Text("org:team".into()));
     assert_eq!(dialog.values.text("visibility"), "private");
     assert!(dialog.blocked().is_none());
+}
+
+#[test]
+fn the_sources_header_shows_actions_for_hosted_sources_only() {
+    let (mut app, ctx) = init_app("github");
+    {
+        let d = app.dialog.as_mut().unwrap();
+        let init = d.hosted_init.as_mut().unwrap();
+        init.source = "github".into();
+        init.request = 1;
+        init.targets = InitTargets::Disconnected;
+    }
+    // A read marker keeps the renders below from asking the service.
+    app.init_targets.begin("github", 777);
+    let refresh = tr!("dialogs-refresh-repositories");
+    let connect = tr!("dialogs-connect-account");
+    // A first frame warms the context up; it paints nothing of the dialog yet.
+    render_dialog_tree(&mut app, &ctx, Vec::new());
+    let tree = render_dialog_tree(&mut app, &ctx, Vec::new());
+    assert!(tree.iter().any(|(_, node)| node.label() == Some(connect)), "a disconnected source offers connecting in the header");
+    assert!(!tree.iter().any(|(_, node)| node.label() == Some(refresh)), "there is no list to refresh while disconnected");
+    // Connecting opens Integrations and keeps the dialog's values.
+    click_dialog_at(&mut app, &ctx, &tree, connect);
+    assert_eq!(app.prefs.as_ref().unwrap().section, "integrations");
+    assert_eq!(app.prefs.as_ref().unwrap().service, "github");
+    assert!(app.dialog.as_ref().unwrap().suspended_for_connection());
+    // With destinations ready, Refresh sits in the header too, and Connect reads Manage Connection.
+    {
+        let d = app.dialog.as_mut().unwrap();
+        let init = d.hosted_init.as_mut().unwrap();
+        init.connecting = false;
+        init.targets = one_target();
+    }
+    let tree = render_dialog_tree(&mut app, &ctx, Vec::new());
+    assert!(tree.iter().any(|(_, node)| node.label() == Some(refresh)), "a read list can be refreshed");
+    assert!(tree.iter().any(|(_, node)| node.label() == Some(tr!("dialogs-manage-connection"))));
+    // Refresh forgets the cached destinations and reads them again.
+    click_dialog_at(&mut app, &ctx, &tree, refresh);
+    assert!(!app.init_targets.get("github").is_some(), "refresh forgets the service");
+    {
+        let init = app.dialog.as_ref().unwrap().hosted_init.as_ref().unwrap();
+        assert!(matches!(init.targets, InitTargets::Loading) && init.request == 0);
+    }
+    assert!(app.init_targets.reading("github"), "no second read started");
+    // A fresh dialog on the local source: the header stays, with no actions in it. (The badge is
+    // hover-only and only reaches the accessibility tree when its tip changes, so the header's
+    // presence is read from what is painted, and the buttons from the tree.)
+    let (mut app, ctx) = init_app("local");
+    render_dialog_tree(&mut app, &ctx, Vec::new());
+    let tree = render_dialog_tree(&mut app, &ctx, Vec::new());
+    let output = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1160.0, 860.0))), ..Default::default() },
+        |_| app.draw_dialog(&ctx),
+    );
+    assert!(
+        output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == tr!("dialogs-sources"))),
+        "the header is still there"
+    );
+    assert!(!tree.iter().any(|(_, node)| node.label() == Some(refresh)
+        || node.label() == Some(connect)
+        || node.label() == Some(tr!("dialogs-manage-connection"))));
+    assert!(!tree.iter().any(|(_, node)| node.label() == Some(refresh)
+        || node.label() == Some(connect)
+        || node.label() == Some(tr!("dialogs-manage-connection"))));
+}
+
+/// While the destinations load, the New Repository dialog shows the same labelled, centred
+/// indicator as the Clone picker ("Fetching data…" under the arc), not a plain message.
+#[test]
+fn headless_init_dialog_loading_paints_the_centred_fetching_indicator() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, super::StartOptions::default(), crate::settings::Store::in_memory());
+    app.init_dialog();
+    let dialog = app.dialog.as_mut().unwrap();
+    // A scan marker and a request marker keep the renders below from reading the service in the
+    // background, so the destinations stay Loading.
+    dialog.connections_request = 1;
+    dialog.sidebar.as_mut().unwrap().1 = "github".into();
+    dialog.hosted_init = Some(HostedInit { source: "github".into(), request: 1, ..Default::default() });
+    let label = tr!("dialogs-fetching-data");
+    let render = |app: &mut App| {
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1160.0, 860.0))), ..Default::default() },
+            |_| app.draw_dialog(&ctx),
+        );
+        out.textures_delta.clear();
+        let text = out.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let nodes = out.platform_output.accesskit_update.expect("accessibility tree").nodes;
+        (text, nodes)
+    };
+    // A first frame warms the context up; it paints nothing of the dialog yet.
+    render(&mut app);
+    let (text, nodes) = render(&mut app);
+    let painted = text.iter().find(|(t, _)| t == label)
+        .unwrap_or_else(|| panic!("the fetching label is painted under the arc")).1;
+    let indicator = &nodes.iter()
+        .find(|(_, node)| node.role() == egui::Role::ProgressIndicator && node.label() == Some(label))
+        .unwrap_or_else(|| panic!("the loading label is announced to screen readers")).1;
+    // The indicator centres itself in the form's room: it spans that column (not the 195 px
+    // sidebar), and the label sits on its middle line, hanging under the arc.
+    let bounds = indicator.bounds().expect("indicator bounds");
+    assert!((bounds.x1 - bounds.x0) as f32 > 300.0, "the indicator fills the form column, not the sidebar");
+    let bounds_center_x = ((bounds.x0 + bounds.x1) / 2.0) as f32;
+    assert!(
+        (painted.center().x - bounds_center_x).abs() < 1.0,
+        "the label sits on the indicator's middle line"
+    );
+    assert!(!text.iter().any(|(t, _)| t == "Loading destinations…"), "the old plain message is gone");
+}
+
+/// The form's heading starts at the same y for every source, so switching sources doesn't move it.
+#[test]
+fn headless_the_init_form_intro_starts_at_the_same_y_for_every_source() {
+    let (mut app, ctx) = init_app("local");
+    // A cached list for github fills the destinations without asking the service.
+    app.init_targets.insert("github", one_target());
+    let intro = tr!("dialogs-initialize-a-repo");
+    let texts = |app: &mut App, ctx: &egui::Context| {
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1160.0, 860.0))), ..Default::default() },
+            |_| app.draw_dialog(ctx),
+        );
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if shape.clip_rect.contains_rect(t.visual_bounding_rect()) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let top = |texts: &[(String, egui::Rect)]| {
+        texts.iter().find(|(t, _)| t == intro).map(|(_, r)| r.top())
+            .unwrap_or_else(|| panic!("the form's heading is painted"))
+    };
+    // A first frame warms the context up; it paints nothing of the dialog yet.
+    texts(&mut app, &ctx);
+    let local = top(&texts(&mut app, &ctx));
+    app.dialog.as_mut().unwrap().sidebar.as_mut().unwrap().1 = "github".into();
+    texts(&mut app, &ctx);
+    let github = top(&texts(&mut app, &ctx));
+    assert_eq!(local, github, "the heading starts at the same height for every source");
 }
 
 #[test]
@@ -1735,6 +2323,22 @@ fn hosted_remote_review_pins_the_destination_and_reuses_the_form() {
     assert_eq!(dialog.values.text("owner"), "org:team");
     assert_eq!(dialog.values.text("repository"), "sample-project");
     assert_eq!(dialog.values.text("name"), "publish");
+
+    // A different connection invalidates a pending review and the form it saved.
+    let values = dialog.values.clone();
+    submit(&mut app, &values);
+    app.hosting_changed();
+    let review = app.dialog.as_ref().unwrap();
+    let publish = review.choices[1].again.clone().unwrap();
+    publish(&mut app, &Values::default());
+    let mut review = app.dialog.take().unwrap();
+    assert_eq!(review.error.as_deref(), Some(tr!("dialogs-hosted-publish-connection-changed")));
+    assert!(review.busy.is_none(), "the rejected review never starts a publish");
+    let back = review.choices.remove(0);
+    (back.then)(&mut app, &Values::default());
+    let dialog = app.dialog.as_ref().unwrap();
+    assert!(dialog.values.text("owner").is_empty());
+    assert_eq!(dialog.values.text("repository"), "sample-project");
 }
 
 #[test]
@@ -1842,3 +2446,4 @@ pub const SERVICE_SOURCES: [(&str, &str); 11] = [
     ("forgejo", "Forgejo (Self-Hosted)"),
     ("codeberg", "Codeberg"),
 ];
+

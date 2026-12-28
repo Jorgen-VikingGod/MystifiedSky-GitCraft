@@ -1,0 +1,1 @@
+Workspace colour swatches, search and filter fields, notification toasts, the status bar's progress pill and quiet notes are now shared widgets, so they look and behave the same everywhere: the start screen's search icon matches the sidebar's filter, field hints sit at the same inset, and loading notes use the same quiet colour.

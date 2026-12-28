@@ -1,0 +1,1 @@
+Pane headers across the app — merge conflicts, file history, the diff path bar, pull requests, issues and the rebase plan — share one component now, so they all have the same height, fill, bottom edge and close button. The rebase plan's header is 30 px tall like the others, and the diff's back button and the rebase plan's close button match the close buttons of the other panes.

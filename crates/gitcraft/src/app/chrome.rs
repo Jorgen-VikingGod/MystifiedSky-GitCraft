@@ -5,7 +5,7 @@ use super::widgets::{self, Kind, Tip};
 use super::dialogs::{Body, Dialog};
 use super::icons::{self, Icon};
 use super::menu::RELEASES_URL;
-use super::theme::{ACCENT, BAD, GOOD, p};
+use super::theme::{ACCENT, p};
 use super::{App, Msg, TabKind, VERSION, folder_name};
 use egui::{CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gitcraft_core::sample::GuidedWorkflow;
@@ -29,12 +29,7 @@ impl App {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     let working = self.busy.is_some() || !self.jobs.is_empty() || self.ai_label.is_some();
                     if working {
-                        let t = ui.input(|i| i.time) as f32;
-                        ui.painter().add(egui::Shape::line((0..=20).map(|k| {
-                            let a = t * 6.0 + k as f32 / 20.0 * std::f32::consts::TAU * 0.75;
-                            pos2(rect.center().x + 6.0 * a.cos(), rect.center().y + 6.0 * a.sin())
-                        }).collect(), Stroke::new(1.5, c.link)));
-                        ui.ctx().request_repaint();
+                        widgets::activity_arc(ui, rect.center(), 6.0, 1.5, c.link);
                     } else {
                         icons::paint(ui, rect, Icon::Rocket, 14.0, c.white(0.8));
                     }
@@ -60,9 +55,7 @@ impl App {
                     }
                     if let Some(pct) = self.jobs.last().and_then(|j| j.percent) {
                         ui.add_space(crate::app::theme::space::SM);
-                        let (bar, _) = ui.allocate_exact_size(vec2(90.0, 5.0), Sense::hover());
-                        ui.painter().rect_filled(bar, CornerRadius::same(crate::app::theme::radius::pill(bar.height())), c.white(0.1));
-                        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(90.0 * pct.min(100) as f32 / 100.0, 5.0)), CornerRadius::same(crate::app::theme::radius::pill(5.0)), c.link);
+                        widgets::progress(ui, widgets::PROGRESS_WIDTH, pct.min(100) as f32 / 100.0, c.link);
                     }
                     if !self.ai_reads.is_empty() {
                         ui.add_space(crate::app::theme::space::SM);
@@ -446,7 +439,6 @@ impl App {
         if let Some(next) = self.toasts.iter().map(|t| t.until).min() {
             ctx.request_repaint_after(next - now);
         }
-        let c = p();
         let screen = ctx.content_rect();
         let location = self.settings.string("notificationLocation", "bottom-left");
         let top = matches!(location.as_str(), "top-left" | "top-right");
@@ -456,38 +448,20 @@ impl App {
         let mut y = if top { self.below_tabs + 14.0 } else { screen.bottom() - 36.0 };
         let mut dismissed = None;
         for (i, toast) in self.toasts.iter().enumerate().rev() {
-            let status = if toast.ok { GOOD } else { BAD };
             let anchor = if top { egui::Align2::LEFT_TOP } else { egui::Align2::LEFT_BOTTOM };
             let area = egui::Area::new(egui::Id::NULL.with(("toast", toast.until)))
                 .order(egui::Order::Foreground)
                 .pivot(anchor)
                 .fixed_pos(pos2(x, y))
                 .show(ctx, |ui| {
-                    let frame = egui::Frame::new().fill(c.panel2).stroke(Stroke::new(1.0, status.gamma_multiply(0.7)))
-                        .corner_radius(CornerRadius::same(crate::app::theme::radius::LG)).inner_margin(egui::Margin::symmetric(12, 8));
-                    frame.show(ui, |ui| {
-                        ui.set_width(width - frame.total_margin().sum().x);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                            if widgets::icon_button(ui, Icon::X, crate::app::theme::size::ICON, tr!("app-dismiss-notification")).clicked() {
-                                dismissed = Some(i);
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                                ui.spacing_mut().item_spacing.x = crate::app::theme::space::SM;
-                                let (mark, _) = ui.allocate_exact_size(Vec2::new(crate::app::theme::size::ICON, 20.0), Sense::hover());
-                                icons::paint(ui, mark, if toast.ok { Icon::CheckCircle2 } else { Icon::AlertTriangle }, crate::app::theme::size::ICON, status);
-                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    ui.add_space(crate::app::theme::space::XS - 1.0);
-                                    egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                                        ui.add(egui::Label::new(RichText::new(&toast.text).size(text::SMALL).color(c.fg)).wrap());
-                                    });
-                                    if !toast.ok && widgets::link_strong(ui, tr!("app-copy-error-message"), text::CAPTION).clicked() {
-                                        ctx.copy_text(toast.text.clone());
-                                    }
-                                });
-                            });
-                        });
-                    });
-            });
+                    let actions = widgets::toast(ui, toast.ok, &toast.text, width, (!toast.ok).then_some(tr!("app-copy-error-message")), tr!("app-dismiss-notification"));
+                    if actions.dismiss {
+                        dismissed = Some(i);
+                    }
+                    if actions.copy {
+                        ctx.copy_text(toast.text.clone());
+                    }
+                });
             y = if top { area.response.rect.bottom() + 8.0 } else { area.response.rect.top() - 8.0 };
         }
         if let Some(index) = dismissed {
@@ -547,22 +521,8 @@ fn big_button(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
 
 /// The 24 px search field over the repositories list.
 fn search_field(ui: &mut Ui, text: &mut String, hint: &str, focus: bool) {
-    let c = p();
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, crate::app::theme::size::CONTROL_SM), Sense::hover());
-    let edit_rect = Rect::from_min_max(pos2(rect.left() + 22.0, rect.top()), rect.right_bottom());
     let id = egui::Id::unique("start_search");
-    let focused = ui.memory(|m| m.has_focus(id));
-    super::widgets::paint_field_frame(ui.painter(), rect, focused, ui.rect_contains_pointer(rect));
-    icons::paint(ui, Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - 6.0), Vec2::splat(12.0)), Icon::Search, 12.0, c.fg3);
-    let edit = egui::TextEdit::singleline(text)
-        .id(id)
-        .frame(egui::Frame::NONE)
-        .hint_text(RichText::new(hint).color(c.fg3))
-        .font(FontId::proportional(text::CAPTION))
-        .align(egui::Align2::LEFT_CENTER)
-        .desired_width(edit_rect.width());
-    let response = ui.put(edit_rect, edit);
+    let response = widgets::search_field(ui, id, text, hint, ui.available_width(), crate::app::theme::size::CONTROL_SM, text::CAPTION, widgets::SearchMark::Leading, false);
     if focus {
         response.request_focus();
     }

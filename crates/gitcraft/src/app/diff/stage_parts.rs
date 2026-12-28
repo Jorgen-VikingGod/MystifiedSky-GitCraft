@@ -75,7 +75,7 @@ impl PartMenu<'_> {
         let n = pick.lines.len();
         ui.separator();
         let mut item = |label: &str, op| {
-            if ui.button(label).clicked() {
+            if crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, label, None, false).clicked() {
                 self.request = Some(PartRequest {
                     op,
                     hunk: pick.hunk,

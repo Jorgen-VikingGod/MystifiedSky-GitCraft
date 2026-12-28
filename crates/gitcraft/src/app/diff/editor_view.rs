@@ -1465,22 +1465,21 @@ fn editor(
             let active_selection = out.cursor_range.or(cursor_before);
             {
                 out.response.context_menu(|ui| {
+                    let row = |ui: &mut Ui, label: &str| crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, label, None, false);
                     let history = &mut d.editor_cache.cursor_history;
                     for (label, action) in [
                         (tr!("diff-cursor-undo"), Direction::Undo),
                         (tr!("diff-cursor-redo"), Direction::Redo),
                     ] {
-                        if ui
-                            .add_enabled(history.enabled(action), egui::Button::new(label))
-                            .clicked()
-                        {
+                        let can = history.enabled(action);
+                        if ui.add_enabled_ui(can, |ui| row(ui, label).clicked()).inner {
                             history.request = Some(action);
                             ui.ctx().request_repaint();
                             ui.close();
                         }
                     }
                     if let Some(cursor) = active_selection
-                        && ui.button(tr!("diff-copy-with-syntax-highlighting")).clicked()
+                        && row(ui, tr!("diff-copy-with-syntax-highlighting")).clicked()
                     {
                         if removed.is_empty() || spacers || d.cursors.multiple() {
                             editing::copy(
@@ -1506,14 +1505,11 @@ fn editor(
                         ui.close();
                     }
                     if d.folds.any() {
-                        if ui.button(tr!("diff-fold-all")).clicked() {
+                        if row(ui, tr!("diff-fold-all")).clicked() {
                             fold_all = Some(true);
                             ui.close();
                         }
-                        if ui
-                            .add_enabled(d.folds.has_collapsed(), egui::Button::new(tr!("diff-unfold-all")))
-                            .clicked()
-                        {
+                        if ui.add_enabled_ui(d.folds.has_collapsed(), |ui| row(ui, tr!("diff-unfold-all")).clicked()).inner {
                             fold_all = Some(false);
                             ui.close();
                         }

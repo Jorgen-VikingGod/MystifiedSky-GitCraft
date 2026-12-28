@@ -25,7 +25,7 @@ use std::{
 
 const WIDTH: u32 = 1440;
 const HEIGHT: u32 = 900;
-const USAGE: &str = "cargo run --locked --example ui_shot -- REPO OUT [--discard-edits] [--theme dark|light|dark-hc|light-hc] [click:x,y | rclick:x,y | move:x,y | key:Escape | type:text | wait:ms | view:palette | shot] ...";
+const USAGE: &str = "cargo run --locked --example ui_shot -- REPO OUT [--discard-edits] [--theme dark|light|dark-hc|light-hc] [click:x,y | rclick:x,y | move:x,y | key:Escape | type:text | wait:ms | set:key=value | view:palette | shot] ...";
 
 enum Step {
     Click(Pos2, PointerButton),
@@ -33,6 +33,7 @@ enum Step {
     Key(Key, Modifiers),
     Type(String),
     Wait(Duration),
+    Set(String, String),
     View(String),
     Shot,
 }
@@ -84,13 +85,17 @@ fn parse(s: &str) -> Option<Step> {
             Some(Step::Key(key, mods))
         }
         "type" => Some(Step::Type(arg.into())),
+        "set" => {
+            let (key, value) = arg.split_once('=')?;
+            Some(Step::Set(key.into(), value.into()))
+        }
         "wait" => Some(Step::Wait(Duration::from_millis(
             arg.parse::<u64>().ok().filter(|n| *n <= 60_000)?,
         ))),
         "view"
             if matches!(
                 arg,
-                "diff" | "file" | "inline" | "split" | "history" | "blame" | "palette"
+                "diff" | "file" | "image" | "inline" | "split" | "history" | "blame" | "palette"
             ) =>
         {
             Some(Step::View(arg.into()))
@@ -193,6 +198,10 @@ impl Driver {
                     self.frame(vec![Event::ModifiersChanged(Modifiers::NONE)], None)?;
                 }
                 Step::Type(text) => self.frame(vec![Event::Text(text)], None)?,
+                Step::Set(key, value) => {
+                    self.app.settings.set(&key, &value);
+                    self.wait(Duration::from_millis(150))?;
+                }
                 Step::Wait(duration) => self.wait(duration)?,
                 Step::View(view) => {
                     if self.app.has_unsaved(None) && view != "palette" {
@@ -271,6 +280,7 @@ fn main() -> Result<(), String> {
 #[test]
 fn parses_steps_with_embedded_delimiters() {
     assert!(matches!(parse("type:a:b"),Some(Step::Type(s)) if s=="a:b"));
+    assert!(matches!(parse("set:diffImageMode=swipe"),Some(Step::Set(k,v)) if k=="diffImageMode" && v=="swipe"));
     assert!(matches!(
         parse("rclick:5,8"),
         Some(Step::Click(_, PointerButton::Secondary))

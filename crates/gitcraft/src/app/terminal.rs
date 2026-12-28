@@ -799,23 +799,24 @@ impl App {
         let tid = s.id;
         let mut open_find = false;
         resp.context_menu(|ui| {
-            if ui.button(tr!("agents-copy")).clicked() {
+            let row = |ui: &mut Ui, label: &str| super::widgets::menu_row(ui, super::widgets::MenuLead::None, label, None, false);
+            if row(ui, tr!("agents-copy")).clicked() {
                 if let Some(text) = s.term.selection_to_string() {
                     ui.ctx().copy_text(text);
                 }
                 ui.close();
             }
-            if ui.button(tr!("agents-paste")).clicked() {
+            if row(ui, tr!("agents-paste")).clicked() {
                 if tid.is_some() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
                 ui.close();
             }
-            if ui.button(tr!("agents-clear")).clicked() {
+            if row(ui, tr!("agents-clear")).clicked() {
                 s.term.grid_mut().clear_history();
                 ui.close();
             }
-            if ui.button(tr!("agents-find-in-terminal")).clicked() {
+            if row(ui, tr!("agents-find-in-terminal")).clicked() {
                 open_find = true;
                 ui.close();
             }
@@ -829,11 +830,10 @@ impl App {
             let bar_rect = Rect::from_min_size(pos2(screen.right() - 300.0, screen.top() + 2.0), vec2(296.0, 28.0));
             ui.painter().rect(bar_rect, CornerRadius::same(crate::app::theme::radius::MD), c.panel, Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
             let field = Rect::from_min_size(bar_rect.min + vec2(6.0, 4.0), vec2(if f.missing { 120.0 } else { 186.0 }, 20.0));
-            super::widgets::paint_field_frame(ui.painter(), field, ui.memory(|m| m.has_focus(ui.scope_id().with(("term_find_edit", tab)))), ui.rect_contains_pointer(field));
-            let edit = ui.put(
-                field.shrink2(vec2(4.0, 0.0)),
-                egui::TextEdit::singleline(&mut f.needle).id(ui.scope_id().with(("term_find_edit", tab))).frame(egui::Frame::NONE).font(FontId::proportional(text::SMALL)).hint_text(tr!("agents-find-in-terminal")).align(Align2::LEFT_CENTER),
-            );
+            let edit_id = ui.scope_id().with(("term_find_edit", tab));
+            let edit = super::widgets::put(ui, field, "term_find_field", |ui| {
+                super::widgets::search_field(ui, edit_id, &mut f.needle, tr!("agents-find-in-terminal"), field.width(), field.height(), text::SMALL, super::widgets::SearchMark::None, false)
+            });
             if std::mem::take(&mut f.focus) {
                 edit.request_focus();
             }

@@ -173,6 +173,15 @@ pub struct LfsFilePreview {
     pub source_path: String,
 }
 
+/// Which kind of picture a change is, when [`FileVersions::image_kind`] is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ImageKind {
+    /// A bitmap format (png, jpeg, gif, bmp, webp, ico): the bytes are the pixels.
+    Raster,
+    /// An SVG scene: the bytes stay text, and can also be rendered to pixels.
+    Vector,
+}
+
 #[derive(Serialize, Default)]
 pub struct FileVersions {
     pub original_path: Option<String>,
@@ -189,6 +198,9 @@ pub struct FileVersions {
     /// Image previews as data URLs (before / after) when the file is a picture.
     pub old_image: Option<String>,
     pub new_image: Option<String>,
+    /// Whether the file is a picture and of which kind. Set whenever [`Self::old_image`] or
+    /// [`Self::new_image`] is; SVG files carry it too and keep their text comparison.
+    pub image_kind: Option<ImageKind>,
     pub encoding: String,
     /// The working-folder copy can be edited and saved.
     pub editable: bool,
@@ -220,7 +232,8 @@ fn normalizes_worktree_crlf(dir: &Path, path: &str) -> bool {
     }
 }
 
-// SVG is XML. Let the normal content check and text diff handle it.
+// SVG is XML: the normal content check and the text diff handle it, and `versions_with_limit`
+// additionally sends its sides as image data, so pictures can be compared as pixels as well.
 const IMAGE_TYPES: [(&str, &str); 7] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
@@ -336,19 +349,28 @@ pub fn versions_with_limit(dir: &Path, src: &DiffSource, file: &str, parent: Opt
     }
     let old = old.filter(|_| old_pointer.is_none());
     if new_rev == WORKDIR { v.new_token = Some(content_token(new.as_deref())); }
+    let svg = Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
     if let Some(mime) = mime_of(file) {
         let enc = |b: &Vec<u8>| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
         v.old_image = old.as_ref().map(enc);
         v.new_image = new.as_ref().map(enc);
+        v.image_kind = Some(ImageKind::Raster);
         v.binary = true;
         v.editable = false;
         return v;
+    }
+    if svg {
+        // The sides keep their text comparison below; the data URLs carry the raw bytes,
+        // so a picture view can render them (a UTF-16 side only decodes with its BOM kept).
+        let enc = |b: &Vec<u8>| format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
+        v.old_image = old.as_ref().map(enc);
+        v.new_image = new.as_ref().map(enc);
+        v.image_kind = Some(ImageKind::Vector);
     }
     // Repo-Specific > Encoding (UTF-16 files contain zero bytes, so they aren't treated as binary then).
     let enc = crate::prefs::encoding_for(dir);
     v.encoding=new.as_deref().and_then(encoding_rs::Encoding::for_bom).map(|(encoding,_)|encoding).or(enc).unwrap_or(encoding_rs::UTF_8).name().to_owned();
     let utf16 = enc.map(|e| e == encoding_rs::UTF_16LE || e == encoding_rs::UTF_16BE).unwrap_or(false);
-    let svg = Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
     let svg_utf16 = |bytes: &[u8]| svg && encoding_rs::Encoding::for_bom(bytes)
         .is_some_and(|(bom, _)| bom == encoding_rs::UTF_16LE || bom == encoding_rs::UTF_16BE);
     let sides = [old.as_deref(), new.as_deref()];
@@ -1510,8 +1532,38 @@ mod tests {
         std::fs::write(dir.join(file), "<svg width=\"2\"/>").unwrap();
         let v = versions(dir, &DiffSource::Unstaged, file, None, false);
         assert!(!v.binary);
+        assert_eq!(v.image_kind, Some(ImageKind::Vector));
         assert_eq!(v.old.as_deref(), Some("<svg width=\"1\"/>"));
         assert_eq!(v.new.as_deref(), Some("<svg width=\"2\"/>"));
+        for (url, source) in [(v.old_image.as_deref(), "<svg width=\"1\"/>"), (v.new_image.as_deref(), "<svg width=\"2\"/>")] {
+            let (_, payload) = url.expect("svg sides carry image data").split_once(";base64,").expect("data url");
+            assert_eq!(base64::engine::general_purpose::STANDARD.decode(payload).unwrap(), source.as_bytes());
+        }
+    }
+
+    #[test]
+    fn image_diff_sends_raster_files_as_raster_images() {
+        // A valid 1 × 1 RGBA PNG.
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+            0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+            0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+            0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert!(run(dir, &["init", "-q"]).ok);
+        let file = "pixel.png";
+        std::fs::write(dir.join(file), png).unwrap();
+        assert!(run(dir, &["add", "--force", "--", file]).ok);
+        std::fs::write(dir.join(file), b"not a png at all").unwrap();
+        let v = versions(dir, &DiffSource::Unstaged, file, None, false);
+        assert_eq!(v.image_kind, Some(ImageKind::Raster));
+        assert!(v.binary);
+        assert!(v.old.is_none() && v.new.is_none());
+        assert!(v.old_image.as_deref().is_some_and(|url| url.starts_with("data:image/png;base64,")));
+        assert!(v.new_image.as_deref().is_some_and(|url| url.starts_with("data:image/png;base64,")));
     }
 
     #[test]

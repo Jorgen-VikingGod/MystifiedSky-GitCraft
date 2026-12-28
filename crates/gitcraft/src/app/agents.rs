@@ -320,7 +320,7 @@ impl App {
         let c = p();
         let Some(v) = r.view.as_ref() else {
             ui.add_space(crate::app::theme::space::SM);
-            ui.label(RichText::new(tr!("agents-open-a-repository-to-see-its")).size(text::SMALL).color(c.fg3));
+            widgets::note(ui, tr!("agents-open-a-repository-to-see-its"));
             return;
         };
         let mut worktrees: Vec<Worktree> = v.data.worktrees.clone();
@@ -450,7 +450,7 @@ impl App {
                 ui.add_space(crate::app::theme::space::XS);
                 match &au.sessions {
                     Some(Loaded::Loading) | None => {
-                        ui.label(RichText::new(tr!("agents-finding-saved-sessions")).size(text::SMALL).color(c.fg2));
+                        widgets::note(ui, tr!("agents-finding-saved-sessions"));
                     }
                     Some(Loaded::Failed(_)) => {
                         ui.label(RichText::new(tr!("agents-could-not-read-saved-sessions")).size(text::SMALL).color(BAD));

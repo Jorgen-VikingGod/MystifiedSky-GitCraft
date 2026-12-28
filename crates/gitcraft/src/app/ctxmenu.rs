@@ -18,35 +18,54 @@ pub type Later = Box<dyn FnOnce(&mut App)>;
 
 pub enum Entry {
     /// `checked` is `Some` for an item that can be on or off, such as a column or the chosen agent.
-    Item { label: String, enabled: bool, danger: bool, checked: Option<bool>, run: Later },
-    Sub { label: String, enabled: bool, children: Vec<Entry> },
+    /// `shortcut` is the keyboard shortcut shown after the label, as the menu bar shows one.
+    /// `icon` is the decorative mark in the level's leading icon column, when the level shows one.
+    Item { label: String, enabled: bool, danger: bool, checked: Option<bool>, shortcut: String, icon: Option<Icon>, run: Later },
+    Sub { label: String, enabled: bool, icon: Option<Icon>, children: Vec<Entry> },
     Separator,
     Heading(String),
 }
 
+impl Entry {
+    /// Gives an item or submenu its menu icon, shown in the level's leading column when the level
+    /// shows icons. The icon is decorative: the label stays the item's accessible name.
+    pub fn with_icon(self, icon: Icon) -> Entry {
+        match self {
+            Entry::Item { label, enabled, danger, checked, shortcut, run, .. } => Entry::Item { label, enabled, danger, checked, shortcut, icon: Some(icon), run },
+            Entry::Sub { label, enabled, children, .. } => Entry::Sub { label, enabled, icon: Some(icon), children },
+            other => other,
+        }
+    }
+}
+
 pub fn item(label: impl Into<String>, run: impl FnOnce(&mut App) + 'static) -> Entry {
-    Entry::Item { label: label.into(), enabled: true, danger: false, checked: None, run: Box::new(run) }
+    Entry::Item { label: label.into(), enabled: true, danger: false, checked: None, shortcut: String::new(), icon: None, run: Box::new(run) }
 }
 
 /// An item that is on or off: a tick marks it while `on`. Don't type a ✓ into the label.
 pub fn check(label: impl Into<String>, on: bool, run: impl FnOnce(&mut App) + 'static) -> Entry {
-    Entry::Item { label: label.into(), enabled: true, danger: false, checked: Some(on), run: Box::new(run) }
+    Entry::Item { label: label.into(), enabled: true, danger: false, checked: Some(on), shortcut: String::new(), icon: None, run: Box::new(run) }
 }
 
 pub fn danger(label: impl Into<String>, run: impl FnOnce(&mut App) + 'static) -> Entry {
-    Entry::Item { label: label.into(), enabled: true, danger: true, checked: None, run: Box::new(run) }
+    Entry::Item { label: label.into(), enabled: true, danger: true, checked: None, shortcut: String::new(), icon: None, run: Box::new(run) }
+}
+
+/// An item with the keyboard shortcut shown after its label, as the menu bar's items have.
+pub fn keyed(label: impl Into<String>, shortcut: impl Into<String>, run: impl FnOnce(&mut App) + 'static) -> Entry {
+    Entry::Item { label: label.into(), enabled: true, danger: false, checked: None, shortcut: shortcut.into(), icon: None, run: Box::new(run) }
 }
 
 pub fn off(entry: Entry, enabled: bool) -> Entry {
     match entry {
-        Entry::Item { label, danger, checked, run, .. } => Entry::Item { label, enabled, danger, checked, run },
-        Entry::Sub { label, children, .. } => Entry::Sub { label, enabled, children },
+        Entry::Item { label, danger, checked, shortcut, icon, run, .. } => Entry::Item { label, enabled, danger, checked, shortcut, icon, run },
+        Entry::Sub { label, icon, children, .. } => Entry::Sub { label, enabled, icon, children },
         other => other,
     }
 }
 
 pub fn sub(label: impl Into<String>, children: Vec<Entry>) -> Entry {
-    Entry::Sub { label: label.into(), enabled: true, children }
+    Entry::Sub { label: label.into(), enabled: true, icon: None, children }
 }
 
 pub fn act(tab: u64, action: Action) -> impl FnOnce(&mut App) {
@@ -61,6 +80,21 @@ const CHECK_COLUMN: f32 = 16.0;
 pub fn check_column<'a>(on: bool) -> egui::Atom<'a> {
     egui::Atom::paint(egui::Vec2::splat(CHECK_COLUMN), move |ui, args| {
         if on {
+            icons::paint(ui, args.rect, Icon::Check, super::theme::size::ICON, ACCENT);
+        }
+    })
+}
+
+/// The icon column before an item's label, as [`check_column`] draws a tick: the item's icon in the
+/// menu lead ink (`REMOVED` for a danger item), or its accent tick when a checked item has no icon,
+/// so a level with icons keeps one leading column and every label starts at the same x. Painted with
+/// the row's own painter, so the icon fades with the row while the item is disabled.
+fn icon_column<'a>(icon: Option<Icon>, danger: bool, checked: bool) -> egui::Atom<'a> {
+    egui::Atom::paint(egui::Vec2::splat(CHECK_COLUMN), move |ui, args| {
+        if let Some(icon) = icon {
+            let ink = if danger { REMOVED } else { p().fg2 };
+            icons::paint(ui, args.rect, icon, super::theme::size::ICON, ink);
+        } else if checked {
             icons::paint(ui, args.rect, Icon::Check, super::theme::size::ICON, ACCENT);
         }
     })
@@ -90,8 +124,10 @@ pub fn check_sub<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::
 /// Draw `entries` in an open menu; the chosen one goes to `later`.
 pub fn show(ui: &mut egui::Ui, entries: Vec<Entry>, later: &mut Vec<Later>) {
     ui.set_min_width(220.0);
-    // A level with check items keeps the tick column on every row, as native menus do.
-    let column = entries.iter().any(|e| matches!(e, Entry::Item { checked: Some(_), .. }));
+    // A level keeps one leading column, as native menus do: the icons when any entry has one, else
+    // the ticks of its check items. Every row of the level keeps the column, so the labels line up.
+    let icons = entries.iter().any(|e| matches!(e, Entry::Item { icon: Some(_), .. } | Entry::Sub { icon: Some(_), .. }));
+    let column = icons || entries.iter().any(|e| matches!(e, Entry::Item { checked: Some(_), .. }));
     let mut last_sep = true;
     let n = entries.len();
     for (i, e) in entries.into_iter().enumerate() {
@@ -106,14 +142,16 @@ pub fn show(ui: &mut egui::Ui, entries: Vec<Entry>, later: &mut Vec<Later>) {
                 widgets::menu_heading(ui, &text);
                 last_sep = false;
             }
-            Entry::Item { label, enabled, danger, checked, run } => {
+            Entry::Item { label, enabled, danger, checked, shortcut, icon, run } => {
                 let text = egui::RichText::new(&label).size(text::BODY);
                 let text = if danger { text.color(REMOVED) } else { text };
                 let button = if column {
-                    egui::Button::new((check_column(checked == Some(true)), text))
+                    let lead = if icons { icon_column(icon, danger, checked == Some(true)) } else { check_column(checked == Some(true)) };
+                    egui::Button::new((lead, text))
                 } else {
                     egui::Button::new(text)
                 };
+                let button = if shortcut.is_empty() { button } else { button.shortcut_text(egui::RichText::new(shortcut).size(text::SMALL)) };
                 let response = ui.add_enabled(enabled, button.frame_when_inactive(false));
                 if let Some(on) = checked {
                     // Screen readers hear a check item and whether it is on, not a tick character.
@@ -129,11 +167,12 @@ pub fn show(ui: &mut egui::Ui, entries: Vec<Entry>, later: &mut Vec<Later>) {
                 }
                 last_sep = false;
             }
-            Entry::Sub { label, enabled, children } => {
+            Entry::Sub { label, enabled, icon, children } => {
                 ui.add_enabled_ui(enabled, |ui| {
                     let text = egui::RichText::new(label).size(text::BODY);
                     if column {
-                        ui.menu_button((check_column(false), text), |ui| show(ui, children, later));
+                        let lead = if icons { icon_column(icon, false, false) } else { check_column(false) };
+                        ui.menu_button((lead, text), |ui| show(ui, children, later));
                     } else {
                         ui.menu_button(text, |ui| show(ui, children, later));
                     }
@@ -212,8 +251,8 @@ fn reset_menu(tab: u64, repo: &RepoView, sha: &str) -> Entry {
     sub(
         tr!("commands-reset-to-this-commit", branch = head),
         vec![
-            item(tr!("commands-soft-keep-all-changes"), act(tab, Action::Reset { sha: s1, mode: "soft".into() })),
-            item(tr!("commands-mixed-keep-working-copy-but-reset"), act(tab, Action::Reset { sha: s2, mode: "mixed".into() })),
+            item(tr!("commands-soft-keep-all-changes"), act(tab, Action::Reset { sha: s1, mode: "soft".into() })).with_icon(Icon::FileUp),
+            item(tr!("commands-mixed-keep-working-copy-but-reset"), act(tab, Action::Reset { sha: s2, mode: "mixed".into() })).with_icon(Icon::FileDown),
             danger(tr!("commands-hard-discard-all-changes"), move |app| {
                 app.confirm_act(
                     tab,
@@ -222,9 +261,11 @@ fn reset_menu(tab: u64, repo: &RepoView, sha: &str) -> Entry {
                     tr!("commands-reset-hard"),
                     Action::Reset { sha: s3, mode: "hard".into() },
                 )
-            }),
+            })
+            .with_icon(Icon::Trash2),
         ],
     )
+    .with_icon(Icon::RotateCcw)
 }
 
 /// Branch drags share a payload across sidebar rows and graph labels.
@@ -613,10 +654,11 @@ impl App {
 
     fn commit_action(&self, tab: u64, repo: &RepoView, c: &Commit, revert: bool, enabled: bool) -> Entry {
         let label = if revert { tr!("commands-revert-commit") } else { tr!("commands-cherry-pick-commit") };
+        let icon = if revert { Icon::Undo2 } else { Icon::Cherry };
         let sha = c.sha.clone();
         if c.parents.len() < 2 {
             let action = if revert { Action::Revert { sha, mainline: None } } else { Action::CherryPick { sha, mainline: None } };
-            return off(item(label, act(tab, action)), enabled);
+            return off(item(label, act(tab, action)).with_icon(icon), enabled);
         }
         let children = c
             .parents
@@ -636,9 +678,10 @@ impl App {
                         action,
                     );
                 })
+                .with_icon(icon)
             })
             .collect();
-        off(sub(label, children), enabled)
+        off(sub(label, children).with_icon(icon), enabled)
     }
 
     /// `selected`: the commits selected together with this one (empty unless it is part of a multi-selection).
@@ -653,21 +696,25 @@ impl App {
         match &repo.data.bisect {
             Some(b) if b.first_bad.is_none() => {
                 let (a, b2, s) = (sha.clone(), sha.clone(), sha.clone());
-                tools.push(sub(
-                    tr!("commands-bisect"),
-                    vec![
-                        item(tr!("commands-mark-this-commit-good"), move |app| app.run_bisect(tab, "good", Some(a), None)),
-                        item(tr!("commands-mark-this-commit-bad"), move |app| app.run_bisect(tab, "bad", Some(b2), None)),
-                        item(tr!("commands-skip-this-commit"), move |app| app.run_bisect(tab, "skip", Some(s), None)),
-                    ],
-                ));
+                tools.push(
+                    sub(
+                        tr!("commands-bisect"),
+                        vec![
+                            item(tr!("commands-mark-this-commit-good"), move |app| app.run_bisect(tab, "good", Some(a), None)).with_icon(Icon::ThumbsUp),
+                            item(tr!("commands-mark-this-commit-bad"), move |app| app.run_bisect(tab, "bad", Some(b2), None)).with_icon(Icon::ThumbsDown),
+                            item(tr!("commands-skip-this-commit"), move |app| app.run_bisect(tab, "skip", Some(s), None)).with_icon(Icon::SkipForward),
+                        ],
+                    )
+                    .with_icon(Icon::Bug),
+                );
             }
             None => {
                 let s = sha.clone();
                 tools.push(item(tr!("commands-start-bisect-here-bad"), move |app| {
                     let s = s.clone();
                     app.show_dialog(super::dialogs::Dialog::prompt(tr!("commands-start-bisect"), tr!("commands-known-good-commit-branch-or-tag"), "", tr!("commands-start-bisect"), move |app, v| app.run_bisect(tab, "start", Some(s), Some(v.text("value").trim().to_owned()))));
-                }));
+                })
+                .with_icon(Icon::Bug));
             }
             _ => {}
         }
@@ -676,8 +723,8 @@ impl App {
             let shas = selected.to_vec();
             let enabled = repo.data.head_branch.is_some() && adjacent_on_line(&line, &shas);
             let cherries = shas.clone();
-            items.push(off(item(tr!("commands-squash-commits", count = shas.len()), move |app| app.squash_selected(tab, shas)), enabled));
-            items.push(item(tr!("commands-cherry-pick-commits", count = cherries.len()), move |app| app.open_cherry_pick(tab, &cherries)));
+            items.push(off(item(tr!("commands-squash-commits", count = shas.len()), move |app| app.squash_selected(tab, shas)).with_icon(Icon::Combine), enabled));
+            items.push(item(tr!("commands-cherry-pick-commits", count = cherries.len()), move |app| app.open_cherry_pick(tab, &cherries)).with_icon(Icon::Cherry));
             items.push(Entry::Separator);
         }
         let checkout: Vec<Entry> = refs
@@ -685,79 +732,88 @@ impl App {
             .map(|r| {
                 let action = if r.kind == RefKind::Remote { Action::CheckoutRemote { remote_branch: r.name.clone(), stash_if_needed: false, changes: gitcraft_core::actions::CheckoutChanges::Ask } } else { Action::Checkout { target: r.name.clone(), changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: true } };
                 let label = if r.kind == RefKind::Local && super::repo::other_worktree(repo, &r.name).is_some() { tr!("commands-open-worktree-for", name = r.name) } else { r.name.clone() };
-                off(item(label, act(tab, action)), !(r.kind == RefKind::Local && Some(&r.name) == repo.data.head_branch.as_ref()))
+                // The sidebar's marks: a worktree row is a folder, a remote branch a cloud, a local branch the branch.
+                let icon = if r.kind == RefKind::Local && super::repo::other_worktree(repo, &r.name).is_some() { Icon::FolderGit2 } else if r.kind == RefKind::Remote { Icon::Cloud } else { Icon::GitBranch };
+                off(item(label, act(tab, action)).with_icon(icon), !(r.kind == RefKind::Local && Some(&r.name) == repo.data.head_branch.as_ref()))
             })
             .collect();
         if !checkout.is_empty() {
-            items.push(sub(tr!("commands-checkout-branch"), checkout));
+            items.push(sub(tr!("commands-checkout-branch"), checkout).with_icon(Icon::LogIn));
         }
-        items.push(item(tr!("commands-checkout-this-commit-detached-head"), act(tab, Action::Checkout { target: sha.clone(), changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: false })));
+        items.push(item(tr!("commands-checkout-this-commit-detached-head"), act(tab, Action::Checkout { target: sha.clone(), changes: gitcraft_core::actions::CheckoutChanges::Ask, branch: false })).with_icon(Icon::GitCommitHorizontal));
         let s = sha.clone();
-        let mut worktree = vec![item(tr!("commands-this-commit"), move |app| app.add_worktree(tab, Some(s)))];
+        let mut worktree = vec![item(tr!("commands-this-commit"), move |app| app.add_worktree(tab, Some(s))).with_icon(Icon::GitCommitHorizontal)];
         for r in &refs {
             let s = r.sha.clone();
-            worktree.push(item(r.name.clone(), move |app| app.add_worktree(tab, Some(s))));
+            worktree.push(item(r.name.clone(), move |app| app.add_worktree(tab, Some(s))).with_icon(Icon::GitBranch));
         }
-        tools.push(sub(tr!("commands-create-worktree-from-2"), worktree));
+        tools.push(sub(tr!("commands-create-worktree-from-2"), worktree).with_icon(Icon::FolderGit2));
         let s = sha.clone();
-        items.push(item(tr!("commands-create-branch-here"), move |app| app.prompt_branch(tab, Some(s), true)));
+        items.push(item(tr!("commands-create-branch-here"), move |app| app.prompt_branch(tab, Some(s), true)).with_icon(Icon::GitBranchPlus));
         let s = sha.clone();
-        items.push(item(tr!("commands-create-tag-here"), move |app| app.prompt_tag(tab, Some(s), false, String::new())));
+        items.push(item(tr!("commands-create-tag-here"), move |app| app.prompt_tag(tab, Some(s), false, String::new())).with_icon(Icon::Tag));
         let s = sha.clone();
-        items.push(item(tr!("commands-create-annotated-tag-here"), move |app| app.prompt_tag(tab, Some(s), true, String::new())));
+        items.push(item(tr!("commands-create-annotated-tag-here"), move |app| app.prompt_tag(tab, Some(s), true, String::new())).with_icon(Icon::Tags));
         items.push(Entry::Separator);
         let s = sha.clone();
-        items.push(item(tr!("commands-copy-commit-sha"), move |app| app.copy(&s)));
+        items.push(item(tr!("commands-copy-commit-sha"), move |app| app.copy(&s)).with_icon(Icon::Hash));
         let message = if c.body.is_empty() { c.summary.clone() } else { format!("{}\n\n{}", c.summary, c.body) };
-        items.push(item(tr!("commands-copy-commit-message"), move |app| app.copy(&message)));
-        items.extend(self.link_items(tab, repo, tr!("commands-copy-link-to-this-commit"), super::weblinks::Target::Commit(sha.clone()), None));
+        items.push(item(tr!("commands-copy-commit-message"), move |app| app.copy(&message)).with_icon(Icon::MessageSquareText));
+        items.extend(
+            self.link_items(tab, repo, tr!("commands-copy-link-to-this-commit"), super::weblinks::Target::Commit(sha.clone()), None)
+                .into_iter()
+                .map(|entry| entry.with_icon(Icon::Link)),
+        );
         items.push(Entry::Separator);
         items.push(self.commit_action(tab, repo, c, false, !is_head));
         items.push(reset_menu(tab, repo, &c.sha));
         let s = sha.clone();
-        items.push(off(item(tr!("commands-rename-commit"), move |app| app.reword_commit(tab, &s)), on_line));
+        items.push(off(item(tr!("commands-rename-commit"), move |app| app.reword_commit(tab, &s)).with_icon(Icon::Pencil), on_line));
         let (s, summary) = (sha.clone(), c.summary.clone());
         items.push(off(
             item(tr!("commands-create-fixup-commit-for-this-commit"), move |app| {
                 app.confirm_act(tab, tr!("commands-create-fixup-commit"), &tr!("commands-commit-the-currently-staged-changes-as", summary = summary), tr!("commands-create-fixup"), Action::CreateFixup { target: s.clone() })
-            }),
+            })
+            .with_icon(Icon::Wrench),
             on_line && !repo.data.status.staged.is_empty(),
         ));
         items.push(self.commit_action(tab, repo, c, true, true));
         if repo.data.head_branch.is_some() && !is_head {
-            items.push(item(tr!("commands-rebase-onto-this-commit", branch = head), act(tab, Action::Rebase { onto: sha.clone(), branch: None, changes: Default::default() })));
+            items.push(item(tr!("commands-rebase-onto-this-commit", branch = head), act(tab, Action::Rebase { onto: sha.clone(), branch: None, changes: Default::default() })).with_icon(Icon::GitPullRequestArrow));
         }
-        items.push(sub(tr!("commands-edit-commit-history"), self.history_items(tab, repo, c)));
+        items.push(sub(tr!("commands-edit-commit-history"), self.history_items(tab, repo, c)).with_icon(Icon::ListOrdered));
         items.push(Entry::Separator);
         let (s, name) = (sha.clone(), super::patches::patch_name(&c.summary));
         let (share_sha, share_name) = (s.clone(), name.clone());
-        tools.push(item(tr!("commands-create-patch-from-commit"), move |app| app.save_patch(tab, vec![s], &name)));
-        tools.push(item(tr!("commands-share-a-private-patch"), move |app| app.share_private_patch(tab, vec![share_sha], &share_name)));
+        tools.push(item(tr!("commands-create-patch-from-commit"), move |app| app.save_patch(tab, vec![s], &name)).with_icon(Icon::FileDiff));
+        tools.push(item(tr!("commands-share-a-private-patch"), move |app| app.share_private_patch(tab, vec![share_sha], &share_name)).with_icon(Icon::Share2));
         if repo.data.head_branch.is_some() && !repo.data.remotes.is_empty() {
             let h = head.clone();
-            items.push(item(tr!("commands-push-and-start-a-pull-request", branch = head), move |app| app.start_pull_request(tab, &h)));
+            items.push(item(tr!("commands-push-and-start-a-pull-request", branch = head), move |app| app.start_pull_request(tab, &h)).with_icon(Icon::GitPullRequest));
         }
         if let Some(r) = refs.first().filter(|_| self.ai_on()) {
             let n = r.name.clone();
-            items.push(item(tr!("commands-explain-branch-changes-preview"), move |app| app.explain_branch(tab, &n)));
+            items.push(item(tr!("commands-explain-branch-changes-preview"), move |app| app.explain_branch(tab, &n)).with_icon(Icon::Sparkles));
         }
         let s = sha.clone();
         tools.push(item(tr!("commands-compare-commit-against-working-directory"), move |app| {
             if let Some(r) = app.repo_mut(tab) {
                 r.ui.compare_with_workdir(s);
             }
-        }));
+        })
+        .with_icon(Icon::GitCompare));
         items.extend(tools);
         items.push(Entry::Separator);
         let pinned = self.pinned_ref(&repo.path);
         for r in &refs {
             let n = r.name.clone();
-            items.push(item(tr!("commands-copy-branch-name-2", name = r.name), move |app| app.copy(&n)));
+            items.push(item(tr!("commands-copy-branch-name-2", name = r.name), move |app| app.copy(&n)).with_icon(Icon::Copy));
             let full = r.full.clone();
             let label = if pinned.as_deref() == Some(r.full.as_str()) { tr!("commands-unpin-from-left-2", name = r.name) } else { tr!("commands-pin-to-left-2", name = r.name) };
-            items.push(item(label, move |app| app.toggle_pinned(tab, &full)));
+            let icon = if pinned.as_deref() == Some(r.full.as_str()) { Icon::PinOff } else { Icon::Pin };
+            items.push(item(label, move |app| app.toggle_pinned(tab, &full)).with_icon(icon));
             let full = r.full.clone();
-            items.push(item(tr!("commands-solo-2", name = r.name), move |app| app.toggle_ref_list(tab, "solo", &full)));
+            items.push(item(tr!("commands-solo-2", name = r.name), move |app| app.toggle_ref_list(tab, "solo", &full)).with_icon(Icon::Eye));
         }
         items
     }
@@ -765,7 +821,7 @@ impl App {
     fn history_items(&self, tab: u64, repo: &RepoView, c: &Commit) -> Vec<Entry> {
         let line = head_line(repo);
         let Some(pos) = line.iter().position(|s| *s == c.sha).filter(|_| repo.data.head_branch.is_some()) else {
-            return vec![off(item(tr!("commands-select-a-commit-on-the-checked"), |_| {}), false)];
+            return vec![off(item(tr!("commands-select-a-commit-on-the-checked"), |_| {}).with_icon(Icon::ListOrdered), false)];
         };
         let head = repo.data.head_branch.clone().unwrap_or_default();
         let short: String = c.sha.chars().take(6).collect();
@@ -773,31 +829,31 @@ impl App {
         if pos > 0 {
             let s = c.sha.clone();
             let label = short.clone();
-            items.push(item(tr!("commands-interactive-rebase-children-of", count = pos, sha = short), move |app| app.open_rebase(tab, &s, &label, false)));
+            items.push(item(tr!("commands-interactive-rebase-children-of", count = pos, sha = short), move |app| app.open_rebase(tab, &s, &label, false)).with_icon(Icon::GitPullRequestArrow));
         }
         let base = base_for(repo, &c.sha);
         let h = head.clone();
-        items.push(item(tr!("commands-interactive-rebase-from-here", branch = head), move |app| app.open_rebase(tab, &base, &h, false)));
+        items.push(item(tr!("commands-interactive-rebase-from-here", branch = head), move |app| app.open_rebase(tab, &base, &h, false)).with_icon(Icon::GitPullRequestArrow));
         // This commit and every newer one on the branch, composed again into new commits with AI.
         if let Some(parent) = c.parents.first().cloned().filter(|_| self.ai_on()) {
             let count = pos + 1;
-            items.push(item(tr!("commands-recompose-commits-with-ai", count = count), move |app| app.recompose_commits(tab, parent.clone(), count)));
+            items.push(item(tr!("commands-recompose-commits-with-ai", count = count), move |app| app.recompose_commits(tab, parent.clone(), count)).with_icon(Icon::Sparkles));
         }
         if pos + 1 < line.len() {
             let s = c.sha.clone();
-            items.push(item(tr!("commands-squash-into-the-commit-below"), move |app| app.squash_commits(tab, vec![s])));
+            items.push(item(tr!("commands-squash-into-the-commit-below"), move |app| app.squash_commits(tab, vec![s])).with_icon(Icon::Combine));
         }
         if line.len() > 1 || !c.parents.is_empty() {
             let s = c.sha.clone();
-            items.push(danger(tr!("commands-drop-commit"), move |app| app.drop_commits(tab, vec![s])));
+            items.push(danger(tr!("commands-drop-commit"), move |app| app.drop_commits(tab, vec![s])).with_icon(Icon::Trash2));
         }
         if pos > 0 {
             let s = c.sha.clone();
-            items.push(item(tr!("commands-move-commit-up"), move |app| app.move_commit(tab, &s, true)));
+            items.push(item(tr!("commands-move-commit-up"), move |app| app.move_commit(tab, &s, true)).with_icon(Icon::ArrowUp));
         }
         if pos + 1 < line.len() {
             let s = c.sha.clone();
-            items.push(item(tr!("commands-move-commit-down"), move |app| app.move_commit(tab, &s, false)));
+            items.push(item(tr!("commands-move-commit-down"), move |app| app.move_commit(tab, &s, false)).with_icon(Icon::ArrowDown));
         }
         items
     }
@@ -978,7 +1034,7 @@ impl App {
         let label = if tracked == Some(true) { tr!("commands-ignore-and-stop-tracking") } else { tr!("commands-ignore") };
         let ignore = item(tr!("commands-ignore-all-files-in", folder = folder), act(tab, folder_ignore(&folder)));
         // Disabled until the index has answered, so the label is right by the time it can be chosen.
-        vec![Entry::Sub { label: label.into(), enabled: tracked.is_some(), children: vec![ignore] }]
+        vec![Entry::Sub { label: label.into(), enabled: tracked.is_some(), icon: None, children: vec![ignore] }]
     }
 
     /// [`folder_has_tracked_files`], read once per menu opening and off the UI thread.
@@ -1434,5 +1490,94 @@ mod tests {
         render(vec![press(button(), egui::PointerButton::Primary, true)]);
         render(vec![egui::Event::PointerMoved(button() + egui::vec2(12.0, 4.0))]);
         assert!(dragged.get(), "a drag can start over the actions button");
+    }
+
+    /// Fails for the first item or submenu without a menu icon.
+    fn assert_every_entry_has_an_icon(entries: &[Entry]) {
+        for entry in entries {
+            match entry {
+                Entry::Item { label, icon, .. } => assert!(icon.is_some(), "{label} has no icon"),
+                Entry::Sub { label, icon, children, .. } => {
+                    assert!(icon.is_some(), "{label} has no icon");
+                    assert_every_entry_has_an_icon(children);
+                }
+                Entry::Separator | Entry::Heading(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn every_entry_of_the_commit_menu_has_an_icon() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let app = App::new(&cc, crate::app::StartOptions::default(), crate::settings::Store::in_memory());
+        let commit = |sha: &str, parents: &[&str]| Commit {
+            sha: sha.into(),
+            parents: parents.iter().map(|p| (*p).into()).collect(),
+            author: String::new(),
+            email: String::new(),
+            time: 0,
+            summary: "a commit".into(),
+            body: String::new(),
+        };
+        let branch = |name: &str, sha: &str| GitRef {
+            name: name.into(),
+            full: format!("refs/heads/{name}"),
+            sha: sha.into(),
+            kind: RefKind::Local,
+            upstream: String::new(),
+            upstream_gone: false,
+            ahead: 0,
+            behind: 0,
+        };
+        let data = gitcraft_core::git::RepoData {
+            commits: vec![commit("base", &[]), commit("tip", &["base"])],
+            refs: vec![branch("main", "tip"), branch("side", "base")],
+            head_branch: Some("main".into()),
+            head_sha: "tip".into(),
+            ..Default::default()
+        };
+        let view = RepoView { path: String::new(), name: String::new(), data, graph: Default::default(), history_cursor: None, undo: Default::default() };
+        // The branch tip, whose checkout row is disabled, and a commit behind it, whose history
+        // actions are partly disabled: disabled items carry their icon too.
+        for sha in ["tip", "base"] {
+            let c = view.data.commits.iter().find(|c| c.sha == sha).unwrap();
+            let menu = app.commit_menu(1, &view, c, &[]);
+            assert_every_entry_has_an_icon(&menu);
+            assert!(menu.iter().any(|e| matches!(e, Entry::Item { enabled: true, .. } | Entry::Sub { enabled: true, .. })), "the menu of {sha} has enabled entries");
+        }
+        // A multi-selection adds the squash and cherry-pick items at the top.
+        let selected = ["base".to_owned(), "tip".to_owned()];
+        let c = view.data.commits.iter().find(|c| c.sha == "base").unwrap();
+        let menu = app.commit_menu(1, &view, c, &selected);
+        assert_every_entry_has_an_icon(&menu);
+    }
+
+    #[test]
+    fn a_level_with_icons_keeps_the_icon_column_on_every_row() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 200.0));
+        // Two frames: the first lays the menu out, the second has settled.
+        let label_x = |build: &dyn Fn() -> Vec<Entry>| {
+            let mut x = std::collections::HashMap::new();
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| show(ui, build(), &mut Vec::new()));
+            output.textures_delta.clear();
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        x.insert(text.galley.text().to_owned(), text.pos.x);
+                    }
+                }
+            }
+            x
+        };
+        let iconed = label_x(&|| {
+            vec![item("With icon", |_| {}).with_icon(Icon::Bug), item("Without", |_| {})]
+        });
+        let plain = label_x(&|| {
+            vec![item("With icon", |_| {}), item("Without", |_| {})]
+        });
+        assert_eq!(iconed["With icon"], iconed["Without"], "labels line up in a level with icons");
+        assert!(iconed["Without"] > plain["Without"] + 8.0, "the icon column is reserved on rows without an icon");
     }
 }

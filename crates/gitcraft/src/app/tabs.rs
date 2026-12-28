@@ -4,6 +4,7 @@
 
 use super::widgets::{self, Tip};
 use super::icons::{self, Icon};
+use super::ctxmenu;
 use super::theme::{ACCENT, p};
 use super::{App, Tab, TabKind, folder_name};
 use egui::{Color32, CornerRadius, FontId, Id, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
@@ -417,38 +418,31 @@ impl App {
         if let Some(path) = tab.path() {
             self.resize_handle(ui, rect, path.to_owned(), &tab.title);
         }
-        response.context_menu(|ui| {
-            if ui.button(tr!("app-close-tab-2")).clicked() {
-                self.close_tab(id);
-            }
-            if ui.button(tr!("app-close-other-tabs")).clicked() {
-                let others: Vec<u64> = self.tabs.iter().filter(|t| t.id != id).map(|t| t.id).collect();
-                self.close_tabs(others);
-            }
-            if ui.button(tr!("app-close-tabs-to-the-right")).clicked() {
-                let at = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
-                let right: Vec<u64> = self.tabs[at + 1..].iter().map(|t| t.id).collect();
-                self.close_tabs(right);
-            }
-            ui.separator();
-            if ui.button(tr!("app-rename-tab")).clicked() {
-                ui.close();
-                self.rename_tab_dialog(id);
-            }
-            if ui.add_enabled(!self.closed.is_empty(), egui::Button::new(tr!("app-reopen-closed-tab"))).clicked() {
-                self.reopen_tab();
-            }
-            ui.separator();
+        let mut later: Vec<ctxmenu::Later> = Vec::new();
+        ctxmenu::attach(&response, &mut later, || {
             let shortcut = |command| self.keys_of(command).map_or_else(String::new, |key| super::keys::label(&key));
-            let left_key = shortcut("nav:moveTabLeft");
-            let right_key = shortcut("nav:moveTabRight");
-            if ui.add_enabled(!first, egui::Button::new(tr!("app-move-tab-left")).shortcut_text(left_key)).clicked() {
-                self.shift_tab(id, -1);
-            }
-            if ui.add_enabled(!last, egui::Button::new(tr!("app-move-tab-right")).shortcut_text(right_key)).clicked() {
-                self.shift_tab(id, 1);
-            }
+            vec![
+                ctxmenu::item(tr!("app-close-tab-2"), move |app| app.close_tab(id)),
+                ctxmenu::item(tr!("app-close-other-tabs"), move |app| {
+                    let others: Vec<u64> = app.tabs.iter().filter(|t| t.id != id).map(|t| t.id).collect();
+                    app.close_tabs(others);
+                }),
+                ctxmenu::item(tr!("app-close-tabs-to-the-right"), move |app| {
+                    let at = app.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+                    let right: Vec<u64> = app.tabs[at + 1..].iter().map(|t| t.id).collect();
+                    app.close_tabs(right);
+                }),
+                ctxmenu::Entry::Separator,
+                ctxmenu::item(tr!("app-rename-tab"), move |app| app.rename_tab_dialog(id)),
+                ctxmenu::off(ctxmenu::item(tr!("app-reopen-closed-tab"), |app| app.reopen_tab()), self.closed.is_empty()),
+                ctxmenu::Entry::Separator,
+                ctxmenu::off(ctxmenu::keyed(tr!("app-move-tab-left"), shortcut("nav:moveTabLeft"), move |app| app.shift_tab(id, -1)), first),
+                ctxmenu::off(ctxmenu::keyed(tr!("app-move-tab-right"), shortcut("nav:moveTabRight"), move |app| app.shift_tab(id, 1)), last),
+            ]
         });
+        for run in later {
+            run(self);
+        }
         rect
     }
 

@@ -130,9 +130,13 @@ pub fn info(dir: &Path) -> AccountInfo {
     }
 }
 
+/// The global Git settings a profile switch reads and installs.
+pub const PROFILE_KEYS: [&str; 6] = ["user.name", "user.email", "commit.gpgsign", "tag.gpgSign", "user.signingkey", "gpg.format"];
+
 /// Set (or with an empty value, remove) a Git setting. scope: "global" or "local".
 pub fn set(dir: &Path, scope: &str, key: &str, value: &str) -> Result<(), String> {
-    let _lock = if scope == "global" && matches!(key.to_ascii_lowercase().as_str(), "user.name" | "user.email") {
+    // Profile switches install these keys. Preferences must wait for a switch and its rollback.
+    let _lock = if scope == "global" && PROFILE_KEYS.iter().any(|profile| profile.eq_ignore_ascii_case(key)) {
         Some(crate::settings_file::lock_for_author_edit()?)
     } else { None };
     set_value(dir, scope, key, (!value.is_empty()).then_some(value))
@@ -167,6 +171,26 @@ fn direct_value(dir: &Path, scope: &str, key: &str) -> Result<Option<String>, St
     Ok(value)
 }
 
+fn effective_signing_value(key: &str, boolean: bool) -> Result<Option<String>, String> {
+    let mut args = vec!["config", "--global", "--includes", "--null"];
+    if boolean {
+        args.push("--type=bool");
+    }
+    args.extend(["--get", key]);
+    let out = git::run(Path::new("."), &args);
+    if out.ok {
+        Ok(Some(out.stdout.trim_end_matches('\0').to_owned()))
+    } else if out.message().is_empty() {
+        Ok(None)
+    } else {
+        Err(out.message())
+    }
+}
+
+fn overridden_signing_setting(key: &str) -> String {
+    gitcraft_l10n::tr!("prefs-profile-signing-setting-overridden", key = key)
+}
+
 /// Use only inside commit_profile_switch, which owns the settings lock
 /// across both callbacks. Record each successful write independently.
 #[derive(Default)]
@@ -183,6 +207,53 @@ impl AuthorChange {
             set_value(dir, "global", key, new)?;
             self.written.push((key, old, new.map(str::to_owned)));
         }
+        Ok(())
+    }
+
+    /// Install a profile's boolean Git setting, such as `commit.gpgsign`.
+    /// Nothing is written when Git already reports the wanted value, so
+    /// profiles that never sign add no keys to the global configuration.
+    pub fn install_flag(&mut self, key: &'static str, on: bool, current: bool) -> Result<(), String> {
+        if on == current {
+            return Ok(());
+        }
+        let value = if on { "true" } else { "false" };
+        self.write(key, Some(value))?;
+        if effective_signing_value(key, true)?.as_deref() != Some(value) {
+            return Err(overridden_signing_setting(key));
+        }
+        Ok(())
+    }
+
+    /// Install a profile's text Git setting, such as `user.signingkey`. An
+    /// empty value removes the key. Nothing is written when it already matches.
+    pub fn install_text(&mut self, key: &'static str, value: &str, current: &str) -> Result<(), String> {
+        let default_format = key == "gpg.format" && value.is_empty();
+        if value == current || (default_format && current == "openpgp") {
+            return Ok(());
+        }
+        let wanted = (!value.is_empty()).then_some(value);
+        self.write(key, wanted)?;
+        let effective = effective_signing_value(key, false)?;
+        if effective.as_deref() == wanted || (default_format && effective.as_deref() == Some("openpgp")) {
+            return Ok(());
+        }
+        // Unsetting the format can reveal an included value. Explicit OpenPGP
+        // has the same effect as the default and can override an earlier include.
+        if default_format {
+            self.write(key, Some("openpgp"))?;
+            if effective_signing_value(key, false)?.as_deref() == Some("openpgp") {
+                return Ok(());
+            }
+        }
+        Err(overridden_signing_setting(key))
+    }
+
+    fn write(&mut self, key: &'static str, new: Option<&str>) -> Result<(), String> {
+        let dir = Path::new(".");
+        let old = direct_value(dir, "--global", key)?;
+        set_value(dir, "global", key, new)?;
+        self.written.push((key, old, new.map(str::to_owned)));
         Ok(())
     }
 

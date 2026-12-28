@@ -50,8 +50,19 @@ dialogs-sparse-paths-example =
     src/
     docs/
     README.md
-dialogs-loading-repositories = Loading repositories…
-dialogs-connect-to-browse = Connect your { $service } account to browse repositories, or choose Clone with URL.
+# Shown under the activity indicator while a service's repositories are read.
+dialogs-fetching-data = Fetching data…
+# The Clone dialog's sidebar header; Refresh and the connect button sit to its right.
+dialogs-sources = Sources
+# The badge after it: $connected of the $total hosting services in the list have an account.
+dialogs-sources-connected-count = { $connected }/{ $total }
+# The badge's tooltip and what a screen reader reads for it.
+dialogs-sources-connected-tooltip = { $connected } of { $total } services connected
+dialogs-refresh-repositories = Refresh repositories
+# Shown when the chosen source has no connected account. Points to the connect button in the
+# header above the source list.
+dialogs-connect-button-to-browse =
+    Connect your { $service } account with the connect button above to browse repositories.
 dialogs-no-clone-repositories = No repositories with a web clone URL are available. You can still use Clone with URL.
 dialogs-repository-to-clone = Repository to clone
 dialogs-private-repository-choice = { $name } (private)
@@ -110,6 +121,7 @@ dialogs-service-destination-repository-visibility-local =
 dialogs-create-and-attach = Create and Attach
 dialogs-create-and-push = Create and Push
 dialogs-review-hosted-publishing = Review hosted publishing
+dialogs-hosted-publish-connection-changed = The hosting connection changed. Go back and choose the destination again.
 dialogs-back = Back
 dialogs-connecting-remote = Connecting remote…
 dialogs-creating-repository = Creating repository…
@@ -118,12 +130,13 @@ dialogs-repository-created-and-branch-pushed = Repository created and branch pus
 dialogs-repository-created-and-remote-attached = Repository created and remote attached
 dialogs-review-publishing = Review Publishing
 dialogs-repository-created = Repository created
-dialogs-loading-destinations = Loading destinations…
-dialogs-connect-your-account-to-create-a = Connect your { $service } account to create a repository there.
+# Shown when the chosen source has no connected account. Points to the connect button in the
+# header above the source list.
+dialogs-connect-button-to-create-a =
+    Connect your { $service } account with the connect button above to create a repository there.
 dialogs-no-destinations-are-available-for-this = No destinations are available for this connection.
 dialogs-connect-account = Connect Account
 dialogs-manage-connection = Manage Connection
-dialogs-retry = Retry
 dialogs-no-matching-entries = No matching entries.
 dialogs-attach-an-existing-repository = Attach an existing repository
 dialogs-repository-name = Repository name

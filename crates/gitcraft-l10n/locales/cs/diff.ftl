@@ -254,14 +254,36 @@ diff-fold-line =
 diff-go-to-sticky-line = Přejít na linku { $line }
 diff-fold-all = Složit vše
 diff-unfold-all = Rozbalit vše
-diff-overlay = Překryv
 diff-side-by-side = Boku po boku
+diff-swipe = Přejetí
+diff-onion-skin = Cibulová slupka
+diff-difference = Rozdíl
+diff-image-view = Obrázek
+diff-swipe-position = Pozice přejetí
+diff-swipe-how-to = Přetažením přesuňte oddělovač, se stisknutou klávesou Shift přetáhněte pro posun zobrazení, nebo jej zaměřte a použijte klávesy se šipkami.
+diff-needs-both-versions = Vyžaduje obě verze
 diff-fit = Přizpůsobit
 diff-actual-size = Skutečná velikost
 diff-show-one-image-pixel-per-screen = Zobrazit jeden obrazový pixel na obrazovku pixelu
 diff-linked-zoom = Vzájemné zobrazení
 diff-after-opacity = Po opačnosti
 diff-drag-to-pan-both-images = Přetažením posuňte oba obrázky
+diff-drag-to-pan = Přetažením posuňte
+diff-image-sensitivity = Citlivost
+diff-image-sensitivity-tip = Jak moc se musí pixel lišit, aby se počítal jako změněný. Nižší hodnota je přísnější.
+diff-comparing-images = Porovnávání obrázků…
+diff-image-pixels-changed =
+    { $count ->
+        [one] Změnil se { $count } pixel ({ $percent }%)
+        [few] Změnily se { $count } pixely ({ $percent }%)
+        [many] Změnilo se { $count } pixelů ({ $percent }%)
+       *[other] Změnilo se { $count } pixelů ({ $percent }%)
+    }
+diff-images-identical = Obrázky jsou identické.
+diff-image-different-sizes = Obrázky mají různé velikosti; oblasti mimo překryv se počítají jako změněné.
+diff-image-compared-reduced = Porovnáno v zmenšené velikosti.
+diff-could-not-compare-images = Tyto obrázky nebylo možné porovnat: { $error }
+diff-image-too-large = { $width } × { $height } pixelů je příliš mnoho pro vykreslení
 diff-no-image = Žádný obrázek
 diff-loading-image = Načítání obrázku »…
 diff-could-not-preview-this-image = Nelze tento obrázek předvstupovat

@@ -241,14 +241,34 @@ diff-fold-line =
 diff-go-to-sticky-line = Weiter zur Linie { $line }
 diff-fold-all = Alles zusammenfalten
 diff-unfold-all = Alles entfalten
-diff-overlay = Überlagern
 diff-side-by-side = Seite an Seite
+diff-swipe = Schieberegler
+diff-onion-skin = Zwiebelschicht
+diff-difference = Differenz
+diff-image-view = Bild
+diff-swipe-position = Position des Schiebereglers
+diff-swipe-how-to = Ziehen Sie den Schieberegler, um ihn zu bewegen, halten Sie Shift gedrückt und ziehen Sie, um zu verschieben, oder fokussieren Sie ihn und verwenden Sie die Pfeiltasten.
+diff-needs-both-versions = Benötigt beide Versionen
 diff-fit = Anpassen
 diff-actual-size = Die tatsächliche Größe
 diff-show-one-image-pixel-per-screen = Zeigen Sie ein Bildpixel pro Bildschirmpixel an
 diff-linked-zoom = Verknüpftes Zoomen
 diff-after-opacity = Nach Opazität
 diff-drag-to-pan-both-images = Ziehen Sie, um beide Bilder zu verschieben
+diff-drag-to-pan = Ziehen Sie, um zu verschieben
+diff-image-sensitivity = Empfindlichkeit
+diff-image-sensitivity-tip = Wie stark ein Pixel abweichen muss, um als geändert zu gelten. Niedrigere Werte sind strenger.
+diff-comparing-images = Bilder werden verglichen…
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } Pixel geändert ({ $percent } %)
+       *[other] { $count } Pixel geändert ({ $percent } %)
+    }
+diff-images-identical = Die Bilder sind identisch.
+diff-image-different-sizes = Die Bilder haben unterschiedliche Größen; Bereiche außerhalb der Überlappung gelten als geändert.
+diff-image-compared-reduced = Bei reduzierter Größe verglichen.
+diff-could-not-compare-images = Diese Bilder konnten nicht verglichen werden: { $error }
+diff-image-too-large = { $width } × { $height } Pixel sind zu groß, um sie darzustellen
 diff-no-image = Kein Bild gefunden
 diff-loading-image = Bild wird geladen…
 diff-could-not-preview-this-image = Dieses Bild konnte nicht angezeigt werden

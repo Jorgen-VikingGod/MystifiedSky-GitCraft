@@ -6,7 +6,7 @@ use super::icons::{self, Icon};
 use super::manage::{CheckedRepository, RepositoryReads};
 use super::theme::{ACCENT, BAD, GOOD, WARN, p};
 use super::widgets::{self, Kind, Tip};
-use egui::{Align, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, CornerRadius, FontId, Layout, Rect, RichText, Sense, Ui, pos2, vec2};
 use gitcraft_core::hosting_api::HostedRepo;
 use gitcraft_core::workspace::{self, WorkspaceRepo};
 use std::collections::{HashMap, HashSet};
@@ -419,7 +419,7 @@ impl App {
                 });
                 ui.add_space(crate::app::theme::space::XS);
                 if service.loading {
-                    ui.label(RichText::new(tr!("repo-loading-repositories")).size(text::SMALL).color(c.fg3));
+                    widgets::note(ui, tr!("repo-loading-repositories"));
                     continue;
                 }
                 if let Some(error) = &service.error {
@@ -430,7 +430,7 @@ impl App {
                     needle.is_empty() || format!("{} {}", repo.full_name, repo.description).to_lowercase().contains(&needle)
                 }).collect();
                 if repos.is_empty() {
-                    ui.label(RichText::new(tr!("repo-no-repositories")).size(text::SMALL).color(c.fg3));
+                    widgets::note(ui, tr!("repo-no-repositories"));
                 }
                 for repo in repos {
                     let key = repo_key(&service.id, repo);
@@ -571,23 +571,10 @@ impl App {
                     egui::Popup::menu(&response).id(egui::Id::unique(("workspace_color", id)))
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.label(RichText::new(tr!("repo-workspace-colour")).size(text::CAPTION).color(c.fg3));
-                        ui.horizontal_wrapped(|ui| {
-                            for index in 0..super::widgets::LANE_COLORS.len() {
-                                let color = super::widgets::lane_color(index);
-                                let (rect, hit) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                                let label = tr!("repo-colour", number = index + 1);
-                                hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current == Some(index as u64), &label));
-                                widgets::focus_ring(ui, &hit, rect, CornerRadius::same(crate::app::theme::radius::LG));
-                                let hit = hit.tip(label);
-                                ui.painter().circle_filled(rect.center(), 7.0, color);
-                                if current == Some(index as u64) {
-                                    ui.painter().circle_stroke(rect.center(), 9.5, Stroke::new(1.5, c.white(0.9)));
-                                }
-                                if hit.clicked() && self.set_workspace_color(id, index) {
-                                    ui.close();
-                                }
-                            }
-                        });
+                        if let Some(index) = widgets::color_swatches(ui, ui.auto_id_with("workspace_swatches"), current.map(|value| value as usize), |index| tr!("repo-colour", number = index + 1))
+                            && self.set_workspace_color(id, index) {
+                            ui.close();
+                        }
                     });
                     ui.label(RichText::new(record["name"].as_str().unwrap_or(tr!("repo-workspace"))).font(crate::app::fonts::semibold(text::PAGE)).color(c.fg));
                 });

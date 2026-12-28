@@ -1868,13 +1868,9 @@ impl App {
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 88.0).max(36.0);
                         let id = ui.scope_id().with(("search", tab));
-                        let (rect, _) = ui.allocate_exact_size(vec2(w, crate::app::theme::size::CONTROL_SM), Sense::hover());
-                        let focused = ui.memory(|m| m.has_focus(id));
-                        super::widgets::paint_field_frame(ui.painter(), rect, focused, ui.rect_contains_pointer(rect));
-                        let edit = egui::TextEdit::singleline(&mut r.ui.search).id(id).frame(egui::Frame::NONE).font(FontId::proportional(text::ROW)).hint_text(egui::RichText::new(tr!("graph-search-commits-by-message-author-or")).color(c.fg3)).align(Align2::LEFT_CENTER).desired_width(w - 12.0);
                         let escape = !super::dialog_open(ui.ctx()) && !egui::Popup::is_any_open(ui.ctx())
                             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                        let resp = ui.put(rect.shrink2(vec2(6.0, 0.0)), edit);
+                        let resp = widgets::search_field(ui, id, &mut r.ui.search, tr!("graph-search-commits-by-message-author-or"), w, crate::app::theme::size::CONTROL_SM, text::ROW, widgets::SearchMark::None, false);
                         changed = resp.changed();
                         if r.ui.focus_search {
                             resp.request_focus();

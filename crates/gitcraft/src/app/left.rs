@@ -326,7 +326,7 @@ impl App {
         }
         let Some(v) = r.view.as_ref() else {
             ui.add_space(20.0);
-            ui.label(egui::RichText::new(tr!("panels-loading")).size(text::SMALL).color(c.fg3));
+            widgets::note(ui, tr!("panels-loading"));
             return;
         };
         let path = v.path.clone();
@@ -358,22 +358,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(crate::app::theme::space::SM);
             let w = ui.available_width() - 9.0;
-            let (fr, _) = ui.allocate_exact_size(vec2(w, super::theme::size::CONTROL_SM), Sense::hover());
             let id = ui.scope_id().with(("left_filter_edit", tab));
-            let focused = ui.memory(|m| m.has_focus(id));
-            super::widgets::paint_field_frame(ui.painter(), fr, focused, ui.rect_contains_pointer(fr));
-            icons::paint(ui, Rect::from_min_size(pos2(fr.right() - 19.0, fr.center().y - 7.0), Vec2::splat(14.0)), Icon::Search, 14.0, c.white(0.7));
-            let resp = ui.put(
-                Rect::from_min_max(fr.min + vec2(5.0, 0.0), pos2(fr.right() - 22.0, fr.bottom())),
-                egui::TextEdit::singleline(&mut filter).id(id).frame(egui::Frame::NONE).font(FontId::proportional(text::SMALL)).hint_text(egui::RichText::new(tr!("panels-filter-ctrl-alt-f")).color(c.fg3)).align(Align2::LEFT_CENTER),
-            );
+            let resp = super::widgets::search_field(ui, id, &mut filter, tr!("panels-filter-ctrl-alt-f"), w, super::theme::size::CONTROL_SM, text::SMALL, super::widgets::SearchMark::Trailing, true);
             if self.focus_left_filter.get() {
                 resp.request_focus();
                 self.focus_left_filter.set(false);
-            }
-            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                filter.clear();
-                resp.surrender_focus();
             }
         });
         ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
@@ -1300,10 +1289,9 @@ fn selectable_row(ui: &mut Ui, indent: usize, icon: Icon, label: &str, note: Opt
 }
 
 fn note(ui: &mut Ui, text: &str) {
-    let c = p();
     ui.horizontal(|ui| {
         ui.add_space(44.0);
-        ui.add(egui::Label::new(egui::RichText::new(text).size(text::SMALL).color(c.fg3)).wrap());
+        super::widgets::note(ui, text);
     });
     ui.add_space(crate::app::theme::space::XS);
 }

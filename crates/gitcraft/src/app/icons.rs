@@ -117,6 +117,24 @@ pub enum Icon {
     X,
     Zap,
     ZoomIn,
+    Bug,
+    Cherry,
+    Combine,
+    FileDiff,
+    FolderGit2,
+    GitBranchPlus,
+    GitPullRequestArrow,
+    Hash,
+    Link,
+    ListOrdered,
+    LogIn,
+    MessageSquareText,
+    PinOff,
+    Share2,
+    SkipForward,
+    Tags,
+    ThumbsDown,
+    ThumbsUp,
 }
 
 impl Icon {
@@ -232,6 +250,24 @@ impl Icon {
             Icon::X => include_image!("../../assets/icons/x.svg"),
             Icon::Zap => include_image!("../../assets/icons/zap.svg"),
             Icon::ZoomIn => include_image!("../../assets/icons/zoom-in.svg"),
+            Icon::Bug => include_image!("../../assets/icons/bug.svg"),
+            Icon::Cherry => include_image!("../../assets/icons/cherry.svg"),
+            Icon::Combine => include_image!("../../assets/icons/combine.svg"),
+            Icon::FileDiff => include_image!("../../assets/icons/file-diff.svg"),
+            Icon::FolderGit2 => include_image!("../../assets/icons/folder-git-2.svg"),
+            Icon::GitBranchPlus => include_image!("../../assets/icons/git-branch-plus.svg"),
+            Icon::GitPullRequestArrow => include_image!("../../assets/icons/git-pull-request-arrow.svg"),
+            Icon::Hash => include_image!("../../assets/icons/hash.svg"),
+            Icon::Link => include_image!("../../assets/icons/link.svg"),
+            Icon::ListOrdered => include_image!("../../assets/icons/list-ordered.svg"),
+            Icon::LogIn => include_image!("../../assets/icons/log-in.svg"),
+            Icon::MessageSquareText => include_image!("../../assets/icons/message-square-text.svg"),
+            Icon::PinOff => include_image!("../../assets/icons/pin-off.svg"),
+            Icon::Share2 => include_image!("../../assets/icons/share-2.svg"),
+            Icon::SkipForward => include_image!("../../assets/icons/skip-forward.svg"),
+            Icon::Tags => include_image!("../../assets/icons/tags.svg"),
+            Icon::ThumbsDown => include_image!("../../assets/icons/thumbs-down.svg"),
+            Icon::ThumbsUp => include_image!("../../assets/icons/thumbs-up.svg"),
         }
     }
 }
@@ -249,4 +285,49 @@ pub fn slot(ui: &mut Ui, width: f32, icon: Icon, size: f32, color: Color32, hove
     let ink = if response.hovered() { hover_color } else { color };
     paint(ui, rect, icon, size, ink);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    /// Every SVG in `assets/icons` loads through egui's real image loader, the one
+    /// `include_image!` feeds at run time. A file that no longer parses paints the error mark
+    /// instead of its icon, which this count catches.
+    #[test]
+    fn every_icon_file_loads_as_an_svg() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        let files: Vec<(String, Arc<[u8]>)> = std::fs::read_dir(&folder).unwrap().filter_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.extension()?.to_str()? != "svg" { return None; }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            Some((format!("bytes://icon-test/{name}"), Arc::from(std::fs::read(&path).unwrap())))
+        }).collect();
+        assert!(files.len() > 100, "{} icon files", files.len());
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let mut failed = 0;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let files = files.clone();
+                ui.set_width(380.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                    for (uri, bytes) in files {
+                        ui.add(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::Vec2::splat(16.0)));
+                    }
+                });
+            });
+            output.textures_delta.clear();
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text().contains('⚠')
+                {
+                    failed += 1;
+                }
+            }
+        }
+        assert_eq!(failed, 0, "an icon file did not parse or load");
+    }
 }

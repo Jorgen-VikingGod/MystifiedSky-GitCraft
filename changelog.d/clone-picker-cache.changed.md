@@ -1,0 +1,1 @@
+The Clone dialog remembers each connected account's repository list for the rest of the session, so switching sources or reopening the dialog shows the list at once instead of asking the service again. Refresh and Manage connection moved into the sidebar header above the source list.

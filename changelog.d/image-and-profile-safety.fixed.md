@@ -1,0 +1,1 @@
+Keep image comparisons responsive when adjusting sensitivity and explain when a comparison exceeds rendering limits. Refresh hosted lists when a profile changes hosting settings, and report Git configuration overrides that prevent a profile's signing choices from taking effect.

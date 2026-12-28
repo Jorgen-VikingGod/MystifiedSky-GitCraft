@@ -670,8 +670,9 @@ mod tests {
 
     /// Screens use the shared components and the type scale, so the guide's rules hold: no
     /// `on_hover_text` (use `.tip`), no `toggle_value` (use `widgets::toggle_chip`), no `ui.spinner`
-    /// (the guide allows motion only for the activity indicator), and no literal font size outside the
-    /// exceptions the guide lists.
+    /// (the guide allows motion only for the activity indicator), no raw buttons or combo boxes
+    /// (use `widgets::button`, `widgets::combo`, and for pop-ups `ctxmenu` or the shared menu rows),
+    /// and no literal font size outside the exceptions the guide lists.
     #[test]
     fn screens_follow_the_design_guide() {
         // The literal sizes the guide lists under Exceptions, by file.
@@ -706,11 +707,20 @@ mod tests {
             let source = std::fs::read_to_string(&path).unwrap();
             // Tests may build whatever they need.
             let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+            // widgets.rs and ctxmenu.rs are the shared components themselves: they draw egui's.
+            let shared = name == "widgets.rs" || name == "ctxmenu.rs";
             for (n, line) in code.lines().enumerate() {
                 let line = line.split("//").next().unwrap_or_default();
                 for banned in ["on_hover_text(", "toggle_value(", ".spinner("] {
                     if line.contains(banned) {
                         found.push(format!("{name}:{}: {banned}", n + 1));
+                    }
+                }
+                if !shared {
+                    for banned in ["ui.button(", "egui::Button::new(", "egui::ComboBox::from_id_salt("] {
+                        if line.contains(banned) {
+                            found.push(format!("{name}:{}: {banned}", n + 1));
+                        }
                     }
                 }
                 for call in ["FontId::proportional(", "FontId::monospace(", "semibold(", "bold(", ".size("] {

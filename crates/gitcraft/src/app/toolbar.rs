@@ -102,15 +102,7 @@ fn tb(ui: &mut Ui, rect: Rect, icon: Icon, label: &str, labels: bool, tip: &str,
     }
     let ir = Rect::from_center_size(pos2(rect.center().x, icon_y), Vec2::splat(19.0));
     if spinning {
-        let t = ui.input(|i| i.time) as f32;
-        ui.painter().add(egui::Shape::line(
-            (0..=24).map(|k| {
-                let a = t * 6.0 + k as f32 / 24.0 * std::f32::consts::TAU * 0.75;
-                pos2(ir.center().x + 8.0 * a.cos(), ir.center().y + 8.0 * a.sin())
-            }).collect(),
-            Stroke::new(2.0, c.white(0.9).gamma_multiply(fade)),
-        ));
-        ui.ctx().request_repaint();
+        widgets::activity_arc(ui, ir.center(), 8.0, 2.0, c.white(0.9).gamma_multiply(fade));
     } else {
         icons::paint(ui, ir, icon, 19.0, c.white(0.9).gamma_multiply(fade));
     }

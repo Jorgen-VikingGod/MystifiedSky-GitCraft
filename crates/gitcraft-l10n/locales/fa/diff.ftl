@@ -241,14 +241,36 @@ diff-fold-line =
 diff-go-to-sticky-line = برو به خط { $line }
 diff-fold-all = جمع کردن همه
 diff-unfold-all = باز کردن همه
-diff-overlay = روی هم قرار دادن
 diff-side-by-side = کنار هم
+diff-swipe = کشویی
+diff-onion-skin = پوست پیازی
+diff-difference = تفاوت
+diff-image-view = تصویر
+diff-swipe-position = موقعیت کشویی
+diff-swipe-how-to = جداکننده را برای جابه‌جایی بکشید، برای جابه‌جایی نما Shift را نگه دارید و بکشید، یا با فوکوس روی آن از کلیدهای جهت‌دار استفاده کنید.
+diff-needs-both-versions = به هر دو نسخه نیاز دارد
 diff-fit = تنظیم اندازه
 diff-actual-size = اندازه واقعی
 diff-show-one-image-pixel-per-screen = نمایش یک پیکسل تصویر در هر پیکسل صفحه نمایش
 diff-linked-zoom = زوم پیوسته
 diff-after-opacity = بعد از شفافیت
 diff-drag-to-pan-both-images = کشیدن برای چرخاندن هر دو تصویر
+diff-drag-to-pan = برای جابه‌جایی بکشید
+diff-image-sensitivity = حساسیت
+diff-image-sensitivity-tip = میزان تفاوتی که یک پیکسل باید داشته باشد تا تغییر‌یافته شمرده شود. مقدار کمتر سخت‌گیرانه‌تر است.
+diff-comparing-images = در حال مقایسه تصاویر…
+
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } پیکسل تغییر کرد ({ $percent } %)
+       *[other] { $count } پیکسل تغییر کرد ({ $percent } %)
+    }
+
+diff-images-identical = تصاویر یکسان هستند.
+diff-image-different-sizes = اندازهٔ تصاویر متفاوت است؛ نواحی بیرون از هم‌پوشانی تغییر‌یافته به شمار می‌آیند.
+diff-image-compared-reduced = در اندازهٔ کوچک‌شده مقایسه شد.
+diff-could-not-compare-images = نتوانستیم این تصاویر را مقایسه کنیم: { $error }
+diff-image-too-large = { $width } × { $height } پیکسل برای نمایش بسیار بزرگ است
 diff-no-image = تصویری وجود ندارد
 diff-loading-image = در حال بارگذاری تصویر…
 diff-could-not-preview-this-image = نتوانستیم این تصویر را پیش‌نمایش کنیم

@@ -71,7 +71,7 @@ impl ConflictUi {
         find.source_changed();
         // A fresh id prevents undo, folded positions or cursors leaking across Reset.
         self.manual = Some(Box::new(DiffUi {
-            editor: super::unique_id(), editing: true, file_view: true,
+            editor: super::unique_id(), editing: true, view: super::diff::DiffPane::File,
             draft: Some(text), find, ..Default::default()
         }));
         self.revision += 1;
@@ -521,20 +521,10 @@ impl App {
         let mut move_file = false;
         let mut close = false;
         let base_content = info.base.as_deref().filter(|_| !info.binary);
-        let w = ui.available_width();
-        let (bar, _) = ui.allocate_exact_size(vec2(w, crate::app::theme::size::BAR), Sense::hover());
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
-        ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, c.black(0.3)));
-        widgets::status_mark(ui, Rect::from_min_size(pos2(bar.left() + 12.0, bar.center().y - 7.0), Vec2::splat(14.0)), 'U');
-        let mut hr = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if widgets::icon_button(&mut hr, Icon::X, 16.0, tr!("repo-close-esc")).clicked() {
+        let mark = |ui: &Ui, rect: Rect| widgets::status_mark(ui, rect, 'U');
+        if widgets::pane_header(ui, ui.scope_id().with("conflict_header"), widgets::PaneHeader::new(widgets::HeaderTitle::Path(file)).mark(widgets::HeaderMark::Paint(&mark)).close(Icon::X, tr!("repo-close-esc")), |_| {}) {
             close = true;
         }
-        let room = (hr.available_width() - 34.0).max(0.0);
-        let path = widgets::fit_path(ui, file, FontId::proportional(text::BODY), c.fg, room);
-        ui.painter().galley(pos2(bar.left() + 34.0, bar.center().y - path.size().y / 2.0), path, c.fg);
-        let path_rect = Rect::from_min_size(pos2(bar.left() + 34.0, bar.top()), vec2(room, bar.height()));
-        ui.interact(path_rect, ui.scope_id().with("conflict_path"), Sense::hover()).tip(file);
         egui::Frame::new().fill(c.toolbar).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(crate::app::theme::space::XS, crate::app::theme::space::XS);

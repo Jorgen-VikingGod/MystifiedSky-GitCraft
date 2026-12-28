@@ -139,6 +139,9 @@ epaint = { version = "0.37", features = ["color_fonts"] }
 egui_extras = { version = "0.37", default-features = false, features = ["svg", "image"] }
 # Pictures in diffs (before / after).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
+# Pixel comparison of SVG picture diffs (image_compare.rs). Already in the build through
+# egui_extras's svg feature at this exact version, so no new crates enter the lockfile.
+resvg = { version = "0.45.1", default-features = false }
 base64 = "0.23"
 # Syntax colours in diffs and the editor, and line diffs for the inline and split views.
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }

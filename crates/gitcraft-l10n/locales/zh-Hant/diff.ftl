@@ -170,14 +170,40 @@ diff-fold-line =
 diff-go-to-sticky-line = 移至第 { $line } 行
 diff-fold-all = 全部摺疊
 diff-unfold-all = 全部展開
-diff-overlay = 疊加
 diff-side-by-side = 並排
+# A picture comparison that slides the after picture over the before one behind a divider.
+diff-swipe = 滑動
+# A picture comparison that fades the after picture over the before one.
+diff-onion-skin = 洋蔥皮
+# A picture comparison that highlights the pixels the two versions disagree on.
+diff-difference = 差異
+# The Image pane of a picture change, beside File and Diff.
+diff-image-view = 影像
+# What a screen reader calls the swipe divider, and how to move and pan it.
+diff-swipe-position = 滑動位置
+diff-swipe-how-to = 拖曳可移動分隔線，按住 Shift 並拖曳可平移，或將焦點移到分隔線上後使用方向鍵。
+# Why the Swipe, Onion skin and Difference modes are off when one version of the picture is missing.
+diff-needs-both-versions = 需要兩個版本
 diff-fit = 適應視窗
 diff-actual-size = 實際大小
 diff-show-one-image-pixel-per-screen = 每個影像像素對應一個螢幕像素
 diff-linked-zoom = 聯動縮放
 diff-after-opacity = 「之後」不透明度
 diff-drag-to-pan-both-images = 拖曳可同時平移兩張影像
+diff-drag-to-pan = 拖曳可平移
+# How large a difference per colour channel still counts as unchanged in Difference mode.
+diff-image-sensitivity = 靈敏度
+diff-image-sensitivity-tip = 像素差異達到多少才算已變更。數值越低越嚴格。
+# Shown while the two versions of a picture are compared off the interface thread.
+diff-comparing-images = 正在比較影像…
+# How much of the picture changed: $count pixels of $percent per cent.
+diff-image-pixels-changed = { $count } 個像素已變更（{ $percent } %）
+diff-images-identical = 兩張影像完全相同。
+diff-image-different-sizes = 兩張影像的尺寸不同；重疊區域以外的部分算作已變更。
+diff-image-compared-reduced = 已按縮小的尺寸進行比較。
+diff-could-not-compare-images = 無法比較這些影像：{ $error }
+# Shown when a picture's pixels are too many to compare pixel by pixel.
+diff-image-too-large = { $width } × { $height } 像素過多，無法渲染
 diff-no-image = 無影像
 diff-loading-image = 正在載入影像…
 diff-could-not-preview-this-image = 無法預覽此影像

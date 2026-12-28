@@ -6,6 +6,7 @@ use super::theme::{WARN, p};
 use super::widgets::Tip;
 use super::widgets;
 use crate::app::theme::text;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum NoticeFilter {
@@ -77,8 +78,24 @@ impl App {
         if let Ok(r) = serde_json::from_value(runtime) {
             gitcraft_core::prefs::set_runtime(r);
         }
-        gitcraft_core::hosting::set_config(self.hosting_config());
+        let hosting = self.hosting_config();
+        let hosting_changed = self.synced_hosting != hosting;
+        self.synced_hosting = hosting.clone();
+        gitcraft_core::hosting::set_config(hosting);
         gitcraft_core::ai::set_config(self.ai_config());
+        if hosting_changed {
+            self.hosting_changed();
+        }
+        // The dialogs' hosted lists keep the lifetime Preferences names, and the on-disk copy of
+        // them follows its switch at once: turning it on reads the file, turning it off removes it.
+        let ttl = self.hosted_ttl();
+        self.clone_repos.set_ttl(ttl);
+        self.init_targets.set_ttl(ttl);
+        if self.settings.flag("hostedCacheOnDisk", false) {
+            self.load_hosted_disk();
+        } else {
+            self.unload_hosted_disk();
+        }
     }
 
     pub(super) fn hosting_config(&self) -> gitcraft_core::hosting::Config {
@@ -98,20 +115,43 @@ impl App {
     pub(crate) fn repo_management(&mut self) {
         self.repo_management_dialog();
     }
+}
 
+/// Profile fields for the boolean Git signing settings a switch installs.
+const SIGNING_FIELDS: [(&str, &str); 2] = [("signCommits", "commit.gpgsign"), ("signTags", "tag.gpgSign")];
+/// Profile fields for the signing key and format. An empty format is Git's default, OpenPGP.
+const SIGNING_TEXT_FIELDS: [(&str, &str); 2] = [("signingKey", "user.signingkey"), ("signingFormat", "gpg.format")];
+
+/// The global Git settings a profile keeps, as Git reports them.
+fn global_profile_config() -> HashMap<String, String> {
+    gitcraft_core::prefs::config_get(None, "global", &gitcraft_core::accounts::PROFILE_KEYS.map(str::to_owned))
+}
+
+/// Record the global Git author and signing choices in a profile.
+fn capture_git_profile(profile: &mut serde_json::Value, config: &HashMap<String, String>) {
+    profile["gitName"] = serde_json::json!(config.get("user.name").cloned().unwrap_or_default());
+    profile["gitEmail"] = serde_json::json!(config.get("user.email").cloned().unwrap_or_default());
+    for (field, key) in SIGNING_FIELDS {
+        profile[field] = serde_json::json!(config.get(key).is_some_and(|v| v == "true"));
+    }
+    for (field, key) in SIGNING_TEXT_FIELDS {
+        profile[field] = serde_json::json!(config.get(key).cloned().unwrap_or_default());
+    }
+}
+
+impl App {
     fn profiles(&self) -> Vec<serde_json::Value> {
         self.settings.get_root("profiles").unwrap_or_default()
     }
 
     fn ensure_default_profile(&mut self, profiles: &mut Vec<serde_json::Value>) {
         if profiles.is_empty() {
-            let identity = gitcraft_core::prefs::config_get(None, "global", &["user.name".into(), "user.email".into()]);
-            profiles.push(serde_json::json!({
+            let mut profile = serde_json::json!({
                 "id": "default", "name": tr!("prefs-default-profile"), "icon": 0,
-                "gitName": identity.get("user.name").cloned().unwrap_or_default(),
-                "gitEmail": identity.get("user.email").cloned().unwrap_or_default(),
                 "settings": self.settings.settings_value(),
-            }));
+            });
+            capture_git_profile(&mut profile, &global_profile_config());
+            profiles.push(profile);
             self.settings.set_root("activeProfile", "default");
         }
     }
@@ -156,11 +196,10 @@ impl App {
             return;
         }
         let current = self.settings.settings_value();
-        let identity = gitcraft_core::prefs::config_get(None, "global", &["user.name".into(), "user.email".into()]);
+        let identity = global_profile_config();
         if let Some(p) = profiles.get_mut(active) {
             p["settings"] = current.clone();
-            p["gitName"] = serde_json::json!(identity.get("user.name").cloned().unwrap_or_default());
-            p["gitEmail"] = serde_json::json!(identity.get("user.email").cloned().unwrap_or_default());
+            capture_git_profile(p, &identity);
         }
         let target = profiles[index].clone();
         let mut next = target.get("settings").cloned().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
@@ -170,11 +209,24 @@ impl App {
         let author = std::cell::RefCell::new(gitcraft_core::accounts::AuthorChange::default());
         let install = || {
             // Validate the outgoing snapshot again under the same lock used by
-            // Preferences. Never replace an author edited since the picker read it.
-            if gitcraft_core::prefs::config_get(None, "global", &["user.name".into(), "user.email".into()]) != identity {
+            // Preferences. Never replace an author or signing choice edited since the picker read it.
+            if global_profile_config() != identity {
                 return Err(tr!("prefs-profile-changed-retry").into());
             }
-            author.borrow_mut().install(target["gitName"].as_str().unwrap_or(""), target["gitEmail"].as_str().unwrap_or(""))
+            let mut change = author.borrow_mut();
+            change.install(target["gitName"].as_str().unwrap_or(""), target["gitEmail"].as_str().unwrap_or(""))?;
+            // Profiles saved before signing was recorded leave the current choice in place.
+            for (field, key) in SIGNING_FIELDS {
+                if let Some(on) = target.get(field).and_then(serde_json::Value::as_bool) {
+                    change.install_flag(key, on, identity.get(key).is_some_and(|v| v == "true"))?;
+                }
+            }
+            for (field, key) in SIGNING_TEXT_FIELDS {
+                if let Some(value) = target.get(field).and_then(serde_json::Value::as_str) {
+                    change.install_text(key, value.trim(), identity.get(key).map_or("", String::as_str))?;
+                }
+            }
+            Ok(())
         };
         let rollback = || author.borrow_mut().rollback();
         if let Err(e) = self.settings.commit_profile_switch(profiles, target["id"].clone(), next, keep, install, rollback) {
@@ -208,12 +260,16 @@ impl App {
 
     pub(crate) fn add_profile_dialog(&mut self) {
         use super::dialogs::{Dialog, Field, FieldKind};
+        // A new profile starts with the signing choices in use now.
+        let signing = global_profile_config();
         let icons: Vec<(String, String)> = (0..4).map(|i| (i.to_string(), tr!("prefs-icon", number = i + 1))).collect();
         let fields = vec![
             Field::new("icon", tr!("prefs-select-a-profile-icon"), FieldKind::Select(icons)),
             Field::new("name", tr!("prefs-profile-name-2"), FieldKind::Text).placeholder(tr!("prefs-new-profile")),
             Field::new("gitName", tr!("prefs-author-name"), FieldKind::Text),
             Field::new("gitEmail", tr!("prefs-author-email"), FieldKind::Text),
+            Field::new("signCommits", tr!("prefs-sign-commits-by-default"), FieldKind::Check),
+            Field::new("signTags", tr!("prefs-sign-tags-by-default"), FieldKind::Check),
             Field::new("copy", tr!("prefs-copy-settings-from-current-profile"), FieldKind::Check),
         ];
         let d = Dialog::form(tr!("prefs-add-profile"), fields, tr!("prefs-add-profile"), |app, v| {
@@ -222,11 +278,16 @@ impl App {
             let id = format!("p{}", chrono::Local::now().timestamp_millis());
             let settings = if v.flag("copy") { app.settings.settings_value() } else { serde_json::Value::Null };
             let name = if v.text("name").trim().is_empty() { tr!("prefs-profile").to_owned() } else { v.text("name").trim().to_owned() };
-            profiles.push(serde_json::json!({"id": id, "name": name, "gitName": v.text("gitName").trim(), "gitEmail": v.text("gitEmail").trim(), "icon": v.text("icon").parse::<u32>().unwrap_or(0), "settings": settings}));
+            profiles.push(serde_json::json!({"id": id, "name": name, "gitName": v.text("gitName").trim(), "gitEmail": v.text("gitEmail").trim(),
+                "signCommits": v.flag("signCommits"), "signTags": v.flag("signTags"),
+                // Git's defaults: OpenPGP, with the key chosen from the author email.
+                "signingKey": "", "signingFormat": "", "icon": v.text("icon").parse::<u32>().unwrap_or(0), "settings": settings}));
             app.settings.set_root("profiles", profiles);
         })
         .width(584.0)
         .text_value("icon", "0")
+        .flag_value("signCommits", signing.get("commit.gpgsign").is_some_and(|v| v == "true"))
+        .flag_value("signTags", signing.get("tag.gpgSign").is_some_and(|v| v == "true"))
         .flag_value("copy", true)
         .checked(|v| v.text("name").trim().is_empty().then(String::new));
         self.dialog = Some(d);
@@ -487,13 +548,22 @@ impl App {
                     let visible = || self.notices.iter().filter(|notice| filter.includes(notice, enabled));
                     let any_unread = visible().any(|notice| !notice.read);
                     let any_read = visible().any(|notice| notice.read);
-                    if ui.add_enabled(any_unread, egui::Button::new(tr!("prefs-mark-all-as-read"))).clicked() {
-                        filter.mark_all(&mut self.notices, true, enabled);
+                    let row = |ui: &mut egui::Ui, label: &str| crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, label, None, false);
+                    let mut mark = None;
+                    ui.add_enabled_ui(any_unread, |ui| {
+                        if row(ui, tr!("prefs-mark-all-as-read")).clicked() {
+                            mark = Some(true);
+                        }
+                    });
+                    ui.add_enabled_ui(any_read, |ui| {
+                        if row(ui, tr!("prefs-mark-all-as-unread")).clicked() {
+                            mark = Some(false);
+                        }
+                    });
+                    if let Some(read) = mark {
+                        filter.mark_all(&mut self.notices, read, enabled);
                     }
-                    if ui.add_enabled(any_read, egui::Button::new(tr!("prefs-mark-all-as-unread"))).clicked() {
-                        filter.mark_all(&mut self.notices, false, enabled);
-                    }
-                    if ui.button(tr!("prefs-notification-settings")).clicked() {
+                    if row(ui, tr!("prefs-notification-settings")).clicked() {
                         self.open_prefs(Some("notifications"));
                         *close = true;
                     }
@@ -632,6 +702,115 @@ mod tests {
         assert_eq!(app.settings.active_profile(), ("Personal".into(), 2));
         assert_eq!(app.profiles()[0]["settings"]["tabWidth"], 256);
         assert_eq!(app.settings.num("tabWidth", 0.0), 256.0);
+    }
+
+    #[test]
+    fn switching_profiles_carries_signing_settings() {
+        // A switch writes the global Git configuration. Isolate it, and the
+        // application folders, in a child process with its own environment.
+        const CHILD: &str = "GITCRAFT_PROFILE_SIGNING_FIXTURE";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let scratch = tempfile::Builder::new().prefix("gitcraft-profile-signing-").tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+                    child.env_remove(name);
+                }
+            }
+            for name in [CHILD, "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_RUNTIME_DIR"] {
+                child.env(name, scratch.path());
+            }
+            for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+                child.env(name, scratch.path().join(name));
+            }
+            let config = scratch.path().join("global.gitconfig");
+            std::fs::write(&config, "[user]\n\tname = One\n\temail = one@example.com\n\tsigningkey = ONEKEY\n[commit]\n\tgpgsign = true\n").unwrap();
+            let status = child.current_dir(scratch.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", &config)
+                .args(["--exact", "app::prefs::tests::switching_profiles_carries_signing_settings", "--nocapture"])
+                .status().unwrap();
+            assert!(status.success() && scratch.path().join("passed").is_file());
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        assert!(root.file_name().unwrap().to_string_lossy().starts_with("gitcraft-profile-signing-"));
+        assert_eq!(std::env::var_os("GIT_CONFIG_GLOBAL").as_deref(), Some(root.join("global.gitconfig").as_os_str()));
+        let settings = gitcraft_core::paths::config_dir().join("settings.json");
+        assert!(settings.starts_with(&root));
+        let git = || {
+            let config = global_profile_config();
+            let get = |key: &str| config.get(key).cloned().unwrap_or_default();
+            (get("user.name"), get("commit.gpgsign"), get("tag.gpgSign"), get("user.signingkey"), get("gpg.format"))
+        };
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::open_at(settings));
+        app.settings.set_root("profiles", serde_json::json!([
+            {"id": "p1", "name": "One", "icon": 0, "gitName": "One", "gitEmail": "one@example.com", "settings": {}},
+            {"id": "p2", "name": "Two", "icon": 1, "gitName": "Two", "gitEmail": "two@example.com",
+                "signCommits": false, "signTags": true, "signingKey": "~/.ssh/two.pub", "signingFormat": "ssh", "settings": {}},
+            // Saved before profiles recorded signing: switching keeps the current choice.
+            {"id": "p3", "name": "Old", "icon": 2, "gitName": "Old", "gitEmail": "old@example.com", "settings": {}},
+        ]));
+        app.settings.set_root("activeProfile", "p1");
+
+        app.switch_profile(1);
+        assert_eq!(app.settings.active_profile_id(), "p2");
+        assert_eq!(git(), ("Two".into(), "false".into(), "true".into(), "~/.ssh/two.pub".into(), "ssh".into()));
+        assert_eq!((&app.profiles()[0]["signingKey"], &app.profiles()[0]["signingFormat"]), (&serde_json::json!("ONEKEY"), &serde_json::json!("")));
+        assert_eq!((&app.profiles()[0]["signCommits"], &app.profiles()[0]["signTags"]), (&serde_json::json!(true), &serde_json::json!(false)));
+
+        app.switch_profile(2);
+        assert_eq!(app.settings.active_profile_id(), "p3");
+        assert_eq!(git(), ("Old".into(), "false".into(), "true".into(), "~/.ssh/two.pub".into(), "ssh".into()));
+        assert_eq!((&app.profiles()[1]["signCommits"], &app.profiles()[1]["signTags"]), (&serde_json::json!(false), &serde_json::json!(true)));
+
+        app.switch_profile(0);
+        assert_eq!(app.settings.active_profile_id(), "p1");
+        // An empty format removes gpg.format, so Git uses OpenPGP again.
+        assert_eq!(git(), ("One".into(), "true".into(), "false".into(), "ONEKEY".into(), String::new()));
+        assert!(!std::fs::read_to_string(root.join("global.gitconfig")).unwrap().contains("format"));
+        // Old records gain the choices in use when they are left.
+        assert_eq!((&app.profiles()[2]["signCommits"], &app.profiles()[2]["signTags"]), (&serde_json::json!(false), &serde_json::json!(true)));
+        assert_eq!((&app.profiles()[2]["signingKey"], &app.profiles()[2]["signingFormat"]), (&serde_json::json!("~/.ssh/two.pub"), &serde_json::json!("ssh")));
+
+        let global = root.join("global.gitconfig");
+        let included = root.join("included.gitconfig");
+        let direct = std::fs::read_to_string(&global).unwrap();
+        std::fs::write(&global, format!("[include]\n\tpath = included.gitconfig\n{direct}")).unwrap();
+        std::fs::write(&included, "[gpg]\n\tformat = ssh\n").unwrap();
+        assert_eq!(git().4, "ssh");
+        let mut profiles = app.profiles();
+        profiles[1]["signingFormat"] = serde_json::json!("");
+        profiles[1]["signingKey"] = serde_json::json!("");
+        app.settings.set_root("profiles", profiles);
+        app.switch_profile(1);
+        assert_eq!(app.settings.active_profile_id(), "p2");
+        assert_eq!(git().4, "openpgp", "the default format overrides an earlier include");
+
+        std::fs::write(&included, "[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = INCLUDEDKEY\n").unwrap();
+        let before = git();
+        assert_eq!(before.3, "INCLUDEDKEY");
+        let mut profiles = app.profiles();
+        profiles[2]["signingKey"] = serde_json::json!("");
+        profiles[2]["signCommits"] = serde_json::json!(true);
+        app.settings.set_root("profiles", profiles);
+        app.switch_profile(2);
+        assert_eq!(app.settings.active_profile_id(), "p2", "an inherited signing key blocks the switch");
+        assert_eq!(git(), before, "the failed switch rolls back its author and signing writes");
+        std::fs::write(root.join("passed"), "").unwrap();
+    }
+
+    #[test]
+    fn new_profiles_use_the_default_signing_format_and_key() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        app.add_profile_dialog();
+        let mut dialog = app.dialog.take().unwrap();
+        assert!(!dialog.values.0.contains_key("signingKey") && !dialog.values.0.contains_key("signingFormat"));
+        dialog.values.0.insert("name".into(), super::super::dialogs::Value::Text("Work".into()));
+        (dialog.choices.pop().unwrap().then)(&mut app, &dialog.values);
+        let added = app.profiles().into_iter().find(|p| p["name"] == "Work").unwrap();
+        assert_eq!((&added["signingKey"], &added["signingFormat"]), (&serde_json::json!(""), &serde_json::json!("")));
     }
 
     #[test]

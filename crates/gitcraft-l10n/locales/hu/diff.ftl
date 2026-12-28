@@ -241,14 +241,34 @@ diff-fold-line =
 diff-go-to-sticky-line = Tovább a { $line }-es vonalra
 diff-fold-all = Minden összezárása
 diff-unfold-all = Minden feloldása
-diff-overlay = Átlapozás
 diff-side-by-side = Oldaljal
+diff-swipe = Csúsztatás
+diff-onion-skin = Hagymahéj
+diff-difference = Különbség
+diff-image-view = Kép
+diff-swipe-position = Csúsztatás pozíciója
+diff-swipe-how-to = Az elválasztó mozgatásához húzza, az eltoláshoz tartsa lenyomva a Shiftet, és húzza, vagy fókuszálja be, és használja a nyílbillentyűket.
+diff-needs-both-versions = Mindkét verzió szükséges
 diff-fit = Illesztés
 diff-actual-size = A tényleges méret
 diff-show-one-image-pixel-per-screen = Képernyőpixelenként egy képpont megjelenítése
 diff-linked-zoom = Kapcsolt nagyítás
 diff-after-opacity = Az opacitás után
 diff-drag-to-pan-both-images = Keresztül húzás az képek átnézetéhez
+diff-drag-to-pan = Húzza az eltoláshoz
+diff-image-sensitivity = Érzékenység
+diff-image-sensitivity-tip = Mennyire kell eltérnie egy pixelnek, hogy módosultnak számítson. Minél alacsonyabb, annál szigorúbb.
+diff-comparing-images = Képek összehasonlítása…
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel megváltozott ({ $percent }%)
+       *[other] { $count } pixel megváltozott ({ $percent }%)
+    }
+diff-images-identical = A képek azonosak.
+diff-image-different-sizes = A képek mérete eltér; az átfedésen kívüli területek módosultnak számítanak.
+diff-image-compared-reduced = Csökkentett méretben hasonlítva össze.
+diff-could-not-compare-images = Nem sikerült összehasonlítani ezeket a képeket: { $error }
+diff-image-too-large = { $width } × { $height } pixel túl sok a megjelenítéshez
 diff-no-image = Nincs kép
 diff-loading-image = Kép betöltése folyamatban…
 diff-could-not-preview-this-image = Nem sikerült megtekinteni ezt a képet

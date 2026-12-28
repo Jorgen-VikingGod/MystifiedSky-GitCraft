@@ -221,28 +221,23 @@ impl GitGutter {
             crate::app::widgets::focus_ring(ui, &response, area, egui::CornerRadius::same(crate::app::theme::radius::SM));
             response.context_menu(|ui| {
                 for &hunk in hunks {
-                    ui.label(tr!("diff-gutter-hunk", number = hunk + 1));
+                    crate::app::widgets::menu_heading(ui, &tr!("diff-gutter-hunk", number = hunk + 1));
                     let (label, op) = if staged {
                         (tr!("diff-unstage-hunk"), PatchOp::Unstage)
                     } else {
                         (tr!("diff-stage-hunk"), PatchOp::Stage)
                     };
-                    if ui.button(label).clicked() {
+                    if crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, label, None, false).clicked() {
                         self.action = Some((HunkAction::Patch(op), hunk));
                         ui.close();
                     }
                     if !staged {
-                        if !self.untracked && ui.button(tr!("diff-stash-hunk")).clicked() {
+                        if !self.untracked && crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, tr!("diff-stash-hunk"), None, false).clicked() {
                             self.action = Some((HunkAction::Stash, hunk));
                             ui.close();
                         }
                         ui.separator();
-                        if ui
-                            .button(
-                                egui::RichText::new(tr!("diff-discard-hunk")).color(super::REMOVED),
-                            )
-                            .clicked()
-                        {
+                        if crate::app::widgets::menu_row_danger(ui, tr!("diff-discard-hunk")).clicked() {
                             self.action = Some((HunkAction::Patch(PatchOp::Discard), hunk));
                             ui.close();
                         }

@@ -287,14 +287,40 @@ diff-fold-line =
 diff-go-to-sticky-line = اذهب إلى السطر { $line }
 diff-fold-all = طي الجميع
 diff-unfold-all = توسيع الكل
-diff-overlay = تراكب
 diff-side-by-side = جنبا إلى جنب
+diff-swipe = السحب
+diff-onion-skin = جلد البصل
+diff-difference = الاختلاف
+diff-image-view = الصورة
+diff-swipe-position = موضع السحب
+diff-swipe-how-to = اسحب لتحريك الفاصل، واضغط باستمرار على Shift واسحب للتمرير، أو ضع التركيز عليه واستخدم مفاتيح الأسهم.
+diff-needs-both-versions = يتطلب النسختين
 diff-fit = مناسب
 diff-actual-size = الحجم الفعلي
 diff-show-one-image-pixel-per-screen = أظهر صورة واحدة لكل بكسلة على الشاشة
 diff-linked-zoom = تكبير مرتبط
 diff-after-opacity = بعد الشفافية
 diff-drag-to-pan-both-images = اسحب للتمرير بين الصورتين
+diff-drag-to-pan = اسحب للتمرير
+diff-image-sensitivity = الحساسية
+diff-image-sensitivity-tip = مقدار اختلاف البكسل ليُحسب متغيّرًا. القيمة الأقل أكثر صرامة.
+diff-comparing-images = مقارنة الصور…
+
+diff-image-pixels-changed =
+    { $count ->
+        [zero] تغيّر { $count } بكسل ({ $percent } %)
+        [one] تغيّر بكسل واحد ({ $percent } %)
+        [two] تغيّر بكسلان ({ $percent } %)
+        [few] تغيّرت { $count } بكسلات ({ $percent } %)
+        [many] تغيّر { $count } بكسلًا ({ $percent } %)
+       *[other] تغيّر { $count } بكسل ({ $percent } %)
+    }
+
+diff-images-identical = الصور متطابقة.
+diff-image-different-sizes = أحجام الصور مختلفة؛ المناطق خارج التداخل تُحسب متغيّرة.
+diff-image-compared-reduced = تمت المقارنة بحجم مصغّر.
+diff-could-not-compare-images = تعذر مقارنة هذه الصور: { $error }
+diff-image-too-large = أبعاد { $width } × { $height } بكسل كبيرة جدًا بحيث لا يمكن عرضها
 diff-no-image = لا يوجد صورة
 diff-loading-image = تحميل صورة…
 diff-could-not-preview-this-image = تعذر معاينة هذه الصورة

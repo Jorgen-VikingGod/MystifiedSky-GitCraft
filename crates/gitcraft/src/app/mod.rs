@@ -278,6 +278,10 @@ pub struct App {
     pub(crate) focus_left_filter: std::cell::Cell<bool>,
     /// Cached diffs, by tab and file.
     pub(crate) diffs: HashMap<(u64, String), diff::DiffCache>,
+    /// A pixel comparison can outlive its tab or diff cache entry.
+    image_comparison_running: bool,
+    /// Whether an SVG change opens in its Image pane this session, as last picked.
+    pub(crate) svg_image_view: bool,
     shown_tab: u64,
     pub(crate) palette: Option<keys::Palette>,
     pub(crate) palette_files: Option<Vec<String>>,
@@ -313,6 +317,8 @@ pub struct App {
     pub(crate) pr_stack: Option<(u64, String, String)>,
     /// The preferences revision the backend last heard about.
     pub(crate) synced: u64,
+    /// The hosting settings used by the current session caches.
+    synced_hosting: gitcraft_core::hosting::Config,
     pub(crate) prefs: Option<prefs_ui::PrefsUi>,
     pub(crate) prefs_data: prefs_ui::PrefsData,
     vs_themes: vs_themes::Catalog,
@@ -338,6 +344,14 @@ pub struct App {
     hosted_cache: HashMap<String, Vec<gitcraft_core::hosting_api::HostedRepo>>,
     /// The latest hosted-picker request, so an older reply cannot replace its cache.
     hosted_request: u64,
+    /// Repository lists the Clone dialog loaded for each service, kept for the chosen lifetime.
+    clone_repos: dialogs::hosted_cache::HostedCache<dialogs::CloneRepos>,
+    /// The New/Init and Add Remote dialogs' destinations per service, kept for the chosen lifetime.
+    init_targets: dialogs::hosted_cache::HostedCache<dialogs::InitTargets>,
+    /// Mirror hosted lists to disk when the preference is enabled.
+    hosted_disk_enabled: bool,
+    hosted_disk_writing: bool,
+    hosted_disk_queue: Vec<dialogs::hosted_disk::Operation>,
     /// A Start a Pull Request dialog waiting for AI text: tab, branch, target.
     /// The pull request form waiting for its AI text: the tab, branch, target, draft choice and the request's id.
     pub(crate) pr_waiting: Option<(u64, String, String, bool, u64)>,
@@ -441,6 +455,7 @@ impl App {
             ctx: ctx.clone(),
             engine: engine.clone(),
             repos: HashMap::new(),
+            svg_image_view: false,
             dialog: None,
             pickers: craft_dialogs::Dialogs::new(Arc::new({
                 let ctx = ctx.clone();
@@ -460,6 +475,7 @@ impl App {
             left_peek: false,
             focus_left_filter: std::cell::Cell::new(false),
             diffs: HashMap::new(),
+            image_comparison_running: false,
             shown_tab: 0,
             palette: None,
             palette_files: None,
@@ -481,6 +497,7 @@ impl App {
             recompose_pending: None,
             pr_stack: None,
             synced: 0,
+            synced_hosting: Default::default(),
             prefs: None,
             prefs_data: Default::default(),
             vs_themes: Default::default(),
@@ -499,6 +516,11 @@ impl App {
             hosted_picker: None,
             hosted_cache: HashMap::new(),
             hosted_request: 0,
+            clone_repos: Default::default(),
+            init_targets: Default::default(),
+            hosted_disk_enabled: false,
+            hosted_disk_writing: false,
+            hosted_disk_queue: Vec::new(),
             pr_waiting: None,
             primary: None,
             pending_clones: Vec::new(),
@@ -509,6 +531,13 @@ impl App {
             focus_regained: None,
         };
         app.drafts = app.settings.get_root("drafts").unwrap_or_default();
+        // The dialogs' hosted lists live for the lifetime Preferences names, and the on-disk
+        // copy of them, when it is on, fills the caches with what the last run read.
+        let ttl = app.hosted_ttl();
+        app.clone_repos.set_ttl(ttl);
+        app.init_targets.set_ttl(ttl);
+        app.synced_hosting = app.hosting_config();
+        app.load_hosted_disk();
         // Long jobs report progress to the status bar.
         let inbox = app.inbox.clone();
         let wake = ctx.clone();
@@ -1128,7 +1157,8 @@ impl App {
             self.shot_since = Instant::now();
             return;
         }
-        let busy = self.diffs.values().any(|d| matches!(d.versions, Some(repo::Loaded::Loading)) || d.comparing.is_some())
+        let busy = self.image_comparison_running
+            || self.diffs.values().any(|d| matches!(d.versions, Some(repo::Loaded::Loading)) || d.comparing.is_some())
             || self.repos.values().any(|r| r.history_ui.loading || matches!(r.conflict_ui.info, Some(repo::Loaded::Loading)));
         if self.shot_at > 0 && (self.frames < self.shot_at + self.shot_wait || (busy && self.shot_since.elapsed() < timeout)) {
             return;
@@ -1315,18 +1345,22 @@ impl App {
                 self.open_launchpad();
                 self.shot_wait = 60;
             }
-            "diff" | "file" | "inline" | "split" => {
+            "diff" | "file" | "image" | "inline" | "split" => {
                 if let Some((path, untracked, source)) = file {
                     let target = repo::DiffTarget { source, file: path, untracked, parent: None };
                     let key = diff::diff_key(&target, false);
                     if r.diff_ui.key != key {
                         r.diff_ui = diff::DiffUi { key, target: Some(target.clone()), editor: unique_id(), ..Default::default() };
                     }
-                    r.diff_ui.file_view = view == "file";
+                    r.diff_ui.view = match view {
+                        "file" => diff::DiffPane::File,
+                        "image" => diff::DiffPane::Image,
+                        _ => diff::DiffPane::Diff,
+                    };
                     r.ui.history = None;
                     r.ui.diff = Some(target);
                 }
-                let mode = if matches!(view, "diff" | "file") { "hunk" } else { view };
+                let mode = if matches!(view, "diff" | "file" | "image") { "hunk" } else { view };
                 self.settings.set("diffMode", mode);
             }
             "history" | "blame" => {

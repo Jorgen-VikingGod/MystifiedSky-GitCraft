@@ -175,14 +175,40 @@ diff-fold-line =
 diff-go-to-sticky-line = Đi tới dòng { $line }
 diff-fold-all = Gấp tất cả
 diff-unfold-all = Mở rộng tất cả
-diff-overlay = Chồng lớp
 diff-side-by-side = Kề cạnh nhau
+# A picture comparison that slides the after picture over the before one behind a divider.
+diff-swipe = Vuốt
+# A picture comparison that fades the after picture over the before one.
+diff-onion-skin = Onion skin
+# A picture comparison that highlights the pixels the two versions disagree on.
+diff-difference = Khác biệt
+# The Image pane of a picture change, beside File and Diff.
+diff-image-view = Hình ảnh
+# What a screen reader calls the swipe divider, and how to move and pan it.
+diff-swipe-position = Vị trí vuốt
+diff-swipe-how-to = Kéo để di chuyển vạch chia, giữ Shift và kéo để di chuyển khung nhìn, hoặc đặt tiêu điểm vào đó rồi dùng các phím mũi tên.
+# Why the Swipe, Onion skin and Difference modes are off when one version of the picture is missing.
+diff-needs-both-versions = Cần cả hai phiên bản
 diff-fit = Vừa vặn
 diff-actual-size = Kích thước thực
 diff-show-one-image-pixel-per-screen = Hiện một điểm ảnh trên mỗi điểm ảnh màn hình
 diff-linked-zoom = Zoom liên kết
 diff-after-opacity = Sau độ mờ
 diff-drag-to-pan-both-images = Kéo để xoay cả hai hình ảnh
+diff-drag-to-pan = Kéo để di chuyển
+# How large a difference per colour channel still counts as unchanged in Difference mode.
+diff-image-sensitivity = Độ nhạy
+diff-image-sensitivity-tip = Điểm ảnh phải khác nhau đến mức nào mới được tính là đã thay đổi. Giá trị càng thấp càng nghiêm ngặt.
+# Shown while the two versions of a picture are compared off the interface thread.
+diff-comparing-images = Đang so sánh ảnh…
+# How much of the picture changed: $count pixels of $percent per cent.
+diff-image-pixels-changed = Đã thay đổi { $count } điểm ảnh ({ $percent } %)
+diff-images-identical = Hai hình ảnh giống hệt nhau.
+diff-image-different-sizes = Hai hình ảnh có kích thước khác nhau; vùng ngoài phần chồng lên nhau được tính là đã thay đổi.
+diff-image-compared-reduced = Đã so sánh ở kích thước thu nhỏ.
+diff-could-not-compare-images = Không thể so sánh các hình ảnh này: { $error }
+# Shown when a picture's pixels are too many to compare pixel by pixel.
+diff-image-too-large = { $width } × { $height } điểm ảnh quá lớn để hiển thị
 diff-no-image = Không có hình ảnh
 diff-loading-image = Đang tải ảnh…
 diff-could-not-preview-this-image = Không thể xem thử hình ảnh này

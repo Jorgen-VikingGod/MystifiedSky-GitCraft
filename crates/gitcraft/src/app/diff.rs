@@ -13,7 +13,7 @@ use super::theme::{ACCENT, BAD, GOOD, p};
 use super::widgets::{self, Kind, REMOVED};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gitcraft_core::actions::Action;
-use gitcraft_core::files::{FileVersions, PatchOp};
+use gitcraft_core::files::{FileVersions, ImageKind, PatchOp};
 use gitcraft_core::git::{DiffAlgorithm, DiffLine, DiffLineKind, DiffOptions, DiffSource, WORKDIR, Whitespace};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
@@ -34,6 +34,8 @@ mod git_gutter;
 mod hunk_context;
 mod formatter;
 mod go_to;
+mod image_compare;
+mod image_view;
 mod minimap;
 mod outline;
 mod inline_blame;
@@ -79,7 +81,9 @@ pub struct DiffCache {
     pub comparing: Option<(Matching, Option<(u64, u64)>, bool)>,
     /// The hunk highlighting being worked out (dark).
     pub highlighting: Option<bool>,
-    images: Option<[Option<ImageSide>; 2]>,
+    images: Option<[Option<image_view::ImageSide>; 2]>,
+    /// The most recent completed Difference comparison across all open diffs.
+    pub difference: Option<(image_view::DifferenceKey, Result<image_compare::Difference, String>)>,
     /// The file's EditorConfig, read with its versions.
     pub editorconfig: gitcraft_core::editorconfig::EditorConfig,
 }
@@ -114,6 +118,15 @@ fn theme_refresh_preserves_the_current_comparison() {
     assert!(cache.current_comparison(matching, Some((1, 2))).is_none());
 }
 
+/// Which view of the diff pane shows: the file itself, its diff, or its pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiffPane {
+    File,
+    #[default]
+    Diff,
+    Image,
+}
+
 /// What the open diff shows: the view, the edit in progress, picked lines.
 #[derive(Default)]
 pub struct DiffUi {
@@ -125,7 +138,7 @@ pub struct DiffUi {
     pub key: String,
     /// The file this view is of, which a save writes to.
     pub target: Option<DiffTarget>,
-    pub file_view: bool,
+    pub view: DiffPane,
     pub(super) outline: outline::Outline,
     /// File View of a Markdown file shows it rendered (Preview) instead of its text (Code).
     pub md_preview: bool,
@@ -295,12 +308,6 @@ pub fn diff_key(t: &DiffTarget, allow_large: bool) -> String {
     format!("{:?}|{}|{}|{:?}|{}", t.source, t.file, t.untracked, t.parent, allow_large)
 }
 
-fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
-    use base64::Engine;
-    let (_, data) = url.split_once(";base64,")?;
-    base64::engine::general_purpose::STANDARD.decode(data).ok()
-}
-
 /// A size in bytes, KiB, MiB or GiB with one decimal.
 pub(crate) fn format_file_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
@@ -404,7 +411,7 @@ impl App {
             if let Some(file) = &r.ui.conflict {
                 return *file == r.conflict_ui.file && r.conflict_ui.manual.as_ref().is_some_and(|m| m.has_editor_focus(ctx));
             }
-            r.ui.diff.is_some() && (r.diff_ui.file_view || r.diff_ui.editing) && r.diff_ui.has_editor_focus(ctx)
+            r.ui.diff.is_some() && (r.diff_ui.view == DiffPane::File || r.diff_ui.editing) && r.diff_ui.has_editor_focus(ctx)
         })
     }
 
@@ -434,9 +441,9 @@ impl App {
             return self.toast(false, tr!("diff-open-a-text-file-to-go-to"));
         }
         let Some(r) = self.repo_mut(tab) else { return };
-        if !r.diff_ui.file_view {
+        if r.diff_ui.view != DiffPane::File {
             r.diff_ui.find.source_changed();
-            r.diff_ui.file_view = true;
+            r.diff_ui.view = DiffPane::File;
         }
         r.diff_ui.md_preview = false;
         r.diff_ui.go_to.show();
@@ -446,7 +453,7 @@ impl App {
     pub(crate) fn request_change(&mut self, tab: u64, next: bool) {
         if let Some(r) = self.repo_mut(tab)
             && r.ui.diff.is_some()
-            && !r.diff_ui.file_view
+            && r.diff_ui.view == DiffPane::Diff
         {
             r.diff_ui.change_request = Some(next);
         }
@@ -470,12 +477,12 @@ impl App {
         let mode = self.settings.string("diffMode", "hunk");
         let Some(r) = self.repo(tab) else { return false };
         let Some(target) = &r.ui.diff else { return false };
-        if r.diff_ui.key != diff_key(target, false) || (replace && !r.diff_ui.editing) {
+        if r.diff_ui.key != diff_key(target, false) || r.diff_ui.view == DiffPane::Image || (replace && !r.diff_ui.editing) {
             return false;
         }
         let key = diff_key(target, r.diff_ui.allow_large);
         let text_file = self.diffs.get(&(tab, key))
-            .filter(|entry| r.diff_ui.file_view || mode != "hunk" || entry.limited_hunk() || entry.decoded_comparison())
+            .filter(|entry| r.diff_ui.view == DiffPane::File || mode != "hunk" || entry.limited_hunk() || entry.decoded_comparison())
             .and_then(|entry| entry.versions.as_ref())
             .is_some_and(|versions| matches!(versions, Loaded::Ready(v) if !v.binary && !v.too_large));
         if text_file && let Some(r) = self.repo_mut(tab) {
@@ -557,10 +564,15 @@ impl App {
     pub(crate) fn diff_loaded(&mut self, tab: u64, key: String, generation: u64, versions: FileVersions, lines: Option<Vec<DiffLine>>, options: DiffOptions, editorconfig: gitcraft_core::editorconfig::EditorConfig) {
         let Some(entry) = self.diffs.get_mut(&(tab, key.clone())).filter(|e| e.generation == generation) else { return };
         entry.editorconfig = editorconfig;
-        let images = (versions.old_image.is_some() || versions.new_image.is_some()).then(|| [
-            versions.old_image.as_deref().and_then(|url| ImageSide::read(&key, "old", url)),
-            versions.new_image.as_deref().and_then(|url| ImageSide::read(&key, "new", url)),
+        // Both sides of a picture change become image data too: the Image view shows them
+        // whatever the kind, and SVGs keep their text diff for the File and Diff panes.
+        let image_kind = versions.image_kind;
+        let images = (image_kind.is_some()
+            && (versions.old_image.is_some() || versions.new_image.is_some())).then(|| [
+            versions.old_image.as_deref().and_then(|url| image_view::ImageSide::read(&key, "old", url)),
+            versions.new_image.as_deref().and_then(|url| image_view::ImageSide::read(&key, "new", url)),
         ]);
+        let has_images = images.is_some();
         entry.images = images;
         entry.hunk_endings = versions.old.as_deref().zip(versions.new.as_deref()).and_then(|(old,new)| {
             (!versions.normalize_worktree_crlf && old != new && old.ends_with('\n') == new.ends_with('\n')
@@ -569,6 +581,16 @@ impl App {
         entry.versions = Some(Loaded::Ready(versions));
         entry.lines = lines.map(Loaded::Ready);
         entry.lines_options = options;
+        // A raster has no other pane than its pictures; an SVG opens in the pane last
+        // picked for one this session.
+        let svg_image_view = self.svg_image_view;
+        if has_images && let Some(repo) = self.repo_mut(tab).filter(|repo| repo.diff_ui.key == key) {
+            match image_kind {
+                Some(ImageKind::Raster) => repo.diff_ui.view = DiffPane::Image,
+                Some(ImageKind::Vector) if repo.diff_ui.view == DiffPane::Diff && svg_image_view => repo.diff_ui.view = DiffPane::Image,
+                _ => {}
+            }
+        }
     }
 
     /// Compare and highlight the two texts off the UI thread. Only the active cache entry
@@ -605,6 +627,44 @@ impl App {
                 }
             }))
         });
+    }
+
+    /// Compare one picture at a time. Completion repaints the Image view, which can then
+    /// request the latest sensitivity, file, or tab without queuing outdated comparisons.
+    pub(crate) fn want_image_difference(&mut self, tab: u64, key: String, wanted: image_view::DifferenceKey) {
+        if self.image_comparison_running { return; }
+        let Some(entry) = self.diffs.get(&(tab, key.clone())) else { return };
+        if entry.difference.as_ref().is_some_and(|(key, _)| *key == wanted) {
+            return;
+        }
+        let (Some(old), Some(new)) = entry.images.as_ref().map_or((None, None), |images| (images[0].as_ref(), images[1].as_ref())) else { return };
+        let (generation, kind) = match &entry.versions {
+            Some(Loaded::Ready(versions)) => (entry.generation, versions.image_kind),
+            _ => return,
+        };
+        let Some(kind) = kind else { return };
+        let (old, new) = (old.bytes.clone(), new.bytes.clone());
+        self.image_comparison_running = true;
+        self.spawn(move || {
+            let result = image_view::compare(&old, &new, kind, wanted);
+            super::Msg::Apply(Box::new(move |app: &mut App| {
+                app.image_difference_loaded(tab, key, generation, wanted, result);
+            }))
+        });
+    }
+
+    /// A finished picture comparison: only the cache entry that asked for it takes it.
+    fn image_difference_loaded(&mut self, tab: u64, key: String, generation: u64, wanted: image_view::DifferenceKey, result: Result<image_compare::Difference, String>) {
+        self.image_comparison_running = false;
+        let cache_key = (tab, key);
+        if self.diffs.get(&cache_key).is_none_or(|entry| entry.generation != generation) {
+            return;
+        }
+        // Keep one result across tabs. Even a single mask can be tens of megabytes.
+        for entry in self.diffs.values_mut() {
+            entry.difference = None;
+        }
+        self.diffs.get_mut(&cache_key).expect("comparison cache still present").difference = Some((wanted, result));
     }
 
     /// Save the editor's text to the working-folder copy. Returns whether a save was started.
@@ -807,6 +867,25 @@ impl App {
         }
     }
 
+    /// The pane a freshly opened diff shows: File when it was opened as a preview from the
+    /// commit tree, Image for a picture whose sides are ready (always for a raster; for an
+    /// SVG, when that was last picked this session), the text diff otherwise.
+    fn opening_view(&self, tab: u64, key: String, preview: bool) -> DiffPane {
+        let entry = self.diffs.get(&(tab, key));
+        let kind = entry.filter(|entry| entry.images.is_some())
+            .and_then(|entry| entry.versions.as_ref())
+            .and_then(|versions| match versions {
+                Loaded::Ready(versions) => versions.image_kind,
+                Loaded::Loading | Loaded::Failed(_) => None,
+            });
+        match kind {
+            Some(ImageKind::Raster) => DiffPane::Image,
+            Some(ImageKind::Vector) if self.svg_image_view => DiffPane::Image,
+            _ if preview => DiffPane::File,
+            _ => DiffPane::Diff,
+        }
+    }
+
     pub(crate) fn diff_view(&self, ui: &mut Ui, tab: u64, r: &mut RepoTab, target: &DiffTarget, later: &mut Vec<Later>) {
         let c = p();
         let key0 = diff_key(target, false);
@@ -815,8 +894,9 @@ impl App {
             if super::guard::file_dirty(&r.diff_ui) {
                 return;
             }
-            let file_view = r.ui.commit_tree_preview.as_ref() == Some(target);
-            r.diff_ui = DiffUi { key: key0, target: Some(target.clone()), file_view, editor: super::unique_id(), ..Default::default() };
+            let preview = r.ui.commit_tree_preview.as_ref() == Some(target);
+            let view = self.opening_view(tab, key0.clone(), preview);
+            r.diff_ui = DiffUi { key: key0, target: Some(target.clone()), view, editor: super::unique_id(), ..Default::default() };
         }
         if let Some(link) = r.diff_ui.follow_link.take() {
             later.push(Box::new(move |app| app.open_url(&link)));
@@ -897,43 +977,6 @@ impl App {
             ui.painter().rect_filled(bar, CornerRadius::ZERO, super::theme::WARN.gamma_multiply(0.1));
             ui.painter().text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, tr!("diff-some-bytes-could-not-be-decoded"), FontId::proportional(text::SMALL), super::theme::WARN);
         }
-        // Path bar.
-        let (bar, _) = ui.allocate_exact_size(vec2(w, crate::app::theme::size::BAR), Sense::hover());
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
-        ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, c.black(0.3)));
-        let path_icon = Rect::from_min_size(pos2(bar.left() + 12.0, bar.center().y - 7.0), Vec2::splat(14.0));
-        if status == ' ' {
-            icons::paint(ui, path_icon, Icon::FileText, 14.0, c.fg2);
-        } else {
-            widgets::status_mark(ui, path_icon, status);
-        }
-        let mut right = bar.right() - 8.0;
-        let back = Rect::from_min_size(pos2(right - 24.0, bar.center().y - 12.0), Vec2::splat(24.0));
-        let return_label = match target.source {
-            DiffSource::Commit(_) => tr!("diff-back-to-commit-details-esc"),
-            DiffSource::Range(..) => tr!("diff-back-to-comparison-esc"),
-            _ => tr!("diff-back-to-working-changes-esc"),
-        };
-        let return_button = widgets::icon_button_at(ui, back, ui.scope_id().with("diff_close"), Icon::ArrowLeft, return_label, true);
-        if return_button.clicked() {
-            r.ui.diff = None;
-        }
-        right -= 30.0;
-        let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(bar.left() + 32.0, bar.top()), pos2(right, bar.bottom()))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        bar_ui.spacing_mut().item_spacing.x = crate::app::theme::space::SM;
-        if can_unstage && widgets::small(&mut bar_ui, Kind::Default, tr!("diff-unstage-file")).clicked() {
-            let f = target.file.clone();
-            later.push(Box::new(move |app| app.act_quiet(tab, Action::Unstage { paths: vec![f] }, true)));
-        }
-        if can_stage && widgets::small(&mut bar_ui, Kind::Success, tr!("diff-stage-file")).clicked() {
-            let f = target.file.clone();
-            later.push(Box::new(move |app| app.act_quiet(tab, Action::Stage { paths: vec![f] }, true)));
-        }
-        let spare_metadata = w >= 320.0 || !(can_stage || can_unstage);
-        if let Some(v) = v && spare_metadata {
-            let encoding = if v.binary { tr!("diff-binary") } else { v.encoding.as_str() };
-            bar_ui.label(egui::RichText::new(encoding).size(text::CAPTION).color(c.fg3));
-        }
         // Lines removed and added: from the hunks, or from the whole-file comparison in the
         // Inline and Split views.
         let counts = if mode == "hunk" {
@@ -941,17 +984,41 @@ impl App {
         } else {
             cache.and_then(|c| c.comparison.as_ref()).filter(|(matched, _)| *matched == matching).map(|(_, cmp)| (cmp.removed, cmp.added))
         };
-        if let Some((removed, added)) = counts.filter(|_| !r.diff_ui.file_view && spare_metadata) {
-            bar_ui.label(egui::RichText::new(format!("−{removed}")).size(text::CAPTION).color(REMOVED));
-            bar_ui.label(egui::RichText::new(format!("+{added}")).size(text::CAPTION).color(GOOD));
+        let spare_metadata = w >= 320.0 || !(can_stage || can_unstage);
+        // Path bar.
+        let mark = |ui: &Ui, rect: Rect| {
+            if status == ' ' {
+                icons::paint(ui, rect, Icon::FileText, 14.0, c.fg2);
+            } else {
+                widgets::status_mark(ui, rect, status);
+            }
+        };
+        let return_label = match target.source {
+            DiffSource::Commit(_) => tr!("diff-back-to-commit-details-esc"),
+            DiffSource::Range(..) => tr!("diff-back-to-comparison-esc"),
+            _ => tr!("diff-back-to-working-changes-esc"),
+        };
+        let closed = widgets::pane_header(ui, ui.scope_id().with("diff_path_bar"), widgets::PaneHeader::new(widgets::HeaderTitle::SplitPath { dir, name }).mark(widgets::HeaderMark::Paint(&mark)).close(Icon::ArrowLeft, return_label), |bar_ui| {
+            if can_unstage && widgets::small(bar_ui, Kind::Default, tr!("diff-unstage-file")).clicked() {
+                let f = target.file.clone();
+                later.push(Box::new(move |app| app.act_quiet(tab, Action::Unstage { paths: vec![f] }, true)));
+            }
+            if can_stage && widgets::small(bar_ui, Kind::Success, tr!("diff-stage-file")).clicked() {
+                let f = target.file.clone();
+                later.push(Box::new(move |app| app.act_quiet(tab, Action::Stage { paths: vec![f] }, true)));
+            }
+            if let Some(v) = v && spare_metadata {
+                let encoding = if v.binary { tr!("diff-binary") } else { v.encoding.as_str() };
+                bar_ui.label(egui::RichText::new(encoding).size(text::CAPTION).color(c.fg3));
+            }
+            if let Some((removed, added)) = counts.filter(|_| r.diff_ui.view == DiffPane::Diff && spare_metadata) {
+                bar_ui.label(egui::RichText::new(format!("−{removed}")).size(text::CAPTION).color(REMOVED));
+                bar_ui.label(egui::RichText::new(format!("+{added}")).size(text::CAPTION).color(GOOD));
+            }
+        });
+        if closed {
+            r.ui.diff = None;
         }
-        let rest = bar_ui.available_width();
-        let mut job = egui::text::LayoutJob::default();
-        job.append(dir, 0.0, egui::TextFormat::simple(FontId::proportional(text::BODY), c.fg2));
-        job.append(name, 0.0, egui::TextFormat::simple(FontId::proportional(text::BODY), c.white(1.0)));
-        job.wrap = egui::text::TextWrapping::truncate_at_width(rest);
-        let g = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(bar.left() + 34.0, bar.center().y - g.size().y / 2.0), g, c.fg);
         if let Some(old) = v.and_then(|v| v.original_path.as_deref()) {
             rename_paths(ui, old, &target.file, later);
         }
@@ -966,7 +1033,7 @@ impl App {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(crate::app::theme::space::XS, crate::app::theme::space::XS);
-                let show_diff_controls = !r.diff_ui.file_view;
+                let show_diff_controls = r.diff_ui.view == DiffPane::Diff;
                 let show_collapse = show_diff_controls && !r.diff_ui.editing && mode != "hunk" && !(mode == "split" && r.diff_ui.split_unsynced);
                 let (next, prev) = ui.horizontal_wrapped(|ui| {
                     let tip = |id: &str, plain: &str, shortcut: fn(&str) -> String| match self.keys_of(id) {
@@ -977,46 +1044,64 @@ impl App {
                     let next_tip = tip("repo:nextChange", tr!("diff-next-change"), |keys| tr!("diff-next-change-shortcut", shortcut = keys));
                     let prev = show_diff_controls && toggle(ui, Icon::ArrowUp, &previous_tip, false);
                     let next = show_diff_controls && toggle(ui, Icon::ArrowDown, &next_tip, false);
-                    let views = [(None, tr!("diff-file-view")), (None, tr!("diff-diff-view"))];
-                    if let Some(i) = widgets::segmented(ui, ui.scope_id().with("file_or_diff"), None, super::theme::size::CONTROL_SM, &views, usize::from(!r.diff_ui.file_view)) {
-                        let file_view = i == 0;
-                        if r.diff_ui.file_view != file_view {
-                            r.diff_ui.find.source_changed();
-                            r.diff_ui.file_view = file_view;
+                    // A picture's panes: a raster is only ever its Image, so it gets no
+                    // choice to show; an SVG keeps its text beside the pictures.
+                    let image_kind = v.and_then(|v| v.image_kind);
+                    let panes: &[(DiffPane, &str)] = match image_kind {
+                        Some(ImageKind::Raster) => &[],
+                        Some(ImageKind::Vector) => &[(DiffPane::File, tr!("diff-file-view")), (DiffPane::Diff, tr!("diff-diff-view")), (DiffPane::Image, tr!("diff-image-view"))],
+                        None => &[(DiffPane::File, tr!("diff-file-view")), (DiffPane::Diff, tr!("diff-diff-view"))],
+                    };
+                    if panes.len() > 1 {
+                        let views: Vec<(Option<Icon>, &str)> = panes.iter().map(|(_, label)| (None, *label)).collect();
+                        let selected = panes.iter().position(|(pane, _)| *pane == r.diff_ui.view).unwrap_or(0);
+                        if let Some(i) = widgets::segmented(ui, ui.scope_id().with("file_or_diff"), None, super::theme::size::CONTROL_SM, &views, selected) {
+                            let pane = panes[i].0;
+                            if r.diff_ui.view != pane {
+                                r.diff_ui.find.source_changed();
+                                r.diff_ui.view = pane;
+                                // An SVG's pane choice is remembered for the rest of the session.
+                                if image_kind == Some(ImageKind::Vector) {
+                                    later.push(Box::new(move |app: &mut App| app.svg_image_view = pane == DiffPane::Image));
+                                }
+                            }
                         }
                     }
                     let modes = [("hunk", Icon::Rows3, tr!("diff-hunk-view")), ("inline", Icon::TextQuote, tr!("diff-inline-view")), ("split", Icon::Columns2, tr!("diff-split-view"))];
                     let modes = if decoded { &modes[1..] } else { &modes[..] };
                     let selected_mode = if decoded { mode } else { requested_mode.as_str() };
+                    let text_controls = r.diff_ui.view != DiffPane::Image;
                     if compact {
-                        let display = widgets::button(ui, Kind::Default, Some(Icon::Settings2), tr!("diff-display"), super::theme::size::CONTROL_SM, true).tip(tr!("diff-diff-display-settings"));
-                        egui::Popup::menu(&display).show(|ui| {
-                            use super::ctxmenu::{check_row, check_sub};
-                            if check_row(ui, tr!("diff-word-wrap"), Some(wrap), false).clicked() {
-                                later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
-                                ui.close();
-                            }
-                            if show_collapse && check_row(ui, tr!("diff-collapse-unchanged-lines"), Some(collapse), false).clicked() {
-                                later.push(Box::new(move |app| app.settings.set("diffCollapseUnchanged", !collapse)));
-                                ui.close();
-                            }
-                            if show_diff_controls {
-                                check_sub(ui, tr!("diff-diff-options"), |ui| diff_options_menu(ui, options, self.settings.flag("diffCharacters",false), later));
-                                ui.separator();
-                                for &(mode, _, label) in modes {
-                                    if check_row(ui, label, Some(selected_mode == mode), true).clicked() {
-                                        later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
+                        if text_controls {
+                            let display = widgets::button(ui, Kind::Default, Some(Icon::Settings2), tr!("diff-display"), super::theme::size::CONTROL_SM, true).tip(tr!("diff-diff-display-settings"));
+                            egui::Popup::menu(&display).show(|ui| {
+                                use super::ctxmenu::{check_row, check_sub};
+                                if check_row(ui, tr!("diff-word-wrap"), Some(wrap), false).clicked() {
+                                    later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
+                                    ui.close();
+                                }
+                                if show_collapse && check_row(ui, tr!("diff-collapse-unchanged-lines"), Some(collapse), false).clicked() {
+                                    later.push(Box::new(move |app| app.settings.set("diffCollapseUnchanged", !collapse)));
+                                    ui.close();
+                                }
+                                if show_diff_controls {
+                                    check_sub(ui, tr!("diff-diff-options"), |ui| diff_options_menu(ui, options, self.settings.flag("diffCharacters",false), later));
+                                    ui.separator();
+                                    for &(mode, _, label) in modes {
+                                        if check_row(ui, label, Some(selected_mode == mode), true).clicked() {
+                                            later.push(Box::new(move |app| app.settings.set("diffMode", mode)));
+                                            ui.close();
+                                        }
+                                    }
+                                    if mode == "split" && check_row(ui, tr!("diff-synchronize-scrolling"), Some(!r.diff_ui.split_unsynced), false).clicked() {
+                                        r.diff_ui.split_unsynced = !r.diff_ui.split_unsynced;
                                         ui.close();
                                     }
                                 }
-                                if mode == "split" && check_row(ui, tr!("diff-synchronize-scrolling"), Some(!r.diff_ui.split_unsynced), false).clicked() {
-                                    r.diff_ui.split_unsynced = !r.diff_ui.split_unsynced;
-                                    ui.close();
-                                }
-                            }
-                        });
+                            });
+                        }
                     } else {
-                        if toggle(ui, Icon::WrapText, tr!("diff-word-wrap"), wrap) {
+                        if text_controls && toggle(ui, Icon::WrapText, tr!("diff-word-wrap"), wrap) {
                             later.push(Box::new(move |app| app.settings.set("wordWrap", !wrap)));
                         }
                         if show_collapse && toggle(ui, Icon::FoldVertical, tr!("diff-collapse-unchanged-lines"), collapse) {
@@ -1038,7 +1123,7 @@ impl App {
                             }
                         }
                     }
-                    if !show_diff_controls {
+                    if r.diff_ui.view == DiffPane::File {
                         let markdown = is_markdown(&target.file) && v.is_some_and(|v| !v.binary && !v.too_large) && !r.diff_ui.editing;
                         if markdown && toggle(ui, Icon::FileText, if r.diff_ui.md_preview { tr!("diff-show-the-markdown-code") } else { tr!("diff-preview-the-markdown") }, r.diff_ui.md_preview) {
                             r.diff_ui.md_preview = !r.diff_ui.md_preview;
@@ -1050,7 +1135,7 @@ impl App {
                     (next, prev)
                 }).inner;
                 ui.horizontal_wrapped(|ui| {
-                    if r.diff_ui.file_view && v.is_some_and(|v| !v.binary && !v.too_large)
+                    if r.diff_ui.view == DiffPane::File && v.is_some_and(|v| !v.binary && !v.too_large)
                         && widgets::toggle_chip(ui, r.diff_ui.outline.open, None, tr!("diff-outline"), super::theme::size::CONTROL_SM).clicked()
                     {
                         r.diff_ui.outline.open = !r.diff_ui.outline.open;
@@ -1110,7 +1195,7 @@ impl App {
                             r.diff_ui.find_original = false;
                             r.diff_ui.find.source_changed();
                             r.diff_ui.editing = true;
-                            r.diff_ui.file_view = true;
+                            r.diff_ui.view = DiffPane::File;
                         }
                     }
                     if r.diff_ui.editing && !self.update.installing() {
@@ -1150,7 +1235,7 @@ impl App {
                     ui.label(egui::RichText::new(src).size(text::SMALL).color(c.fg3));
                     ui.add_space(crate::app::theme::space::SM);
                     if !target.untracked && !matches!(target.source, DiffSource::Staged)
-                        && (r.diff_ui.file_view || mode != "hunk")
+                        && r.diff_ui.view != DiffPane::Image && (r.diff_ui.view == DiffPane::File || mode != "hunk")
                         && v.is_some_and(|v| !v.binary && !v.too_large && v.new.is_some())
                         && widgets::toggle_chip(ui, r.diff_ui.inline_blame.enabled, None, tr!("diff-inline-blame"), super::theme::size::CONTROL_SM).clicked()
                     {
@@ -1188,7 +1273,7 @@ impl App {
             return;
         }
         // F7 and Shift+F7 (or their bindings) press the buttons.
-        let (next, prev) = match r.diff_ui.change_request.take().filter(|_| !r.diff_ui.file_view) {
+        let (next, prev) = match r.diff_ui.change_request.take().filter(|_| r.diff_ui.view == DiffPane::Diff) {
             Some(true) => (true, prev),
             Some(false) => (next, true),
             None => (next, prev),
@@ -1205,7 +1290,7 @@ impl App {
                 ui.memory_mut(|memory| memory.request_focus(id));
                 esc = false;
             }
-            if esc && r.diff_ui.find.open && (r.diff_ui.file_view || mode != "hunk") {
+            if esc && r.diff_ui.find.open && r.diff_ui.view != DiffPane::Image && (r.diff_ui.view == DiffPane::File || mode != "hunk") {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 r.diff_ui.find.open = false;
                 if r.diff_ui.editing {
@@ -1266,7 +1351,7 @@ impl App {
             binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
             return;
         }
-        if !r.diff_ui.file_view
+        if r.diff_ui.view == DiffPane::Diff
             && let Some(mode_change) = lines.and_then(|lines| lines.iter().find(|line| is_mode_change(line)))
         {
             note(ui, &mode_change.text, false);
@@ -1274,16 +1359,16 @@ impl App {
                 return;
             }
         }
-        if !r.diff_ui.file_view && mode == "hunk" && options.exact()
+        if r.diff_ui.view == DiffPane::Diff && mode == "hunk" && options.exact()
             && let Some([old, new]) = cache.and_then(|entry| entry.hunk_endings)
         {
             note(ui, &tr!("diff-hunk-only-line-endings", old = old.key(), new = new.key()), false);
         }
-        if let Some(images) = cache.and_then(|c| c.images.as_ref()) {
-            if v.lfs.is_none() {
+        if r.diff_ui.view == DiffPane::Image && let Some(images) = cache.and_then(|c| c.images.as_ref()) {
+            if v.lfs.is_none() && v.binary {
                 binary_file_details(ui, tab, target, v, &mut r.diff_ui.allow_large, later);
             }
-            return image_diff(ui, tab, &key, images);
+            return image_view::show(ui, self, tab, &key, images, later);
         }
         if v.binary {
             if v.lfs.is_none() {
@@ -1296,7 +1381,7 @@ impl App {
         let editing = r.diff_ui.editing && can_edit_locked && !self.update.installing();
         let generation = cache.map_or(0, |entry| entry.generation);
         // The gutter refers to Git's exact patch, never an unsaved draft or a filtered patch.
-        if (r.diff_ui.file_view || (editing && mode != "hunk") || (mode == "split" && r.diff_ui.split_unsynced)) && r.diff_ui.draft.is_none()
+        if (r.diff_ui.view == DiffPane::File || (editing && mode != "hunk") || (mode == "split" && r.diff_ui.split_unsynced)) && r.diff_ui.draft.is_none()
             && (can_stage || can_unstage) && options.exact() && cache.is_some_and(|c| c.lines_options == options)
             && let (Some(lines), Some(text)) = (lines, v.new.as_deref())
             && !lines.first().is_some_and(|l| l.kind == DiffLineKind::Limit)
@@ -1306,7 +1391,7 @@ impl App {
         } else {
             r.diff_ui.git_gutter = Default::default();
         }
-        if r.diff_ui.file_view && r.diff_ui.md_preview && !editing && r.diff_ui.draft.is_none() && is_markdown(&target.file) {
+        if r.diff_ui.view == DiffPane::File && r.diff_ui.md_preview && !editing && r.diff_ui.draft.is_none() && is_markdown(&target.file) {
             let text = v.new.as_deref().or(v.old.as_deref()).unwrap_or("");
             egui::ScrollArea::vertical().id_salt(("md_preview", &key)).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin::same(crate::app::theme::space::LG as i8)).show(ui, |ui| {
@@ -1317,14 +1402,14 @@ impl App {
             });
             return;
         }
-        if (r.diff_ui.file_view || mode != "hunk") && r.diff_ui.inline_blame.enabled {
+        if r.diff_ui.view != DiffPane::Image && (r.diff_ui.view == DiffPane::File || mode != "hunk") && r.diff_ui.inline_blame.enabled {
             if r.diff_ui.draft.is_some() {
                 ui.label(tr!("diff-inline-blame-paused"));
             } else if let Some(text) = v.new.as_deref() {
                 r.diff_ui.inline_blame.load(ui, generation, &r.path, target, r.history_ui.ignore_revs, text);
             }
         }
-        if r.diff_ui.file_view {
+        if r.diff_ui.view == DiffPane::File {
             let prefs = self.file_editor_prefs(ui.ctx(), cache);
             let base = v.new.as_deref().or(v.old.as_deref()).unwrap_or("");
             let revision = (generation, r.diff_ui.draft.as_ref().map(|_| r.diff_ui.edits));
@@ -1982,7 +2067,7 @@ fn diff_options_menu(ui: &mut Ui, options: DiffOptions, mut characters:bool, lat
             }
         }
     });
-    if (characters || options != DiffOptions::default()) && ui.button(tr!("diff-reset-diff-options")).clicked() {
+    if (characters || options != DiffOptions::default()) && check_row(ui, tr!("diff-reset-diff-options"), None, false).clicked() {
         later.push(Box::new(|app| {
             for key in ["diffCharacters", "diffWhitespace", "diffAlgorithm", "diffContext", "ignoreWhitespace"] {
                 app.settings.clear(key);
@@ -3387,14 +3472,16 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
         selection.finish(ui, [syntax; 2], c.fg, |ui| {
             if let Some(folds) = view.folds.as_deref().filter(|folds| folds.any()) {
                 ui.separator();
-                if ui.button(tr!("diff-fold-all")).clicked() {
+                if crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, tr!("diff-fold-all"), None, false).clicked() {
                     fold_all = Some(true);
                     ui.close();
                 }
-                if ui.add_enabled(folds.has_collapsed(), egui::Button::new(tr!("diff-unfold-all"))).clicked() {
-                    fold_all = Some(false);
-                    ui.close();
-                }
+                ui.add_enabled_ui(folds.has_collapsed(), |ui| {
+                    if crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, tr!("diff-unfold-all"), None, false).clicked() {
+                        fold_all = Some(false);
+                        ui.close();
+                    }
+                });
             }
         });
     });
@@ -3415,163 +3502,6 @@ fn file_lines(ui: &mut Ui, file: &str, text: &str, wrap: bool, dark: bool, prefs
         scroll: split_view::Scroll::from_output(&output),
         lines: tops.map_or(split_view::LineTops::Fixed(height), split_view::LineTops::Consecutive),
         inset: 0.0,
-    }
-}
-
-struct ImageSide {
-    image: egui::Image<'static>,
-    dimensions: Option<(u32, u32)>,
-}
-
-impl ImageSide {
-    fn read(key: &str, side: &str, url: &str) -> Option<Self> {
-        use std::hash::{Hash, Hasher};
-        let bytes = data_url_bytes(url)?;
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut hash);
-        let uri = preview_uri(key, side, hash.finish(), &bytes);
-        let dimensions = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format().ok().and_then(|reader| reader.into_dimensions().ok());
-        let image = egui::Image::from_bytes(uri, bytes).fit_to_fraction(Vec2::splat(1.0));
-        Some(Self { image, dimensions })
-    }
-
-    fn dimensions_label(&self) -> Option<String> {
-        self.dimensions.map(|(width, height)| format!("{width} × {height} px"))
-    }
-}
-
-#[derive(Clone)]
-struct ImageCompare {
-    zoom_percent: Option<u16>,
-    pan: Vec2,
-    overlay: bool,
-    opacity: u8,
-}
-
-impl Default for ImageCompare {
-    fn default() -> Self {
-        Self { zoom_percent: None, pan: Vec2::ZERO, overlay: false, opacity: 50 }
-    }
-}
-
-fn image_diff(ui: &mut Ui, tab: u64, key: &str, images: &[Option<ImageSide>; 2]) {
-    let id = ui.scope_id().with(("compare-images", tab, key));
-    let mut view = ui.data_mut(|data| data.get_temp::<ImageCompare>(id)).unwrap_or_default();
-    let both = images.iter().all(Option::is_some);
-    view.overlay &= both;
-    ui.horizontal_wrapped(|ui| {
-        if both {
-            let items = [(None, tr!("diff-side-by-side")), (None, tr!("diff-overlay"))];
-            if let Some(i) = widgets::segmented(ui, id.with("layout"), None, crate::app::theme::size::CONTROL_SM, &items, usize::from(view.overlay)) {
-                view.overlay = i == 1;
-            }
-            ui.add_space(crate::app::theme::space::SM);
-        }
-        if widgets::toggle_chip(ui, view.zoom_percent.is_none(), None, tr!("diff-fit"), crate::app::theme::size::CONTROL_SM).clicked() {
-            view.zoom_percent = None;
-            view.pan = Vec2::ZERO;
-        }
-        if widgets::button(ui, Kind::Default, None, tr!("diff-actual-size"), crate::app::theme::size::CONTROL_SM, true).tip(tr!("diff-show-one-image-pixel-per-screen")).clicked() {
-            view.zoom_percent = Some(100);
-            view.pan = Vec2::ZERO;
-        }
-        let mut zoom = view.zoom_percent.unwrap_or(100);
-        let zoom_slider = egui::Slider::new(&mut zoom, 10..=400).suffix("%").text(tr!("diff-linked-zoom")).show_value(view.zoom_percent.is_some());
-        if ui.add(zoom_slider).changed() {
-            view.zoom_percent = Some(zoom);
-        }
-        if view.overlay {
-            ui.add_space(crate::app::theme::space::SM);
-            ui.add(egui::Slider::new(&mut view.opacity, 0..=100).suffix("%").text(tr!("diff-after-opacity")));
-        }
-    });
-    ui.add_space(crate::app::theme::space::SM);
-
-    // Resolve cached textures at a bounded SVG raster size. Raster image sizes use the file
-    // headers, so fit and 100% are independent of the panel width and desktop scaling.
-    let textures = images.each_ref().map(|side| side.as_ref().map(|side| {
-        side.image.load_for_size(ui.ctx(), Vec2::splat(1024.0 / ui.pixels_per_point()))
-    }));
-    let sizes = std::array::from_fn::<_, 2, _>(|index| {
-        let pixels = images[index].as_ref().and_then(|side| side.dimensions);
-        pixels.map(|(width, height)| vec2(width as f32, height as f32)).or_else(|| {
-            textures[index].as_ref()?.as_ref().ok()?.size()
-        }).unwrap_or(Vec2::ZERO)
-    });
-    let world = sizes[0].max(sizes[1]);
-    let gap = 8.0;
-    let width = ui.available_width();
-    let canvas_width = if view.overlay { width } else { (width - gap) / 2.0 }.max(1.0);
-    let canvas_height = (ui.available_height() - 26.0).max(1.0);
-    let canvas = vec2(canvas_width, canvas_height);
-    let usable = (canvas - Vec2::splat(20.0)).max(Vec2::splat(1.0));
-    let fit = (usable.x / world.x.max(1.0)).min(usable.y / world.y.max(1.0));
-    let scale = view.zoom_percent.map(|zoom| f32::from(zoom) / 100.0 / ui.pixels_per_point()).unwrap_or(fit);
-    let pan_limit = ((world * scale - canvas) * 0.5).max(Vec2::ZERO);
-    let label = |index: usize| {
-        let side = if index == 0 { tr!("diff-before") } else { tr!("diff-after") };
-        images[index].as_ref().and_then(ImageSide::dimensions_label)
-            .map_or_else(|| side.to_owned(), |dimensions| format!("{side}  ·  {dimensions}"))
-    };
-    let mut rectangles = Vec::with_capacity(2);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        let panels = if view.overlay { 1 } else { 2 };
-        for index in 0..panels {
-            ui.vertical(|ui| {
-                ui.allocate_ui_with_layout(vec2(canvas_width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let heading = if view.overlay { format!("{}     /     {}", label(0), label(1)) } else { label(index) };
-                    ui.add(egui::Label::new(egui::RichText::new(&heading).size(text::SMALL).color(p().fg2)).truncate()).tip(heading);
-                });
-                let (rect, response) = ui.allocate_exact_size(canvas, Sense::drag());
-                if pan_limit != Vec2::ZERO {
-                    view.pan += response.drag_delta();
-                    response.on_hover_cursor(egui::CursorIcon::Grab).tip(tr!("diff-drag-to-pan-both-images"));
-                }
-                rectangles.push(rect);
-            });
-        }
-    });
-    view.pan = view.pan.clamp(-pan_limit, pan_limit);
-    for (index, rect) in rectangles.into_iter().enumerate() {
-        let painter = ui.painter().with_clip_rect(rect);
-        paint_image_backdrop(&painter, rect);
-        let origin = rect.center() + view.pan - world * scale * 0.5;
-        let sides: &[usize] = if view.overlay { &[0, 1] } else if index == 0 { &[0] } else { &[1] };
-        for &side in sides {
-            match &textures[side] {
-                Some(Ok(egui::load::TexturePoll::Ready { texture })) => {
-                    let opacity = if view.overlay && side == 1 { f32::from(view.opacity) / 100.0 } else { 1.0 };
-                    painter.image(texture.id, Rect::from_min_size(origin, sizes[side] * scale),
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(opacity));
-                }
-                state => {
-                    let message = match state {
-                        None => tr!("diff-no-image"),
-                        Some(Ok(_)) => tr!("diff-loading-image"),
-                        Some(Err(_)) => tr!("diff-could-not-preview-this-image"),
-                    };
-                    painter.text(rect.center(), Align2::CENTER_CENTER, message, FontId::proportional(text::SMALL), p().fg3);
-                }
-            }
-        }
-        painter.rect_stroke(rect, CornerRadius::same(crate::app::theme::radius::SM), Stroke::new(1.0, p().white(0.1)), StrokeKind::Inside);
-    }
-    ui.data_mut(|data| data.insert_temp(id, view));
-}
-
-fn paint_image_backdrop(painter: &egui::Painter, rect: Rect) {
-    let cell = 16.0;
-    // A checkerboard behind transparent images, one shade either side of the canvas.
-    let c = crate::app::theme::p();
-    let (a, b) = (c.app.lerp_to_gamma(c.white(1.0), 0.06), c.app.lerp_to_gamma(c.white(1.0), 0.02));
-    painter.rect_filled(rect, CornerRadius::ZERO, b);
-    for row in 0..(rect.height() / cell).ceil() as usize {
-        for col in (row % 2..(rect.width() / cell).ceil() as usize).step_by(2) {
-            let at = pos2(rect.left() + col as f32 * cell, rect.top() + row as f32 * cell);
-            painter.rect_filled(Rect::from_min_size(at, Vec2::splat(cell)), CornerRadius::ZERO, a);
-        }
     }
 }
 
@@ -3615,7 +3545,7 @@ mod tests {
         assert_eq!(request(&app), Some(false));
         let r = app.repos.get_mut(&tab).unwrap();
         r.diff_ui.change_request = None;
-        r.diff_ui.file_view = true;
+        r.diff_ui.view = super::DiffPane::File;
         app.request_change(tab, true);
         assert_eq!(request(&app), None, "the file view has no changes to step through");
     }
@@ -3681,15 +3611,385 @@ fn remap_ignoring_whitespace(range: &std::ops::Range<usize>, from: &str, to: &st
     Some(start?..end?)
 }
 
-/// The cache name of a previewed picture. egui's loaders pick a decoder from the extension, so an SVG's name ends in
-/// `.svg`, after the content hash that keeps a changed picture from being shown from the cache.
-fn preview_uri(key: &str, side: impl std::fmt::Display, id: u64, bytes: &[u8]) -> String {
-    let svg = key.to_ascii_lowercase().ends_with(".svg") || bytes.iter().take(2048).copied().collect::<Vec<u8>>().windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg"));
-    format!("bytes://{key}-{side}-{id:016x}{}", if svg { ".svg" } else { "" })
-}
-
 /// Whether File View can show this file rendered as Markdown.
 fn is_markdown(file: &str) -> bool {
     let lower = file.to_ascii_lowercase();
     [".md", ".markdown", ".mdown", ".mkd"].iter().any(|ext| lower.ends_with(ext))
+}
+
+/// Tests of the Image pane: which changes get it, what it hides, and its modes.
+#[cfg(test)]
+mod image_pane {
+    use super::{diff_key, image_view, DiffCache, DiffPane, DiffTarget, Later};
+    use crate::app::repo::{Loaded, RepoTab};
+    use crate::app::{App, StartOptions};
+    use egui::accesskit::{Node, Role};
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
+    use gitcraft_core::editorconfig::EditorConfig;
+    use gitcraft_core::files::{FileVersions, ImageKind};
+    use gitcraft_core::git::{DiffOptions, DiffSource};
+    use gitcraft_core::graph::GraphLayout;
+    use gitcraft_core::session::RepoView;
+
+    /// A PNG file's bytes: a width × height RGBA picture.
+    fn png(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+        let buffer = image::ImageBuffer::from_raw(width, height, pixels.concat()).unwrap();
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(buffer)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    /// An SVG file's bytes: a scene of the given size.
+    fn svg(width: u32, height: u32) -> Vec<u8> {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="100%" height="100%" fill="teal"/></svg>"#).into_bytes()
+    }
+
+    /// The data URL a picture version arrives as.
+    fn data(bytes: &[u8], mime: &str) -> String {
+        use base64::Engine;
+        format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    /// An app with a repository tab, a view, and a diff cache entry for a picture change
+    /// of `kind` whose sides are those in `present`, holding the same picture when `same`.
+    fn setup(kind: ImageKind, present: [bool; 2], same: bool) -> (egui::Context, App, RepoTab, DiffTarget, String, [String; 2]) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, StartOptions::default(), crate::settings::Store::in_memory());
+        let (file, mime) = match kind {
+            ImageKind::Raster => ("photo.png", "image/png"),
+            ImageKind::Vector => ("icon.svg", "image/svg+xml"),
+        };
+        let one = [10, 20, 30, 255];
+        let changed = [200, 20, 30, 255];
+        let (old_bytes, new_bytes) = match kind {
+            ImageKind::Raster => {
+                let same_pixels = [one; 4];
+                let different_pixels = [one, changed, one, one];
+                (png(2, 2, &same_pixels), png(2, 2, if same { &same_pixels } else { &different_pixels }))
+            }
+            ImageKind::Vector => (svg(24, 16), svg(if same { 24 } else { 20 }, 16)),
+        };
+        let urls = [data(&old_bytes, mime), data(&new_bytes, mime)];
+        let target = DiffTarget { source: DiffSource::Unstaged, file: file.into(), untracked: false, parent: None };
+        let key = diff_key(&target, false);
+        let versions = FileVersions {
+            binary: kind == ImageKind::Raster,
+            image_kind: Some(kind),
+            old_image: present[0].then(|| urls[0].clone()),
+            new_image: present[1].then(|| urls[1].clone()),
+            ..Default::default()
+        };
+        let images = [
+            present[0].then(|| image_view::ImageSide::read(&key, "old", &urls[0])).flatten(),
+            present[1].then(|| image_view::ImageSide::read(&key, "new", &urls[1])).flatten(),
+        ];
+        app.diffs.insert((1, key.clone()), DiffCache {
+            generation: 1,
+            versions: Some(Loaded::Ready(versions)),
+            lines: Some(Loaded::Ready(Vec::new())),
+            images: Some(images),
+            ..Default::default()
+        });
+        (ctx, app, fixture_repo(), target, key, urls)
+    }
+
+    /// A repository tab with a view, as an open repository looks.
+    fn fixture_repo() -> RepoTab {
+        let mut repo = RepoTab::new("/fixture");
+        repo.view = Some(RepoView { path: "/fixture".into(), name: "fixture".into(), data: Default::default(), graph: GraphLayout::default(), history_cursor: None, undo: Default::default() });
+        repo
+    }
+
+    /// One frame of the diff pane; returns the output and what the pane asked of the app.
+    fn render(ctx: &egui::Context, app: &App, repo: &mut RepoTab, target: &DiffTarget, events: Vec<Event>) -> (egui::FullOutput, Vec<Later>) {
+        let mut later: Vec<Later> = Vec::new();
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 640.0))), events, ..Default::default() },
+            |ui| app.diff_view(ui, 1, repo, target, &mut later),
+        );
+        output.textures_delta.clear();
+        (output, later)
+    }
+
+    /// A load arriving for a file a tab shows: between frames the repository sits in the
+    /// app, holding the pane it was left in.
+    fn load(app: &mut App, key: &str, view: DiffPane, versions: FileVersions) -> DiffPane {
+        let mut repo = fixture_repo();
+        repo.diff_ui.key = key.to_owned();
+        repo.diff_ui.view = view;
+        app.repos.insert(1, repo);
+        app.diff_loaded(1, key.to_owned(), 1, versions, None, DiffOptions::default(), EditorConfig::default());
+        let pane = app.repo_mut(1).expect("tab").diff_ui.view;
+        app.repos.remove(&1);
+        pane
+    }
+
+    /// The text painted this frame.
+    fn texts(output: &egui::FullOutput) -> Vec<String> {
+        output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        }).collect()
+    }
+
+    /// The accessibility tree this frame announced.
+    fn nodes(output: &egui::FullOutput) -> Vec<(egui::accesskit::NodeId, Node)> {
+        let update = output.platform_output.accesskit_update.clone().expect("accessibility tree");
+        update.nodes.into_iter().collect()
+    }
+
+    fn has(list: &[String], wanted: &str) -> bool {
+        list.iter().any(|text| text == wanted)
+    }
+
+    /// The centre of the named node, to click it.
+    fn at(tree: &[(egui::accesskit::NodeId, Node)], role: Role, label: &str) -> Pos2 {
+        let (_, node) = tree.iter().find(|(_, node)| node.role() == role && node.label() == Some(label))
+            .unwrap_or_else(|| panic!("no {role:?} named {label:?}"));
+        let bounds = node.bounds().expect("node bounds");
+        Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+    }
+
+    /// A primary click at a point.
+    fn click(at: Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ]
+    }
+
+    /// A key press.
+    fn press(key: Key) -> Vec<Event> {
+        vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]
+    }
+
+    #[test]
+    fn a_raster_change_opens_in_the_image_pane_alone() {
+        let (ctx, app, mut repo, target, _key, _urls) = setup(ImageKind::Raster, [true, true], false);
+        render(&ctx, &app, &mut repo, &target, vec![]); // A first frame builds the pane.
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        assert_eq!(repo.diff_ui.view, DiffPane::Image, "a raster has no other pane to open in");
+        let list = texts(&output);
+        assert!(has(&list, tr!("diff-side-by-side")), "{list:?}");
+        assert!(!has(&list, tr!("diff-file-view")) && !has(&list, tr!("diff-diff-view")), "a raster offers no pane choice: {list:?}");
+    }
+
+    #[test]
+    fn an_svg_keeps_its_text_panes_and_remembers_the_image_pane() {
+        let (ctx, mut app, mut repo, target, key, _urls) = setup(ImageKind::Vector, [true, true], false);
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        assert_eq!(repo.diff_ui.view, DiffPane::Diff, "an SVG opens as its text diff");
+        let list = texts(&output);
+        for pane in [tr!("diff-file-view"), tr!("diff-diff-view"), tr!("diff-image-view")] {
+            assert!(has(&list, pane), "{list:?}");
+        }
+        // Picking the Image pane is remembered for this session's next SVG.
+        let centre = at(&nodes(&output), Role::Tab, tr!("diff-image-view"));
+        let (_, later) = render(&ctx, &app, &mut repo, &target, click(centre));
+        for job in later { job(&mut app); }
+        assert!(app.svg_image_view, "the pane choice is remembered");
+        assert_eq!(repo.diff_ui.view, DiffPane::Image);
+        // A fresh read of the SVG reopens the Image pane; a text file's pane is left alone.
+        let url = data(&svg(24, 16), "image/svg+xml");
+        let svg_versions = || FileVersions { binary: false, image_kind: Some(ImageKind::Vector), old_image: Some(url.clone()), new_image: Some(url.clone()), ..Default::default() };
+        let pane = load(&mut app, &key, DiffPane::Diff, svg_versions());
+        assert_eq!(pane, DiffPane::Image, "the remembered choice reopens the Image pane");
+        let text = FileVersions { binary: false, old: Some("a\n".into()), new: Some("b\n".into()), ..Default::default() };
+        let pane = load(&mut app, &key, DiffPane::File, text);
+        assert_eq!(pane, DiffPane::File, "a file with no pictures keeps its pane");
+    }
+
+    #[test]
+    fn the_image_pane_hides_the_text_comparison_controls() {
+        let (ctx, app, mut repo, target, _key, _urls) = setup(ImageKind::Vector, [true, true], false);
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        repo.diff_ui.view = DiffPane::Image;
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        let tree = nodes(&output);
+        assert!(tree.iter().any(|(_, node)| node.role() == Role::Tab && node.label() == Some(tr!("diff-side-by-side"))), "the picture modes show");
+        // The text modes are icon toggles; their buttons are gone with the Image pane.
+        for mode in [tr!("diff-hunk-view"), tr!("diff-inline-view"), tr!("diff-split-view")] {
+            assert!(!tree.iter().any(|(_, node)| node.role() == Role::Button && node.label() == Some(mode)), "{mode} is hidden in the Image pane");
+        }
+        // The same comparison in the Diff pane shows them again.
+        repo.diff_ui.view = DiffPane::Diff;
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        let tree = nodes(&output);
+        for mode in [tr!("diff-hunk-view"), tr!("diff-inline-view"), tr!("diff-split-view")] {
+            assert!(tree.iter().any(|(_, node)| node.role() == Role::Button && node.label() == Some(mode)), "{mode} shows in the Diff pane");
+        }
+    }
+
+    #[test]
+    fn modes_that_need_both_versions_are_off_when_one_is_missing() {
+        let (ctx, mut app, mut repo, target, _key, _urls) = setup(ImageKind::Raster, [true, false], false);
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        let tree = nodes(&output);
+        let needs = tr!("diff-needs-both-versions");
+        for mode in [tr!("diff-swipe"), tr!("diff-onion-skin"), tr!("diff-difference")] {
+            let node = &tree.iter().find(|(_, node)| node.role() == Role::Tab && node.label() == Some(mode)).expect("mode tab").1;
+            assert!(node.is_disabled(), "{mode} is off without an after side");
+            assert_eq!(node.description(), Some(needs), "{mode} says why it is off");
+        }
+        let side = &tree.iter().find(|(_, node)| node.role() == Role::Tab && node.label() == Some(tr!("diff-side-by-side"))).expect("side tab").1;
+        assert!(!side.is_disabled(), "Side by side works with one side");
+        assert_eq!(side.toggled(), Some(egui::accesskit::Toggled::True), "the sides show while a mode needs both");
+        // The caption says which side is shown, with its size in pixels and bytes.
+        let caption = texts(&output).into_iter().find(|text| text.starts_with(tr!("diff-before"))).expect("caption");
+        assert!(caption.contains("2 × 2 px"), "{caption}");
+        // Picking a mode that needs both versions changes nothing.
+        let centre = at(&tree, Role::Tab, tr!("diff-difference"));
+        let (_, later) = render(&ctx, &app, &mut repo, &target, click(centre));
+        for job in later { job(&mut app); }
+        assert_eq!(app.settings.string("diffImageMode", "side"), "side", "a mode that needs both versions is not picked");
+    }
+
+    #[test]
+    fn the_swipe_divider_is_a_slider_the_keyboard_moves() {
+        let (ctx, mut app, mut repo, target, _key, _urls) = setup(ImageKind::Raster, [true, true], false);
+        app.settings.set("diffImageMode", "swipe");
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        let name = tr!("diff-swipe-position");
+        let divider = |output: &egui::FullOutput| {
+            nodes(output).into_iter().find(|(_, node)| node.role() == Role::Slider && node.label() == Some(name))
+                .unwrap_or_else(|| panic!("the divider is announced"))
+        };
+        let (_, slider) = divider(&output);
+        assert_eq!(slider.description(), Some(tr!("diff-swipe-how-to")), "the divider explains its keys");
+        let value = slider.numeric_value().expect("the divider has a value");
+        assert!((value - 0.5).abs() < 0.001, "the divider starts halfway: {value}");
+        // A screen reader focuses the canvas by its node; the arrows then move the divider.
+        // A frame announces the value it opened with, so the move is read from the next one.
+        let handle = divider(&output).0;
+        let focus = |node: egui::accesskit::NodeId| Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: node,
+            data: None,
+        });
+        render(&ctx, &app, &mut repo, &target, {
+            let mut events = vec![focus(handle)];
+            events.extend(press(Key::ArrowRight));
+            events
+        });
+        let (_, slider) = divider(&render(&ctx, &app, &mut repo, &target, vec![]).0);
+        let value = slider.numeric_value().expect("the divider has a value");
+        assert!((value - 0.55).abs() < 0.001, "ArrowRight moves the divider 5 %: {value}");
+        render(&ctx, &app, &mut repo, &target, {
+            let mut events = vec![focus(handle)];
+            events.extend(press(Key::ArrowLeft));
+            events
+        });
+        let (_, slider) = divider(&render(&ctx, &app, &mut repo, &target, vec![]).0);
+        let value = slider.numeric_value().expect("the divider has a value");
+        assert!((value - 0.5).abs() < 0.001, "ArrowLeft moves it back: {value}");
+    }
+
+    #[test]
+    fn the_difference_counts_the_changed_pixels_and_says_so() {
+        let (ctx, mut app, mut repo, target, key, urls) = setup(ImageKind::Raster, [true, true], false);
+        app.settings.set("diffImageMode", "difference");
+        let old = image_view::ImageSide::read(&key, "old", &urls[0]).unwrap();
+        let new = image_view::ImageSide::read(&key, "new", &urls[1]).unwrap();
+        let wanted = image_view::DifferenceKey { old: old.hash, new: new.hash, threshold: 16, max_texture_side: ctx.input(|input| input.max_texture_side) };
+        let result = image_view::compare(&old.bytes, &new.bytes, ImageKind::Raster, wanted).unwrap();
+        assert_eq!(result.changed(), 1, "one of the four pixels changed");
+        app.diffs.get_mut(&(1, key.clone())).unwrap().difference = Some((wanted, Ok(result)));
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        let (output, later) = render(&ctx, &app, &mut repo, &target, vec![]);
+        assert!(later.is_empty(), "the finished comparison is not asked for again");
+        let texts = texts(&output);
+        assert!(has(&texts, &tr!("diff-image-pixels-changed", count = 1, percent = "25.0")), "{texts:?}");
+        assert!(!has(&texts, tr!("diff-images-identical")));
+        assert!(has(&texts, tr!("diff-image-sensitivity")), "the sensitivity slider is in the toolbar: {texts:?}");
+    }
+
+    #[test]
+    fn the_difference_says_when_the_versions_are_identical() {
+        let (ctx, mut app, mut repo, target, key, urls) = setup(ImageKind::Raster, [true, true], true);
+        app.settings.set("diffImageMode", "difference");
+        let old = image_view::ImageSide::read(&key, "old", &urls[0]).unwrap();
+        let new = image_view::ImageSide::read(&key, "new", &urls[1]).unwrap();
+        let wanted = image_view::DifferenceKey { old: old.hash, new: new.hash, threshold: 16, max_texture_side: ctx.input(|input| input.max_texture_side) };
+        let result = image_view::compare(&old.bytes, &new.bytes, ImageKind::Raster, wanted).unwrap();
+        assert_eq!(result.changed(), 0);
+        app.diffs.get_mut(&(1, key.clone())).unwrap().difference = Some((wanted, Ok(result)));
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        assert!(has(&texts(&output), tr!("diff-images-identical")), "{:?}", texts(&output));
+    }
+
+    #[test]
+    fn a_pending_comparison_keeps_its_own_mask_until_the_latest_result_arrives() {
+        let (ctx, mut app, mut repo, target, key, urls) = setup(ImageKind::Raster, [true, true], false);
+        app.settings.set("diffImageMode", "difference");
+        let old = image_view::ImageSide::read(&key, "old", &urls[0]).unwrap();
+        let new = image_view::ImageSide::read(&key, "new", &urls[1]).unwrap();
+        let wanted = image_view::DifferenceKey {
+            old: old.hash, new: new.hash, threshold: 16, max_texture_side: ctx.input(|input| input.max_texture_side),
+        };
+        let previous = image_view::DifferenceKey { threshold: 255, ..wanted };
+        let stale = image_view::compare(&old.bytes, &new.bytes, ImageKind::Raster, previous).unwrap();
+        app.diffs.get_mut(&(1, key.clone())).unwrap().difference = Some((previous, Ok(stale)));
+        app.image_comparison_running = true;
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        let (output, later) = render(&ctx, &app, &mut repo, &target, vec![]);
+        assert!(later.is_empty(), "another threshold waits for the active comparison");
+        assert!(has(&texts(&output), tr!("diff-images-identical")));
+
+        let latest = image_view::compare(&old.bytes, &new.bytes, ImageKind::Raster, wanted).unwrap();
+        app.image_difference_loaded(1, key, 1, wanted, Ok(latest));
+        let mut later = Vec::new();
+        let mut output = ctx.run_ui(
+            RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 640.0))), ..Default::default() },
+            |ui| app.diff_view(ui, 1, &mut repo, &target, &mut later),
+        );
+        let uploaded_mask = output.textures_delta.set.values().flatten().any(|upload| upload.image.size() == [2, 2]);
+        output.textures_delta.clear();
+        assert!(later.is_empty());
+        assert!(has(&texts(&output), &tr!("diff-image-pixels-changed", count = 1, percent = "25.0")));
+        assert!(uploaded_mask, "the new result uploads its own mask");
+    }
+
+    #[test]
+    fn only_the_latest_difference_mask_is_kept_across_tabs() {
+        let (ctx, mut app, _repo, _target, key, urls) = setup(ImageKind::Raster, [true, true], false);
+        let old = image_view::ImageSide::read(&key, "old", &urls[0]).unwrap();
+        let new = image_view::ImageSide::read(&key, "new", &urls[1]).unwrap();
+        let wanted = image_view::DifferenceKey { old: old.hash, new: new.hash, threshold: 16, max_texture_side: ctx.input(|input| input.max_texture_side) };
+        let compare = || image_view::compare(&old.bytes, &new.bytes, ImageKind::Raster, wanted);
+        let first = (1, key.clone());
+        let second = (2, key.clone());
+        app.diffs.insert(second.clone(), DiffCache { generation: 2, ..Default::default() });
+
+        app.image_difference_loaded(1, key.clone(), 1, wanted, compare());
+        assert!(app.diffs[&first].difference.is_some());
+        app.image_difference_loaded(2, key.clone(), 1, wanted, compare());
+        assert!(app.diffs[&first].difference.is_some(), "a stale completion must not evict the current result");
+        app.image_difference_loaded(2, key, 2, wanted, compare());
+        assert!(app.diffs[&first].difference.is_none());
+        assert!(app.diffs[&second].difference.is_some());
+    }
+
+    #[test]
+    fn the_image_mode_is_a_setting_that_round_trips() {
+        let (ctx, mut app, mut repo, target, _key, _urls) = setup(ImageKind::Raster, [true, true], false);
+        app.settings.set("diffImageMode", "onion");
+        render(&ctx, &app, &mut repo, &target, vec![]);
+        let (output, _) = render(&ctx, &app, &mut repo, &target, vec![]);
+        // The onion skin shows its fade slider from the stored mode.
+        assert!(has(&texts(&output), tr!("diff-after-opacity")), "the stored mode opens the onion skin: {:?}", texts(&output));
+        // Picking Difference stores the mode for the next picture.
+        let centre = at(&nodes(&output), Role::Tab, tr!("diff-difference"));
+        let (_, later) = render(&ctx, &app, &mut repo, &target, click(centre));
+        for job in later { job(&mut app); }
+        assert_eq!(app.settings.string("diffImageMode", "side"), "difference");
+    }
 }

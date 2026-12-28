@@ -241,14 +241,34 @@ diff-fold-line =
 diff-go-to-sticky-line = Ga naar lijn { $line }
 diff-fold-all = Alles vouwen
 diff-unfold-all = Alles ontvouwen
-diff-overlay = Overlappen
 diff-side-by-side = Zij aan zij
+diff-swipe = Schuiven
+diff-onion-skin = Uienvel
+diff-difference = Verschil
+diff-image-view = Afbeelding
+diff-swipe-position = Positie van de scheidslijn
+diff-swipe-how-to = Sleep om de scheidslijn te verplaatsen, houd Shift ingedrukt en sleep om te pannen, of zet de focus erop en gebruik de pijltjestoetsen.
+diff-needs-both-versions = Vereist beide versies
 diff-fit = Pasvorm
 diff-actual-size = Werkelijke grootte
 diff-show-one-image-pixel-per-screen = Toon één beeldpixel per schermpixel
 diff-linked-zoom = Gekoppelde zoom
 diff-after-opacity = Na transparantie
 diff-drag-to-pan-both-images = Sleep om beide afbeeldingen te pannen
+diff-drag-to-pan = Sleep om te pannen
+diff-image-sensitivity = Gevoeligheid
+diff-image-sensitivity-tip = Hoeveel een pixel moet verschillen om als gewijzigd te tellen. Lager is strenger.
+diff-comparing-images = Afbeeldingen worden vergeleken…
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } pixel gewijzigd ({ $percent } %)
+       *[other] { $count } pixels gewijzigd ({ $percent } %)
+    }
+diff-images-identical = De afbeeldingen zijn identiek.
+diff-image-different-sizes = De afbeeldingen hebben verschillende afmetingen; gebieden buiten de overlapping tellen als gewijzigd.
+diff-image-compared-reduced = Vergeleken in verkleinde grootte.
+diff-could-not-compare-images = Kon deze afbeeldingen niet vergelijken: { $error }
+diff-image-too-large = { $width } × { $height } pixels zijn te groot om weer te geven
 diff-no-image = Geen afbeelding gevonden
 diff-loading-image = Afbeelding wordt geladen…
 diff-could-not-preview-this-image = Kon deze afbeelding niet voorproberen.

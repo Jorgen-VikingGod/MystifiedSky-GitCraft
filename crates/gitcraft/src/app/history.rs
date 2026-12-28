@@ -4,12 +4,12 @@
 use super::widgets::Tip;
 use super::App;
 use super::ctxmenu::Later;
-use super::icons::{self, Icon};
+use super::icons::Icon;
 use super::repo::{DiffTarget, HistoryMode, HistoryTarget, Loaded, RepoTab, Selection};
 use super::theme::{GOOD, p};
 use super::widgets::{self, MODIFIED, REMOVED, lane_color};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use gitcraft_core::files::{BlameLine, BlameRevision, FileHistoryCursor, HistoryEntry};
+use gitcraft_core::files::{BlameLine, FileHistoryCursor, HistoryEntry};
 use gitcraft_core::git::DiffSource;
 use std::collections::HashMap;
 use crate::app::theme::text;
@@ -115,38 +115,19 @@ impl App {
         let selected = target.sha.as_ref().and_then(|s| h.entries.iter().find(|e| e.commit.sha == *s));
         let current = selected.or(h.entries.first()).map(|e| (e.commit.sha.clone(), e.path.clone(), e.original_path.clone(), e.commit.parents.first().cloned()));
         let blame_file = if target.sha == target.start || target.sha.is_none() { Some(target.file.clone()) } else { selected.map(|e| e.path.clone()) };
-        let w = ui.available_width();
-        let (bar, _) = ui.allocate_exact_size(vec2(w, crate::app::theme::size::BAR), Sense::hover());
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
-        ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, c.black(0.3)));
-        icons::paint(ui, Rect::from_min_size(pos2(bar.left() + 12.0, bar.center().y - 7.0), Vec2::splat(14.0)), Icon::History, 14.0, c.link);
-        let title = ui.painter().text(pos2(bar.left() + 34.0, bar.center().y), Align2::LEFT_CENTER, tr!("repo-file-history"), super::fonts::semibold(text::BODY), c.white(1.0));
         let mut set: Option<HistoryTarget> = None;
-        let mut close = false;
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        right.spacing_mut().item_spacing.x = crate::app::theme::space::SM;
-        if widgets::icon_button(&mut right, Icon::X, 16.0, tr!("repo-close-esc")).clicked() {
-            close = true;
-        }
-        if target.mode == HistoryMode::Blame {
-            widgets::checkbox(&mut right, &mut h.ignore_revs, tr!("repo-ignore-revisions"), crate::app::theme::text::CAPTION).tip(tr!("repo-apply-gits-blame-ignore-lists-including"));
-        }
         // History / Blame switch.
         let modes = [HistoryMode::History, HistoryMode::Blame];
         let items = [(Some(Icon::History), tr!("repo-history")), (Some(Icon::ScanLine), tr!("repo-blame"))];
         let selected = modes.iter().position(|m| *m == target.mode).unwrap_or(0);
-        let seg_id = right.scope_id().with("hmode");
-        if let Some(i) = widgets::segmented(&mut right, seg_id, None, crate::app::theme::size::CONTROL_SM, &items, selected) {
-            set = Some(HistoryTarget { mode: modes[i].clone(), ..target.clone() });
-        }
-        let room = right.available_width() - (title.right() - bar.left()) - 8.0;
-        let g = widgets::fit(ui, &target.file, FontId::proportional(text::ROW), c.fg2, room.max(20.0));
-        ui.painter().galley(pos2(title.right() + 8.0, bar.center().y - g.size().y / 2.0), g, c.fg2);
-        if !ui.ctx().egui_wants_keyboard_input() && !super::dialog_open(ui.ctx()) && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            close = true;
-        }
+        let close = widgets::pane_header(ui, ui.scope_id().with("history_header"), widgets::PaneHeader::new(widgets::HeaderTitle::Text(tr!("repo-file-history"))).mark(widgets::HeaderMark::Icon(Icon::History, c.link)).detail(&target.file).close(Icon::X, tr!("repo-close-esc")).escape(widgets::EscapeClose::UNLESS_IDLE), |right| {
+            if target.mode == HistoryMode::Blame {
+                widgets::checkbox(right, &mut h.ignore_revs, tr!("repo-ignore-revisions"), crate::app::theme::text::CAPTION).tip(tr!("repo-apply-gits-blame-ignore-lists-including"));
+            }
+            if let Some(i) = widgets::segmented(right, right.scope_id().with("hmode"), None, crate::app::theme::size::CONTROL_SM, &items, selected) {
+                set = Some(HistoryTarget { mode: modes[i].clone(), ..target.clone() });
+            }
+        });
         // List and detail.
         let body = ui.available_rect_before_wrap();
         let list = Rect::from_min_size(body.min, vec2(250.0, body.height()));
@@ -286,15 +267,8 @@ impl App {
                             dui.label(egui::RichText::new(e).size(text::BODY).color(REMOVED));
                         }
                         Some(Loaded::Ready(lines)) => {
-                            match blame_view(&mut dui, lines, &mut h.hover, self.settings.flag("wordWrap", false), later) {
-                                Some(BlameAction::Origin(sha)) => on_graph = Some(sha),
-                                Some(BlameAction::Previous(revision)) => {
-                                    set = Some(HistoryTarget {
-                                        file: revision.path, mode: HistoryMode::Blame,
-                                        start: Some(revision.sha.clone()), sha: Some(revision.sha),
-                                    });
-                                }
-                                None => {}
+                            if let Some(BlameAction::Origin(sha)) = blame_view(&mut dui, lines, &mut h.hover, self.settings.flag("wordWrap", false), tab, later) {
+                                on_graph = Some(sha);
                             }
                         }
                     }
@@ -387,11 +361,10 @@ struct BlameMeta {
 
 enum BlameAction {
     Origin(String),
-    Previous(BlameRevision),
 }
 
 /// Blame: each run of lines from one commit has a coloured bar with its author, age and sha.
-fn blame_view(ui: &mut Ui, lines: &[BlameLine], hover: &mut Option<String>, wrap: bool, later: &mut Vec<Later>) -> Option<BlameAction> {
+fn blame_view(ui: &mut Ui, lines: &[BlameLine], hover: &mut Option<String>, wrap: bool, tab: u64, later: &mut Vec<Later>) -> Option<BlameAction> {
     let c = p();
     let font = FontId::monospace(text::CODE);
     // What is worked out once for a blame result (found again by where its lines are) rather than every frame.
@@ -498,25 +471,31 @@ fn blame_view(ui: &mut Ui, lines: &[BlameLine], hover: &mut Option<String>, wrap
                     let mut actions = ui.new_child(egui::UiBuilder::new().id_salt(("blame_actions", i)).max_rect(bounds));
                     let response = widgets::icon_button(&mut actions, Icon::EllipsisVertical, 12.0, tr!("repo-blame-revision-actions"));
                     egui::Popup::menu(&response).show(|ui| {
+                        let mut entries = Vec::new();
                         if let Some(revision) = &l.previous {
-                            if ui.button(tr!("repo-view-previous-revision")).tip(format!("{} · {}", &revision.sha[..7], revision.path)).clicked() {
-                                pick = Some(BlameAction::Previous(revision.clone()));
-                                ui.close();
-                            }
+                            let (path, psha) = (revision.path.clone(), revision.sha.clone());
+                            entries.push(super::ctxmenu::item(tr!("repo-view-previous-revision"), move |app| {
+                                if let Some(r) = app.repo_mut(tab) {
+                                    r.ui.history = Some(HistoryTarget { file: path, mode: HistoryMode::Blame, start: Some(psha.clone()), sha: Some(psha) });
+                                }
+                            }));
                         } else {
-                            ui.add_enabled(false, egui::Button::new(tr!("repo-no-previous-revision")));
+                            entries.push(super::ctxmenu::off(super::ctxmenu::item(tr!("repo-no-previous-revision"), |_| {}), false));
                         }
                         if !uncommitted(l) {
-                            if ui.button(tr!("repo-view-originating-commit")).clicked() {
-                                pick = Some(BlameAction::Origin(l.sha.clone()));
-                                ui.close();
-                            }
-                            if ui.button(tr!("repo-copy-commit-sha")).clicked() {
-                                let sha = l.sha.clone();
-                                later.push(Box::new(move |app| app.copy(&sha)));
-                                ui.close();
-                            }
+                            let sha = l.sha.clone();
+                            entries.push(super::ctxmenu::item(tr!("repo-view-originating-commit"), move |app| {
+                                let known = app.repo_mut(tab).is_some_and(|r| r.commit(&sha).is_some());
+                                if let Some(r) = app.repo_mut(tab).filter(|_| known) {
+                                    r.ui.select(Selection::Commit(sha));
+                                } else if !known {
+                                    app.toast(false, tr!("repo-this-commit-is-outside-the-loaded"));
+                                }
+                            }));
+                            let sha = l.sha.clone();
+                            entries.push(super::ctxmenu::item(tr!("repo-copy-commit-sha"), move |app| app.copy(&sha)));
                         }
+                        super::ctxmenu::show(ui, entries, later);
                     });
                 }
             }

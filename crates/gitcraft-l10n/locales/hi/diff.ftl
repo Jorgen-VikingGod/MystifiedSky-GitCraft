@@ -241,14 +241,36 @@ diff-fold-line =
 diff-go-to-sticky-line = पंक्ति { $line } पर जाएँ
 diff-fold-all = सभी को मोड़ें
 diff-unfold-all = सभी को खोलें
-diff-overlay = ओवरले
 diff-side-by-side = अगल-बगल
+diff-swipe = स्वाइप
+diff-onion-skin = ऑनियन स्किन
+diff-difference = अंतर
+diff-image-view = छवि
+diff-swipe-position = स्वाइप की स्थिति
+diff-swipe-how-to = विभाजक को खिसकाने के लिए खींचें, पैन करने के लिए Shift दबाए रखें और खींचें, या इस पर फ़ोकस करें और तीर कुंजियों का उपयोग करें।
+diff-needs-both-versions = दोनों संस्करणों की आवश्यकता है
 diff-fit = फिट
 diff-actual-size = वास्तविक आकार
 diff-show-one-image-pixel-per-screen = प्रति स्क्रीन पिक्सेल एक छवि पिक्सेल दिखाएँ
 diff-linked-zoom = लिंक्ड ज़ूम
 diff-after-opacity = अपारदर्शिता के बाद
 diff-drag-to-pan-both-images = दोनों छवियों को पैन करने के लिए खींचें
+diff-drag-to-pan = पैन करने के लिए खींचें
+diff-image-sensitivity = संवेदनशीलता
+diff-image-sensitivity-tip = एक पिक्सेल को कितना अलग होना चाहिए ताकि वह बदला हुआ गिना जाए। कम मान अधिक सख़्त है।
+diff-comparing-images = छवियों की तुलना हो रही है…
+
+diff-image-pixels-changed =
+    { $count ->
+        [one] { $count } पिक्सेल बदला ({ $percent } %)
+       *[other] { $count } पिक्सेल बदले ({ $percent } %)
+    }
+
+diff-images-identical = छवियाँ एक जैसी हैं।
+diff-image-different-sizes = छवियों के आकार अलग-अलग हैं; ओवरलैप से बाहर के क्षेत्र बदले हुए गिने जाते हैं।
+diff-image-compared-reduced = आकार घटाकर तुलना की गई।
+diff-could-not-compare-images = इन छवियों की तुलना नहीं हो सकी: { $error }
+diff-image-too-large = { $width } × { $height } पिक्सेल रेंडर करने के लिए बहुत बड़े हैं
 diff-no-image = कोई छवि नहीं
 diff-loading-image = छवि लोड कर रहा है…
 diff-could-not-preview-this-image = इस छवि का पूर्वावलोकन नहीं कर सका

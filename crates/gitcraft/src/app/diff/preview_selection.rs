@@ -242,33 +242,28 @@ impl<'a> PreviewSelection<'a> {
             clipboard::copy(ui, source, std::slice::from_ref(&copied), &[], ink);
         }
         self.response.context_menu(|ui| {
-            if ui
-                .add_enabled(!range.is_empty(), egui::Button::new(tr!("diff-copy")))
-                .clicked()
-            {
-                clipboard::copy(ui, source, std::slice::from_ref(&range), &[], ink);
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    !range.is_empty() && !syntax.is_empty(),
-                    egui::Button::new(tr!("diff-copy-with-syntax-highlighting")),
-                )
-                .clicked()
-            {
-                clipboard::copy(ui, source, std::slice::from_ref(&range), syntax, ink);
-                ui.close();
-            }
-            if ui
-                .add_enabled(!source.is_empty(), egui::Button::new(tr!("diff-select-all")))
-                .clicked()
-            {
-                self.state.history.clear();
-                self.state.start = 0;
-                self.state.end = source.len();
-                self.response.request_focus();
-                ui.close();
-            }
+            let row = |ui: &mut Ui, label: &str| crate::app::widgets::menu_row(ui, crate::app::widgets::MenuLead::None, label, None, false);
+            ui.add_enabled_ui(!range.is_empty(), |ui| {
+                if row(ui, tr!("diff-copy")).clicked() {
+                    clipboard::copy(ui, source, std::slice::from_ref(&range), &[], ink);
+                    ui.close();
+                }
+            });
+            ui.add_enabled_ui(!range.is_empty() && !syntax.is_empty(), |ui| {
+                if row(ui, tr!("diff-copy-with-syntax-highlighting")).clicked() {
+                    clipboard::copy(ui, source, std::slice::from_ref(&range), syntax, ink);
+                    ui.close();
+                }
+            });
+            ui.add_enabled_ui(!source.is_empty(), |ui| {
+                if row(ui, tr!("diff-select-all")).clicked() {
+                    self.state.history.clear();
+                    self.state.start = 0;
+                    self.state.end = source.len();
+                    self.response.request_focus();
+                    ui.close();
+                }
+            });
             context(ui);
         });
         if self.state.range() != before {

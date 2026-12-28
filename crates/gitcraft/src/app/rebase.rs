@@ -1,7 +1,6 @@
 //! Planning history edits: interactive rebase and cherry pick, and the one-click versions the
 //! right-click menus offer (reword, drop, squash, move).
 
-use super::widgets::Tip;
 use super::App;
 use super::dialogs::{Body, Dialog, Field, FieldKind};
 use super::widgets::Kind;
@@ -404,7 +403,7 @@ impl App {
         use super::icons::{self, Icon};
         use super::theme::p;
         use super::widgets;
-        use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+        use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
         let c = p();
         let avatar_source = r.view.as_ref().and_then(|v| v.data.avatar_source.as_ref());
         let Some(plan) = r.ui.rebase.as_mut() else { return };
@@ -439,10 +438,7 @@ impl App {
             });
         }
         let w = ui.available_width();
-        let (bar, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, c.toolbar.gamma_multiply(0.6));
-        ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, c.black(0.3)));
-        let title = ui.painter().text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, if cherry { tr!("repo-interactive-cherry-pick") } else { tr!("repo-interactive-rebase") }, super::fonts::semibold(text::BODY), c.white(1.0));
+        let title = if cherry { tr!("repo-interactive-cherry-pick") } else { tr!("repo-interactive-rebase") };
         let detail = if cherry {
             tr!("repo-cherry-picking-commits-onto", count = n, onto = plan.onto)
         } else if plan.onto == "--root" {
@@ -450,11 +446,7 @@ impl App {
         } else {
             tr!("repo-rebasing-commits-onto", count = n, onto = plan.onto)
         };
-        let g = widgets::fit(ui, &detail, FontId::proportional(text::ROW), c.fg2, bar.right() - title.right() - 50.0);
-        ui.painter().galley(pos2(title.right() + 8.0, bar.center().y - g.size().y / 2.0), g, c.fg2);
-        let xr = Rect::from_min_size(pos2(bar.right() - 32.0, bar.center().y - 12.0), Vec2::splat(24.0));
-        let xresp = widgets::icon_button_at(ui, xr, ui.scope_id().with("rebase_close"), Icon::X, tr!("repo-cancel-esc"), true);
-        if xresp.clicked() {
+        if widgets::pane_header(ui, ui.scope_id().with("rebase_header"), widgets::PaneHeader::new(widgets::HeaderTitle::Text(title)).detail(&detail).close(Icon::X, tr!("repo-cancel-esc")), |_| {}) {
             close = true;
         }
         egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
@@ -505,30 +497,16 @@ impl App {
                 let mut x = top.left() + 6.0;
                 icons::paint(ui, Rect::from_min_size(pos2(x, top.center().y - 7.0), Vec2::splat(14.0)), Icon::GripVertical, 14.0, c.fg3);
                 x += 20.0;
-                let seg = Rect::from_min_size(pos2(x, top.center().y - 10.0), vec2(22.0 * steps.len() as f32, 20.0));
-                ui.painter().rect_stroke(seg, CornerRadius::same(crate::app::theme::radius::SM), Stroke::new(1.0, c.white(0.1)), StrokeKind::Inside);
-                for (k, (step, label, key, color)) in steps.iter().enumerate() {
-                    let br = Rect::from_min_size(pos2(seg.left() + k as f32 * 22.0, seg.top()), vec2(22.0, 20.0));
-                    let on = it.action == *step;
-                    let step_label = format!("{} ({key})", gitcraft_l10n::text(label));
-                    let b = ui.interact(br, ui.scope_id().with(("step", i, k)), Sense::click());
-                    b.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &step_label));
-                    let corner = CornerRadius::same(crate::app::theme::radius::SM);
-                    widgets::focus_ring(ui, &b, br, corner);
-                    let b = b.tip(step_label);
-                    // A status tint with the letter in the full colour, as the guide asks of status colours.
-                    if on {
-                        ui.painter().rect(br.shrink(1.0), corner, color.gamma_multiply(0.22), Stroke::new(1.0, color.gamma_multiply(0.7)), StrokeKind::Inside);
-                    } else if b.hovered() {
-                        ui.painter().rect_filled(br.shrink(1.0), corner, c.white(0.05));
-                    }
-                    ui.painter().text(br.center(), Align2::CENTER_CENTER, *key, super::fonts::bold(text::CAPTION), if on { *color } else if b.hovered() { c.fg } else { c.fg3 });
-                    if b.clicked() {
-                        plan.focus = i;
-                        set_action = Some((i, step.clone()));
-                    }
+                // The action keys as one compact segmented control: each step a radio choice tinted
+                // with its status colour, named and tipped as "Pick (P)".
+                let track = Rect::from_min_size(pos2(x, top.center().y - 10.0), vec2(22.0 * steps.len() as f32, 20.0));
+                let keys: Vec<(&str, egui::Color32, String)> = steps.iter().map(|(_, label, key, color)| (*key, *color, format!("{} ({key})", gitcraft_l10n::text(label)))).collect();
+                let chosen = steps.iter().position(|(step, ..)| it.action == *step).unwrap_or(0);
+                if let Some(k) = widgets::segmented_compact(ui, track, ui.scope_id().with(("step", i)), &keys, chosen) {
+                    plan.focus = i;
+                    set_action = Some((i, steps[k].0.clone()));
                 }
-                x = seg.right() + crate::app::theme::space::SM;
+                x = track.right() + crate::app::theme::space::SM;
                 let (_, slabel, _, scolor) = STEPS.iter().find(|s| s.0 == it.action).cloned().unwrap_or(STEPS[0].clone());
                 ui.painter().text(pos2(x, top.center().y), Align2::LEFT_CENTER, gitcraft_l10n::text(slabel), super::fonts::semibold(text::CAPTION), scolor);
                 // The step names share a column as wide as the longest translated name.
