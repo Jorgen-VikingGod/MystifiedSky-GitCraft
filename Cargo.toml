@@ -1,6 +1,7 @@
 [workspace]
 members = ["crates/gitcraft", "crates/gitcraft-core", "crates/gitcraft-l10n"]
 default-members = ["crates/gitcraft", "crates/gitcraft-core", "crates/gitcraft-l10n"]
+exclude = ["third_party/zbus-5.19.0"]
 resolver = "2"
 
 # The base version of every GitCraft build and the minimum for the next published release.
@@ -35,3 +36,5 @@ egui_glow = { git = "https://github.com/storytold/egui.git", rev = "6d518fc79968
 egui_extras = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+# Temporary RUSTSEC-2026-0724 backport. See third_party/zbus-5.19.0/GITCRAFT.md.
+zbus = { path = "third_party/zbus-5.19.0" }

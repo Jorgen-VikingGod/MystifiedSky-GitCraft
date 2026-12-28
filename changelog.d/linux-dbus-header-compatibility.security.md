@@ -1,0 +1,1 @@
+- Backport the D-Bus update that keeps Linux accessibility and desktop settings connected when the bus sends a newer header.

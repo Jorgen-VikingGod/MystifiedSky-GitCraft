@@ -30,6 +30,8 @@ jobs:
     needs: version
     if: inputs.channel != 'macos-dry-run' && needs.version.outputs.tested != 'true'
     uses: ./.github/workflows/test.yml
+    with:
+      macos-intel: true
 
   version:
     if: github.ref == 'refs/heads/main' || inputs.channel == 'macos-dry-run'
@@ -134,12 +136,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-15
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    # Xcode can link both slices on Intel. The Apple silicon hosted pool can
+    # cancel a release job before it starts when it runs out of capacity.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +161,8 @@ jobs:
           VERSION: ${{ needs.version.outputs.number }}
         run: |
           node scripts/set-version.mjs "$VERSION"
+          SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+          export SDKROOT
           cargo build --release --locked -p gitcraft --target "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -176,7 +178,7 @@ jobs:
     if: ${{ !cancelled() && needs.macos-binaries.result == 'success' }}
     uses: ./.github/workflows/package-release.yml
     with:
-      runner: macos-latest
+      runner: macos-15-intel
       platform: macos
       target: universal-apple-darwin
       formats: app,dmg

@@ -2,6 +2,11 @@ name: Tests
 
 on:
   workflow_call:
+    inputs:
+      macos-intel:
+        description: Run the macOS test job on the Intel hosted pool
+        type: boolean
+        default: false
   pull_request:
   push:
     branches: [main]
@@ -26,7 +31,7 @@ jobs:
             platform: Windows
           - runner: ubuntu-22.04
             platform: Linux
-          - runner: macos-latest
+          - runner: ${{ inputs.macos-intel && 'macos-15-intel' || 'macos-latest' }}
             platform: macOS
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -60,9 +65,19 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Audit Cargo dependencies
         if: runner.os == 'Linux'
+        shell: bash
         run: |
           cargo install cargo-audit --version 0.22.2 --locked
-          cargo audit
+          # Check that every enabled target uses the backport before ignoring
+          # the advisory on it and the inactive 4.x entry in Cargo.lock.
+          zbus=$(cargo tree --color never --locked --workspace --target all --all-features --prefix none --format '{p}' \
+            | awk '/^zbus v/ { sub(/ \(\*\)$/, ""); print }' | sort -u)
+          if [[ "$zbus" != "zbus v5.19.0 ($PWD/third_party/zbus-5.19.0)" ]]; then
+            echo "::error::Unexpected zbus dependency graph. Recheck RUSTSEC-2026-0724."
+            printf '%s\n' "$zbus"
+            exit 1
+          fi
+          cargo audit --ignore RUSTSEC-2026-0724
       - name: Report the Git version
         run: git --version
       - name: Test Git operations and the interface on Linux
