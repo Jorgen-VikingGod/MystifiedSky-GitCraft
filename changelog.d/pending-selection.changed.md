@@ -1,0 +1,1 @@
+The Stage and Unstage buttons in Pending Changes now show how many files are selected and act on those files. Ctrl-click (Command-click on macOS) a folder to select its matching files. With nothing selected, the buttons still act on all changes.

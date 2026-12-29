@@ -13,6 +13,7 @@ use crate::app::theme::text;
 use crate::app::widgets::Tip as _;
 
 const DETAILS_MIN_WIDTH: f32 = 300.0;
+const PREFERRED_CENTRE_WIDTH: f32 = 440.0;
 
 impl App {
     pub(super) fn repo_screen(&mut self, ui: &mut Ui, tab: u64, path: &str) {
@@ -42,9 +43,9 @@ impl App {
         let mut show_right = self.settings.flag("showRight", true) && r.view.is_some();
         let bottom = self.settings.flag("rightPanelBottom", false) && show_right;
         let mut left_w = if show_left { self.settings.num("leftWidth", 381.0) as f32 } else { 28.0 };
-        let mut right_w = if show_right && !bottom { self.settings.num("rightWidth", 342.0) as f32 } else { 0.0 };
-        let fit_right;
-        (left_w, right_w, show_left, fit_right) = fit_panels(body.width(), left_w, right_w, show_left, show_right && !bottom, bottom);
+        let saved_right = if show_right && !bottom { self.settings.num("rightWidth", 342.0) as f32 } else { 0.0 };
+        let (right_w, fit_right);
+        (left_w, right_w, show_left, fit_right) = fit_panels(body.width(), left_w, saved_right, show_left, show_right && !bottom, bottom);
         show_right = if bottom { show_right } else { fit_right };
         let left = Rect::from_min_size(body.min, vec2(left_w, body.height()));
         {
@@ -122,8 +123,8 @@ impl App {
             } else {
                 let split = Rect::from_min_size(pos2(right.left() - 2.0, body.top()), vec2(2.0, body.height()));
                 let response = widgets::splitter(ui, split, ui.scope_id().with("right_split"), true);
-                if let Some(width) = dragged_details_size(&response, right_w, true) {
-                    let w = width.clamp(DETAILS_MIN_WIDTH, 640.0);
+                if let Some(width) = dragged_details_size(&response, saved_right, true) {
+                    let w = details_width(body.width(), saved_right, width);
                     later.push(Box::new(move |app| app.settings.set("rightWidth", w.round())));
                 }
             }
@@ -242,6 +243,17 @@ pub(super) fn dragged_details_size(response: &egui::Response, size: f32, vertica
     Some(start - if vertical { delta.x } else { delta.y })
 }
 
+fn preferred_centre_width(body: f32, minimum: f32) -> f32 {
+    PREFERRED_CENTRE_WIDTH.min(body - 504.0).max(minimum)
+}
+
+// Drag from the saved preference, not the already squeezed display width.
+// After a window resize, an outward drag must never reduce that preference.
+fn details_width(body: f32, saved: f32, requested: f32) -> f32 {
+    let limit = body - preferred_centre_width(body, 160.0);
+    requested.clamp(DETAILS_MIN_WIDTH, limit.max(saved).max(DETAILS_MIN_WIDTH))
+}
+
 fn bottom_panel_height(height: f32, preferred: f32, panel_min: f32) -> f32 {
     let available = (height - 2.0).max(0.0);
     let centre_min = 100.0_f32.min(available / 2.0);
@@ -262,7 +274,7 @@ fn fit_panels(body: f32, mut left_w: f32, mut right_w: f32, mut show_left: bool,
     let min_r = if show_right { DETAILS_MIN_WIDTH.min(right_w) } else { 0.0 };
     // A splitter is drawn beside each panel that is shown (a hidden left panel is only a strip, with none).
     let splitters = |left: bool, right: bool| 4.0 * f32::from(u8::from(left) + u8::from(right));
-    let preferred_centre = 440.0_f32.min(body - 504.0).max(centre_min);
+    let preferred_centre = preferred_centre_width(body, centre_min);
     let most = body - centre_min - splitters(show_left, show_right);
     let room = (body - preferred_centre - splitters(show_left, show_right)).max(most.min(min_l + min_r));
     if left_w + right_w > room {
@@ -332,6 +344,30 @@ mod tests {
         assert_eq!(bottom_panel_height(800.0, 0.0, 428.0), 428.0);
         assert_eq!(bottom_panel_height(800.0, 0.0, 538.0), 538.0);
         assert_eq!(bottom_panel_height(500.0, 0.0, 538.0), 398.0);
+    }
+
+    #[test]
+    fn a_wide_details_panel_fits_long_paths_and_shrinks_with_the_window() {
+        let width = super::details_width(1920.0, 342.0, 1000.0);
+        assert_eq!(width, 1000.0);
+        assert_eq!(fit_panels(1920.0, 381.0, width, true, true, false).1, width);
+        let (left, right, _, _) = fit_panels(1060.0, 381.0, width, true, true, false);
+        assert!(right >= DETAILS_MIN_WIDTH && left + right <= 620.0);
+        assert_eq!(super::details_width(320.0, 300.0, 1000.0), DETAILS_MIN_WIDTH);
+    }
+
+    #[test]
+    fn outward_drags_never_shrink_squeezed_or_narrow_panels() {
+        for (body, left, saved, delta, expected) in [
+            (1920.0, 381.0, 1480.0, 100.0, 1480.0),
+            (800.0, 28.0, 400.0, 1.0, 401.0),
+            (1060.0, 381.0, 1000.0, 20.0, 1000.0),
+        ] {
+            let display = |width| fit_panels(body, left, width, left > 28.0, true, false).1;
+            let next = super::details_width(body, saved, saved + delta);
+            assert_eq!(next, expected);
+            assert!(display(next) >= display(saved));
+        }
     }
 
     #[test]

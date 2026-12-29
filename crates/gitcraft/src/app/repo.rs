@@ -583,6 +583,12 @@ pub struct RepoTab {
 }
 
 impl RepoTab {
+    #[cfg(test)]
+    pub(super) fn only_queued_action(mut self) -> Action {
+        assert_eq!(self.queue.len(), 1);
+        self.queue.pop_front().unwrap().0
+    }
+
     pub fn new(path: &str) -> RepoTab {
         RepoTab {
             path: path.to_owned(),

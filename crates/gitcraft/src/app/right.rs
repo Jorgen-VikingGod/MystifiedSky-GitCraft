@@ -593,7 +593,24 @@ impl App {
                 if is_closed {
                     widgets::counts(ui, ui.painter(), x + 37.0 + gw + 6.0, rect.center().y, d.counts, crate::app::theme::text::CAPTION);
                 }
-                if resp.clicked() {
+                if resp.clicked_by(egui::PointerButton::Primary) && rows.picked.is_some()
+                    && super::graph::click_modifiers(ui, &resp).command
+                {
+                    // Use this filtered list, including collapsed descendants. Never pass a
+                    // directory pathspec to Git: it could also stage hidden changes.
+                    let prefix = format!("{}/", d.path);
+                    let mut next = chosen.cloned().unwrap_or_default();
+                    if next.is_empty() && let Some(active) = rows.active.filter(|p| !p.starts_with(&prefix) && sorted.iter().any(|f| f.path == *p)) {
+                        next.insert(active.to_owned());
+                    }
+                    let files = sorted.iter().filter(|f| f.path.starts_with(&prefix));
+                    if files.clone().all(|f| next.contains(&f.path)) {
+                        next.retain(|path| !path.starts_with(&prefix));
+                    } else {
+                        next.extend(files.map(|f| f.path.clone()));
+                    }
+                    event = Some(FileEvent::Pick(next));
+                } else if resp.clicked() {
                     toggle = Some(d.path.clone());
                 }
                 if let Some(folder_menu) = folder_menu {
@@ -949,21 +966,47 @@ impl App {
                 wu.picked.paths.retain(|path| listed.contains(path.as_str()));
             }
             let nothing = BTreeSet::new();
-            let unstaged_picked = if wu.picked.staged { nothing.clone() } else { wu.picked.paths.clone() };
-            let staged_picked = if wu.picked.staged { wu.picked.paths.clone() } else { nothing };
+            let (unstaged_picked, staged_picked) = if wu.picked.staged {
+                (&nothing, &wu.picked.paths)
+            } else {
+                (&wu.picked.paths, &nothing)
+            };
             let title = |label: &str, shown: usize, count: usize| if filtered { tr!("panels-files-shown-of-total", label = label, shown = shown, total = count) } else { format!("{label} ({count})") };
-            // The full label when it fits beside the heading, in any language; otherwise the short one.
-            let unstaged_title = title(tr!("panels-unstaged-files"), unstaged.len(), unstaged_count);
-            let stage_label = if widgets::section_head_fits(ui, &unstaged_title, tr!("panels-stage-all-changes")) { tr!("panels-stage-all-changes") } else { tr!("panels-stage-all") };
-            let resp = widgets::section_head(ui, !wu.unstaged_closed, FILE_SECTION_HEIGHT, &unstaged_title, |ui| {
-                let tip = if filtered { tr!("panels-stage-all-including-hidden").into() } else { format!("{}+Shift+S", super::menu::MOD) };
-                if unstaged_count > 0 && widgets::small(ui, Kind::Success, stage_label).tip(tip).clicked() {
-                    later.push(Box::new(move |app| app.act_quiet(tab, Action::StageAll, true)));
-                }
-            });
-            if resp.clicked() {
-                wu.unstaged_closed = !wu.unstaged_closed;
-            }
+            let header = |ui: &mut Ui, later: &mut Vec<Later>, staged: bool, closed: &mut bool, files: &[FileChange], count: usize, picked: &BTreeSet<String>, active: Option<&str>| {
+                let heading = title(if staged { tr!("panels-staged-files") } else { tr!("panels-unstaged-files") }, files.len(), count);
+                // Match the row highlights. An open diff counts only when its file is
+                // still in this list and there is no explicit selection here.
+                let single = active.filter(|path| picked.is_empty() && files.iter().any(|f| f.path == *path));
+                let n = picked.len() + usize::from(single.is_some());
+                let label = if n > 0 {
+                    if staged { tr!("commands-unstage-files", count = n) } else { tr!("commands-stage-files", count = n) }
+                } else {
+                    let full = if staged { tr!("panels-unstage-all-changes") } else { tr!("panels-stage-all-changes") };
+                    if widgets::section_head_fits(ui, &heading, full) { full }
+                    else if staged { tr!("panels-unstage-all") } else { tr!("panels-stage-all") }.to_owned()
+                };
+                let resp = widgets::section_head(ui, !*closed, FILE_SECTION_HEIGHT, &heading, |ui| {
+                    if count == 0 { return; }
+                    let tip = if n > 0 { label.clone() }
+                        else if filtered {
+                            if staged { tr!("panels-unstage-all-including-hidden") } else { tr!("panels-stage-all-including-hidden") }.to_owned()
+                        } else { format!("{}+Shift+{}", super::menu::MOD, if staged { "U" } else { "S" }) };
+                    let kind = if staged { Kind::Danger } else { Kind::Success };
+                    // Reserve room for the disclosure arrow even with long translations.
+                    let height = crate::app::theme::size::CONTROL_SM;
+                    let width = widgets::button_width(ui, None, &label, height)
+                        .min(ui.available_width() - crate::app::theme::size::BAR);
+                    if widgets::button_wide(ui, kind, None, &label, height, width, true).tip(tip).clicked() {
+                        let action = if n > 0 {
+                            let paths = single.map_or_else(|| picked.iter().cloned().collect(), |path| vec![path.to_owned()]);
+                            if staged { Action::Unstage { paths } } else { Action::Stage { paths } }
+                        } else if staged { Action::UnstageAll } else { Action::StageAll };
+                        later.push(Box::new(move |app| app.act_quiet(tab, action, true)));
+                    }
+                });
+                if resp.clicked() { *closed = !*closed; }
+            };
+            header(ui, later, false, &mut wu.unstaged_closed, &unstaged, unstaged_count, unstaged_picked, active_unstaged.as_deref());
             if !wu.unstaged_closed {
                 if unstaged.is_empty() {
                     ui.horizontal(|ui| {
@@ -973,34 +1016,24 @@ impl App {
                     ui.add_space(crate::app::theme::space::SM);
                 }
                 let menu = |f: &FileChange| if unstaged_picked.len() > 1 && unstaged_picked.contains(&f.path) {
-                    self.files_menu(tab, v, &unstaged_picked, false)
+                    self.files_menu(tab, v, unstaged_picked, false)
                 } else {
                     self.file_menu(tab, v, &f.path, false, false, None, None)
                 };
                 let folder_menu = |dir: &str, key: egui::Id| self.folder_menu(tab, v, dir, key);
-                if let Some(e) = self.file_list(ui, ui.scope_id().with("unstaged"), FileRows { files: &unstaged, active: active_unstaged.as_deref(), button: Some((tr!("panels-stage-file"), Kind::Success)), partially_staged: Some(&partially_staged), picked: Some(&unstaged_picked) }, &mut wu.closed, &menu, Some(&folder_menu), later) {
+                if let Some(e) = self.file_list(ui, ui.scope_id().with("unstaged"), FileRows { files: &unstaged, active: active_unstaged.as_deref(), button: Some((tr!("panels-stage-file"), Kind::Success)), partially_staged: Some(&partially_staged), picked: Some(unstaged_picked) }, &mut wu.closed, &menu, Some(&folder_menu), later) {
                     events.push((false, e));
                 }
             }
-            let staged_title = title(tr!("panels-staged-files"), staged.len(), staged_count);
-            let unstage_label = if widgets::section_head_fits(ui, &staged_title, tr!("panels-unstage-all-changes")) { tr!("panels-unstage-all-changes") } else { tr!("panels-unstage-all") };
-            let resp = widgets::section_head(ui, !wu.staged_closed, FILE_SECTION_HEIGHT, &staged_title, |ui| {
-                let tip = if filtered { tr!("panels-unstage-all-including-hidden").into() } else { format!("{}+Shift+U", super::menu::MOD) };
-                if staged_count > 0 && widgets::small(ui, Kind::Danger, unstage_label).tip(tip).clicked() {
-                    later.push(Box::new(move |app| app.act_quiet(tab, Action::UnstageAll, true)));
-                }
-            });
-            if resp.clicked() {
-                wu.staged_closed = !wu.staged_closed;
-            }
+            header(ui, later, true, &mut wu.staged_closed, &staged, staged_count, staged_picked, active_staged.as_deref());
             if !wu.staged_closed && !staged.is_empty() {
                 let menu = |f: &FileChange| if staged_picked.len() > 1 && staged_picked.contains(&f.path) {
-                    self.files_menu(tab, v, &staged_picked, true)
+                    self.files_menu(tab, v, staged_picked, true)
                 } else {
                     self.file_menu(tab, v, &f.path, true, false, None, None)
                 };
                 let folder_menu = |dir: &str, key: egui::Id| self.folder_menu(tab, v, dir, key);
-                if let Some(e) = self.file_list(ui, ui.scope_id().with("staged"), FileRows { files: &staged, active: active_staged.as_deref(), button: Some((tr!("panels-unstage-file"), Kind::Danger)), partially_staged: Some(&partially_staged), picked: Some(&staged_picked) }, &mut wu.closed, &menu, Some(&folder_menu), later) {
+                if let Some(e) = self.file_list(ui, ui.scope_id().with("staged"), FileRows { files: &staged, active: active_staged.as_deref(), button: Some((tr!("panels-unstage-file"), Kind::Danger)), partially_staged: Some(&partially_staged), picked: Some(staged_picked) }, &mut wu.closed, &menu, Some(&folder_menu), later) {
                     events.push((true, e));
                 }
             } else if !wu.staged_closed && filtered && staged_count > 0 {
@@ -2286,6 +2319,16 @@ mod tests {
             tree.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect()
         }
 
+        fn header_action(&mut self, label: &str) -> super::Action {
+            self.click(label);
+            assert_eq!(self.later.len(), 1);
+            let mut paused = super::super::repo::RepoTab::new("example");
+            paused.running = Some("test".into());
+            self.app.repos.insert(1, paused);
+            self.later.pop().unwrap()(&mut self.app);
+            self.app.repos.remove(&1).unwrap().only_queued_action()
+        }
+
         fn picked(&self) -> Vec<&str> {
             self.repo.work.picked.paths.iter().map(String::as_str).collect()
         }
@@ -2343,6 +2386,53 @@ mod tests {
         assert_eq!(lists.open(), Some(("b", false)));
         let focused = lists.row("b").0;
         assert_eq!(lists.ctx.memory(|memory| memory.focused()).map(|id| id.accesskit_id()), Some(focused), "the keyboard moves on too");
+    }
+
+    #[test]
+    fn list_buttons_follow_highlighted_files_and_filter_changes() {
+        use egui::{Modifiers, PointerButton::Primary};
+        let mut lists = Lists::new();
+        use super::Action;
+        assert!(matches!(lists.header_action("Stage All Changes"), Action::StageAll));
+        assert!(matches!(lists.header_action("Unstage All Changes"), Action::UnstageAll));
+        lists.click("a");
+        assert!(matches!(lists.header_action("Stage 1 file"), Action::Stage { paths } if paths == ["a"]));
+        lists.click_with("c", Primary, Modifiers::COMMAND);
+        assert!(lists.labels().contains(&"Stage 2 files".into()));
+        assert!(lists.labels().contains(&"Unstage All Changes".into()));
+        assert!(matches!(lists.header_action("Stage 2 files"), Action::Stage { paths } if paths == ["a", "c"]));
+        lists.repo.work.file_filter = "c".into();
+        assert!(matches!(lists.header_action("Stage 1 file"), Action::Stage { paths } if paths == ["c"]));
+        lists.repo.work.file_filter.clear();
+        lists.click_with("y", Primary, Modifiers::COMMAND);
+        assert!(matches!(lists.header_action("Unstage 1 file"), Action::Unstage { paths } if paths == ["y"]));
+        lists.click_with("x", Primary, Modifiers::SHIFT);
+        assert!(matches!(lists.header_action("Unstage 2 files"), Action::Unstage { paths } if paths == ["x", "y"]));
+        lists.repo.work.file_filter = "y".into();
+        assert!(matches!(lists.header_action("Unstage 1 file"), Action::Unstage { paths } if paths == ["y"]));
+        assert_eq!(lists.picked(), ["y"]);
+        assert!(!lists.labels().contains(&"Stage 1 file".into()));
+    }
+
+    #[test]
+    fn command_click_on_a_folder_picks_only_matching_descendants() {
+        use egui::{Modifiers, PointerButton::Primary};
+        let mut lists = Lists::new();
+        lists.app.settings.set("fileView", "tree");
+        let files = &mut lists.repo.view.as_mut().unwrap().data.status.unstaged;
+        files[0].path = "src/a.rs".into();
+        files[1].path = "src/nested/b.rs".into();
+        files[2].path = "src2/c.rs".into();
+        lists.click("src");
+        assert!(lists.repo.work.closed.contains("src"));
+        lists.click_with("src", Primary, Modifiers::COMMAND);
+        assert_eq!(lists.picked(), ["src/a.rs", "src/nested/b.rs"]);
+        assert!(lists.labels().contains(&"Stage 2 files".into()));
+        lists.click_with("src", Primary, Modifiers::COMMAND);
+        assert!(lists.picked().is_empty());
+        lists.repo.work.file_filter = "b.rs".into();
+        lists.click_with("src", Primary, Modifiers::COMMAND);
+        assert_eq!(lists.picked(), ["src/nested/b.rs"]);
     }
 
     #[test]
